@@ -207,7 +207,8 @@ export interface ExploreApi {
     mkdir(path: string): Promise<void>
     createFile(path: string): Promise<void>
     rename(from: string, to: string): Promise<void>
-    trash(paths: string[]): Promise<void>
+    /** false = the user cancelled Windows' own confirmation (e.g. too big for the recycle bin); not an error */
+    trash(paths: string[]): Promise<boolean>
     remove(paths: string[]): Promise<void>
     checkConflicts(sources: string[], destDir: string): Promise<string[]>
     run(req: OpRequest): Promise<void>

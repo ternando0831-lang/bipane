@@ -124,8 +124,7 @@ export async function unzipInto(zip: string, destDir: string): Promise<string | 
 export async function trashSilently(paths: string[]): Promise<boolean> {
   if (!paths.length) return true
   try {
-    await api.fs.trash(paths)
-    return true
+    return await api.fs.trash(paths) // false: cancelled in Windows' own confirmation, nothing to report
   } catch (e) {
     await alert('削除できませんでした', (e as Error).message)
     return false
@@ -167,8 +166,9 @@ export async function trash(paths: string[]): Promise<boolean> {
   const label = paths.length === 1 ? `"${baseName(paths[0])}"` : `${paths.length} 項目`
   if (!(await confirm('ごみ箱に移動', `${label} をごみ箱に移動しますか？`, 'ごみ箱へ'))) return false
   try {
-    await api.fs.trash(paths)
-    return true
+    // false: cancelled in Windows' own confirmation (too big for the bin) — no error, and the watcher shows
+    // whatever went before the cancel
+    return await api.fs.trash(paths)
   } catch (e) {
     await alert('削除できませんでした', (e as Error).message)
     return false

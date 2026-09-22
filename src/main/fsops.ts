@@ -243,20 +243,21 @@ async function eachPath(paths: string[], fn: (p: string) => Promise<void>): Prom
   if (errors.length) throw new Error(`${errors.length} 件を削除できませんでした\n${errors.slice(0, 8).join('\n')}`)
 }
 
-export async function trashPaths(paths: string[]): Promise<void> {
+/** false: the user cancelled Windows' own confirmation — not an error (items done before that are in the bin). */
+export async function trashPaths(paths: string[]): Promise<boolean> {
   for (const p of paths) assertDeletable(p)
   // one shell operation for the whole selection (per-item trashItem is slow for many files); it cannot take
   // paths beyond MAX_PATH, and a "too big for the recycle bin" warning may wait on the user → no timeout
   if (host.available() && paths.every((p) => p.length < 260)) {
     try {
       const r = await host.call<{ aborted?: boolean } | null>('trash', { paths }, null)
-      if (r?.aborted) throw new Error('キャンセルしました')
-      return
+      return !r?.aborted
     } catch (err) {
       if (!host.isHostFailure(err)) throw new Error(describeError(err))
     }
   }
-  return eachPath(paths, (p) => shell.trashItem(p))
+  await eachPath(paths, (p) => shell.trashItem(p))
+  return true
 }
 
 export function removePaths(paths: string[]): Promise<void> {
