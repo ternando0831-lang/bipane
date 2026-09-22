@@ -191,6 +191,7 @@ namespace ShellHost {
         case "openWith": OnOwnSta(id, delegate { return ShellOps.OpenWith(a.Str("path")); }); break;
         case "trash": OnOwnSta(id, delegate { return ShellOps.Trash(a.Strs("paths")); }); break;
         case "theme": OnUi(id, delegate { ShellMenu.SetDark(a.Bool("dark")); return "null"; }); break;
+        case "mica": OnPool(id, delegate { return ShellOps.ExtendFrame(new IntPtr(Convert.ToInt64(a.StrOr("hwnd", "0")))); }); break;
         default: Fail(id, new HostError("EINVAL", "unknown op " + op)); break;
       }
     }

@@ -47,6 +47,21 @@ function paintChrome(): void {
   win.setTitleBarOverlay({ color: '#00000000', symbolColor: t.symbol, height: TITLEBAR_H })
 }
 
+// Electron 33 drops the frame's glass margins while the window is maximized (on purpose: a maximized window overhangs
+// its monitor, and the glass would bleed onto the next one), so the page paints the Mica fallback color then. It
+// never puts them back on restore, which leaves Mica black: the helper extends the frame again. If it can't, the
+// page paints the fallback color for the rest of the session.
+let micaLost = false
+function refreshMica(): void {
+  if (!HAS_MICA || micaLost || !win || win.isDestroyed()) return
+  const hwnd = win.getNativeWindowHandle().readBigUInt64LE(0).toString()
+  shellhost.call('mica', { hwnd }).catch((err) => {
+    console.error('[mica]', describeError(err))
+    micaLost = true
+    if (win && !win.isDestroyed()) win.webContents.send('win:mica', false)
+  })
+}
+
 function applyTheme(mode: ThemeMode): void {
   // themeSource drives Mica's tint and the caption buttons, and the page's prefers-color-scheme with them
   nativeTheme.themeSource = mode
@@ -102,7 +117,10 @@ function createWindow(): void {
   })
   win.webContents.on('render-process-gone', (_e, d) => console.error('[renderer gone]', d.reason))
   win.on('maximize', () => win?.webContents.send('win:maximized', true))
-  win.on('unmaximize', () => win?.webContents.send('win:maximized', false))
+  win.on('unmaximize', () => {
+    win?.webContents.send('win:maximized', false)
+    refreshMica()
+  })
   win.on('closed', () => {
     win = null
   })
@@ -298,7 +316,7 @@ function registerIpc(): void {
   ipcMain.handle('win:isMaximized', () => !!win?.isMaximized())
   ipcMain.on('win:setTheme', (_e, mode: ThemeMode) => applyTheme(mode))
   ipcMain.handle('win:systemDark', () => nativeTheme.shouldUseDarkColors)
-  ipcMain.handle('win:hasMica', () => HAS_MICA)
+  ipcMain.handle('win:hasMica', () => HAS_MICA && !micaLost)
   // the user's Windows accent color (Settings → 個人用設定 → 色), as #rrggbb
   ipcMain.handle('win:accent', () => '#' + systemPreferences.getAccentColor().slice(0, 6))
   systemPreferences.on('accent-color-changed', (_e, c: string) => {

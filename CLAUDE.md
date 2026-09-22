@@ -21,7 +21,7 @@ Electron 33 + electron-vite + TypeScript（レンダラーはフレームワー�
 ## 補助プロセス（exploreme-shell.exe）
 
 - `native/exploreme-shell/*.cs`（C# 5）を Windows 標準の .NET Framework csc でビルドし `resources/exploreme-shell.exe` に置く（`scripts/build-native.mjs`。`npm run dev` / `build` / `dist` の前に自動、ソースが新しいときだけ）。配布時は `extraResources` で同梱。exe は git 管理外
-- main の `shellhost.ts` が 1 本だけ spawn し、stdin/stdout の改行区切り JSON で要求する。一覧（FindFirstFileEx）・アイコン（システムイメージリスト）・サムネイル（IShellItemImageFactory）・シェルの右クリックメニュー・プロパティ・クリップボード・ごみ箱・ドライブ・「プログラムから開く」を担う
+- main の `shellhost.ts` が 1 本だけ spawn し、stdin/stdout の改行区切り JSON で要求する。一覧（FindFirstFileEx）・アイコン（システムイメージリスト）・サムネイル（IShellItemImageFactory）・シェルの右クリックメニュー・プロパティ・クリップボード・ごみ箱・ドライブ・「プログラムから開く」・元に戻した後の Mica の掛け直しを担う
 - **op を足すときは C# の `Dispatch` → `shellhost.call()` → 呼び出し側で `isHostFailure(err)` なら Node 実装へフォールバック**の順。起動できない・1 分に 3 回落ちたら Node 実装に固定される。ユーザー操作を待つ op（menu / props / openWith / trash）は `timeoutMs = null`
 - **アプリ起動中は exe がロックされてビルドが失敗する**（CS0016）。ビルド前にアプリを終了する（補助プロセスは stdin が閉じると自分で終わる）
 - **IShellItemImageFactory のサムネイルは DIB ヘッダーが下から（biHeight > 0）と言うのに実データは上から並ぶ。** 反転させない（元画像の上端・下端の明るさで確認済み）。HBITMAP は `Image.FromHbitmap` だとアルファが落ちるので行を手でコピーする
@@ -34,7 +34,8 @@ Electron 33 + electron-vite + TypeScript（レンダラーはフレームワー�
 - ファイル操作は必ず `ops.ts` 経由（衝突確認・進捗トースト・エラー表示をまとめている）
 - リストは仮想スクロール。表示方法（詳細 / 一覧 / 中アイコン / 大アイコン）はセルのグリッドとして統一し、`pane.ts` の `CELL`（送り高さ・最小幅）と `styles.css` の `.list.mode-*` を同時に変える。行 DOM を直接保持せず `view` の index で扱う
 - テーマは `styles.css` の CSS 変数だけで切り替える（`:root` = ライト、`:root[data-theme='dark']` = ダーク）。TS 側で色を直書きしない。`win:setTheme` はモード（system / light / dark）をメインへ渡し、`nativeTheme.themeSource` が Mica の色味・キャプションボタン・補助プロセスのメニューをそろえる。アクセント色は Windows の設定色（`--sys-accent`、`win:accent`）
-- **Mica**: `backgroundMaterial: 'mica'` + 透明なページ。枠（タイトルバー行・タブ帯・アドレス行）だけ透け、ナビ・一覧・プレビューは不透明の `--surface`。**Electron 33 は最大化中のフレームレスウィンドウに背景を描かない（真っ黒になる。mica / tabbed / acrylic・frame の有無・再設定のどれでも同じ）** ので、最大化中と 22H2 未満は `html.maximized` / `html.no-mica` で Mica の既定色（`--mica-solid`）を塗る
+- **Mica はダークだけ**: `backgroundMaterial: 'mica'` + 透明なページ。枠（タイトルバー行・タブ帯・アドレス行）だけ透け、ナビ・一覧・プレビューは不透明の `--surface`。ライトの Mica は白い面とほぼ見分けられない（枠 `#f2f3f9` 対 `#ffffff`）ので、ライトは常に Mica の既定色（`--mica-solid`）を塗る
+- **Electron 33 は最大化するとフレームレスウィンドウの枠の設定（DWM の glass margins）を外し、元に戻しても掛け直さない。** 最大化中は真っ黒（mica / tabbed / acrylic・frame の有無・`setBackgroundMaterial` の再設定のどれでも同じ）、**元に戻した後も黒いまま**（最大化で起動した場合も同じ）。最大化中は `html.maximized` で既定色を塗り、元に戻したら main の `refreshMica()` → 補助プロセスの `mica`（`DwmExtendFrameIntoClientArea(-1)`）で掛け直す。補助プロセスが使えなければ `win:mica` → `html.no-mica` で以後ずっと塗る。最大化中に掛け直すと Mica は出るが、`maximize` イベントの後でまた外されるうえ、画面外にはみ出した枠が隣のモニターに漏れる（Electron が外している理由）ので採らない。**Mica を確かめるときは「最大化 → 元に戻す」まで撮る**
 - **見た目の正本は Windows 11 のエクスプローラー**（2026-09-23 に Claude Design の「新UI」から切り替え。`design/` は旧デザインの記録）。寸法・色は実物を同じ DPI で撮影して画素を測って決める（125% で行送り 30px・選択の帯 26px・12px、ダークの選択 `#333333` / ホバー `#4D4D4D` / 選択中ホバー `#505050`）。値は vault のデザインコンセプトノートにある
 - `attrib` による隠し属性検出は `listDir` 内で stat と並行実行。遅延が問題になったら遅延適用に切り替える。**`attrib.exe` を直接 `execFile` する（cmd.exe を挟まない）。** cmd 経由だと `foo&calc&bar` のようなフォルダ名がコマンドとして実行される
 - **外部プロセスの呼び出し方**: Windows API で済むものは補助プロセスへ（上記）。PowerShell は補助プロセスが使えないときのフォールバックだけに残っている。PowerShell は `runPowerShell()`（`listing.ts`）経由。stdout を UTF-8 に固定し、エラーレコードを exit 1 に変換している。長いパス列挙は一時ファイル経由（コマンドライン 32K 制限）。**コンソールアプリ（powershell / cmd）を `spawn` するとき `detached: true` を付けない**（コンソールを持てず 60ms で無言終了する。プロパティ画面が初期実装から開いていなかった原因）。GUI アプリ（rundll32 / wt）は付けてよい。fire-and-forget の子には必ず `.on('error')`

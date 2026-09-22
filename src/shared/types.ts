@@ -264,8 +264,12 @@ export interface ExploreApi {
     /** Whether the OS currently prefers dark colors. */
     systemDark(): Promise<boolean>
     onSystemTheme(cb: (dark: boolean) => void): () => void
-    /** Whether Windows draws Mica behind the window (Windows 11 22H2+). */
+    /**
+     * Whether Windows draws Mica behind the window: Windows 11 22H2+, and the helper brings it back after a restore
+     * from maximized. When it turns false the page paints the Mica fallback color itself.
+     */
     hasMica(): Promise<boolean>
+    onMica(cb: (on: boolean) => void): () => void
     /** The Windows accent color (#rrggbb) and its changes. */
     accent(): Promise<string>
     onAccent(cb: (color: string) => void): () => void

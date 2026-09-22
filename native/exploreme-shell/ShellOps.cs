@@ -156,5 +156,17 @@ namespace ShellHost {
         Marshal.FreeHGlobal(from);
       }
     }
+
+    /// <summary>
+    /// Electron 33 drops the window's glass margins when it maximizes and never puts them back, so Mica comes out
+    /// black while maximized and stays black after restoring. main calls this after a restore: extending the frame over
+    /// the whole client area again brings Mica back (works from this process too).
+    /// </summary>
+    public static string ExtendFrame(IntPtr hwnd) {
+      var m = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+      int hr = Win.DwmExtendFrameIntoClientArea(hwnd, ref m);
+      if (hr != 0) throw new HostError("EDWM", "DwmExtendFrameIntoClientArea 0x" + hr.ToString("x8"));
+      return "null";
+    }
   }
 }
