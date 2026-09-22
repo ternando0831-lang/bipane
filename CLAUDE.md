@@ -11,7 +11,9 @@ Electron 33 + electron-vite + TypeScript（レンダラーはフレームワー�
 - マウス操作（クリック・ダブルクリック）は `SetCursorPos` + `mouse_event` のスクリプトで実機に流す。キー操作だけで「動作確認済み」にしない（ダブルクリックが壊れていたのに気づかなかった実例あり）
 - 仮想リストの行要素はパスをキーに使い回す（`rowEls`）。選択やカーソルの更新で行を作り直すと mousedown/mouseup が別要素になり click / dblclick が発火しない
 - レンダラーの console.error / 未処理例外はメインの stderr に転送される（`console-message`）。起動後は必ず err ログを確認
-- **キー操作の自動化で結果を読む前に、その時点のフォーカスを疑う。** ダイアログを閉じた直後・サイドバークリック後は一覧にフォーカスがない（D21/D2 で修正済みだが、テスト手順の前提として覚えておく）。SendKeys の `%{ENTER}` は届くが、Enter 単体は絞り込み欄では「一覧へ戻る」であって「開く」ではない
+- **キー操作の自動化で結果を読む前に、その時点のフォーカスを疑う。** ダイアログを閉じた直後・サイドバークリック後は一覧にフォーカスがない（D21/D2 で修正済みだが、テスト手順の前提として覚えておく）。SendKeys の `%{ENTER}` は届くが、Enter 単体は検索欄では「一覧へ戻る」であって「開く」ではない
+- **レンダラーの状態確認と操作はデバッグポート経由が速く確実**: `--remote-debugging-port=9229` で起動し、`http://127.0.0.1:9229/json` の WebSocket に `Runtime.evaluate` を送る（scratchpad の `cdp.mjs`）。行の選択・カーソル・表示方法・タブを DOM から読める。マウスの X ボタンは `mouse_event(0x80/0x100, …, 1|2)`、Ctrl+ホイールは `keybd_event(VK_CONTROL)` + `mouse_event(0x800)`
+- **実機の比較対象はエクスプローラー本体**: 同じフォルダーを `explorer.exe <path>` で開いて撮影し、画素を拾う（EnumWindows でタイトル `… - エクスプローラー` を探す）
 - ドラッグの自動化は `drag.ps1`（`mouse_event` の MOVE|ABSOLUTE で注入。`SetCursorPos` だと OLE ドラッグが追従しない）。ドロップ先は「フォルダ行」にすると 1 画面／2 画面のどちらでも成立する
 - **アプリのウィンドウは `Get-Process` の `MainWindowTitle` で探さない。** ツールチップ（Chromium はタイトル無しの可視トップレベルウィンドウ）が出ていると、それが "main window" になって `NO_WINDOW` になる。`EnumWindows` で「可視かつタイトルに Explore Me を含む」ウィンドウを探す（scratchpad の `keys.ps1` `shot.ps1` `click.ps1` `drag.ps1` は対応済み）。クリック後はカーソルをタイトルバーへ退避させる
 - Windows のプロパティシートは `Get-Process` の `MainWindowHandle` に出ない。存在確認は `EnumWindows` で「自プロセスの可視ウィンドウ数」を数える（`shellx.ts` の `PS_WINDOW_COUNT`）
@@ -30,9 +32,10 @@ Electron 33 + electron-vite + TypeScript（レンダラーはフレームワー�
 
 - vault への書き込みはしない。IPC は `src/shared/types.ts` の `ExploreApi` が契約。追加するときは types → preload → main の順で3か所そろえる
 - ファイル操作は必ず `ops.ts` 経由（衝突確認・進捗トースト・エラー表示をまとめている）
-- リストは仮想スクロール。表示方法（詳細 / 一覧 / アイコン）はセルのグリッドとして統一し、`pane.ts` の `CELL`（送り高さ・最小幅）と `styles.css` の `.list.mode-*` を同時に変える。行 DOM を直接保持せず `view` の index で扱う
-- テーマは `styles.css` の CSS 変数だけで切り替える（`:root` = ライト、`:root[data-theme='dark']` = ダーク）。TS 側で色を直書きしない。ネイティブのキャプションボタン色は `win:setTheme` でメインに通知する
-- 見た目の正本は Claude Design の「Explore Me - 新UI」（`design/` にエクスポートを置いてある）。数値はそこから取る
+- リストは仮想スクロール。表示方法（詳細 / 一覧 / 中アイコン / 大アイコン）はセルのグリッドとして統一し、`pane.ts` の `CELL`（送り高さ・最小幅）と `styles.css` の `.list.mode-*` を同時に変える。行 DOM を直接保持せず `view` の index で扱う
+- テーマは `styles.css` の CSS 変数だけで切り替える（`:root` = ライト、`:root[data-theme='dark']` = ダーク）。TS 側で色を直書きしない。`win:setTheme` はモード（system / light / dark）をメインへ渡し、`nativeTheme.themeSource` が Mica の色味・キャプションボタン・補助プロセスのメニューをそろえる。アクセント色は Windows の設定色（`--sys-accent`、`win:accent`）
+- **Mica**: `backgroundMaterial: 'mica'` + 透明なページ。枠（タイトルバー行・タブ帯・アドレス行）だけ透け、ナビ・一覧・プレビューは不透明の `--surface`。**Electron 33 は最大化中のフレームレスウィンドウに背景を描かない（真っ黒になる。mica / tabbed / acrylic・frame の有無・再設定のどれでも同じ）** ので、最大化中と 22H2 未満は `html.maximized` / `html.no-mica` で Mica の既定色（`--mica-solid`）を塗る
+- **見た目の正本は Windows 11 のエクスプローラー**（2026-09-23 に Claude Design の「新UI」から切り替え。`design/` は旧デザインの記録）。寸法・色は実物を同じ DPI で撮影して画素を測って決める（125% で行送り 30px・選択の帯 26px・12px、ダークの選択 `#333333` / ホバー `#4D4D4D` / 選択中ホバー `#505050`）。値は vault のデザインコンセプトノートにある
 - `attrib` による隠し属性検出は `listDir` 内で stat と並行実行。遅延が問題になったら遅延適用に切り替える。**`attrib.exe` を直接 `execFile` する（cmd.exe を挟まない）。** cmd 経由だと `foo&calc&bar` のようなフォルダ名がコマンドとして実行される
 - **外部プロセスの呼び出し方**: Windows API で済むものは補助プロセスへ（上記）。PowerShell は補助プロセスが使えないときのフォールバックだけに残っている。PowerShell は `runPowerShell()`（`listing.ts`）経由。stdout を UTF-8 に固定し、エラーレコードを exit 1 に変換している。長いパス列挙は一時ファイル経由（コマンドライン 32K 制限）。**コンソールアプリ（powershell / cmd）を `spawn` するとき `detached: true` を付けない**（コンソールを持てず 60ms で無言終了する。プロパティ画面が初期実装から開いていなかった原因）。GUI アプリ（rundll32 / wt）は付けてよい。fire-and-forget の子には必ず `.on('error')`
 - **一覧の再描画は 2 段階**: `invalidateView()` = 並び・絞り込み・隠し表示・検索ヒット追加（viewCache だけ捨て、行 DOM は使い回す）／ `invalidate()` = `load`/`refresh` で中身が変わったとき（行 DOM を全破棄）。どちらも `clampIndices()` で cursor/anchor を範囲内に収める。`load` は `Tab.loadSeq` で古い応答を捨て boolean を返す
@@ -42,10 +45,12 @@ Electron 33 + electron-vite + TypeScript（レンダラーはフレームワー�
 - **ホーム画面はタブの path が仮想値 `home:`（`format.ts` の `HOME_PATH`）。** fs を呼ぶ処理（`load`・監視・貼り付け・作成・削除・ドロップ・反対側へ転送）は `isHome` / `isHomePath` でガードする。`breadcrumbs`／`baseName`／`parentOf` は対応済み。起動時の `fs.exists` チェックからも除外する
 - お気に入り・最近・仮置きは `settings`（`state.ts`）が唯一の正で、サイドバー（`sidebar.ts` / `tray.ts`）とホーム画面（`home.ts`）は毎回そこから描く。変更したら `listsChanged()`（main.ts）で永続化と再描画をまとめて行う。名前変更・移動は `remapPath` で追従
 - zip は `System32\tar.exe`（bsdtar）を引数配列で spawn。**作成時は `--options hdrcharset=UTF-8` を必ず付ける**（無いと日本語名が `?` になり展開で `_` に化ける）。進捗は `-v` の行数
-- 列は `settings.columns`（全体設定）→ `columnTemplate()` を `:root` の `--cols` に流す。行は `dataset.sig` が違えば作り直す。名前列は `minmax(150px, 1fr)`
+- 列は `settings.columns`（全体設定）→ `columnTemplate()` を `:root` の `--cols` に流す。行は `dataset.sig` が違えば作り直す。**名前列も含めて固定幅**（エクスプローラーと同じく伸ばさない。名前 120〜900・他 40〜400 でドラッグ、境界のダブルクリックで既定）。並びは 名前・更新日時・種類・サイズ。種類は `DirListing.types`（補助プロセスの `typeNames`＝Windows の種類名）
 - 永続化は `localStorage`（`explore-me:state`）。タブのパス・アクティブペイン・分割比・1画面・プレビュー・隠し表示・フォルダーごとの表示方法・起動時の動作
 - **起動時は既定で左右ともホームタブ 1 枚**（`settings.startup = 'home'`）。設定（Ctrl+,）で `restore` にすると前回のタブをそのまま復元する。起動のたびにホームタブを「足す」実装にしない（起動ごとにタブが 1 枚ずつ増えた）
 - **表示方法はフォルダーごと**（`settings.folderViews`、小文字パス → ViewMode、上限 1000）。`navigate` が `tab.viewAuto` を立て、`load` が記憶値か中身からの推定（画像・動画が 6 割以上ならアイコン）を適用する。`setView` がそのフォルダーに記憶する
 - 隠しファイルはエクスプローラーと同じ: 隠し属性だけで判定（`.git` のようなドット名は表示）、隠し + システム（保護された OS ファイル）は隠しファイル表示中も出さない
 - **OneDrive のクラウドのみのファイル（`Entry.cloud === 1`）は中身を読まない。** サムネイルは Windows のキャッシュだけ（`cacheOnly`）、プレビューは「表示する（ダウンロードされます）」を押したときだけ
-- UI 文言は日本語。ショートカット追加時は `index.html` のヘルプとコンテキストメニューの表記も同時に更新する
+- UI 文言は日本語。ショートカット追加時は `index.html` のヘルプ、コンテキストメニュー（`pane.ts` の `showEntryMenu` / `showBackgroundMenu`）、コマンドバー（`commandbar.ts`）の表記も同時に更新する
+- **キー操作はエクスプローラー準拠**（文字入力＝名前ジャンプ、Backspace＝戻る、F5＝更新、F4 / Alt+D＝アドレスバー、F3 / Ctrl+E＝検索、Ctrl+Shift+2/3/5/6＝表示）。独自機能は衝突しないキーへ（2 画面の転送は Shift+F5 / F6）。矢印キーの分岐は Alt 付きを除外する（Alt+↑ がカーソル移動に吸われていた）
+- 右クリックは自前の Windows 11 風メニュー（`menu.ts`、上にアイコン列）。Shift+右クリック / Shift+F10 /「その他のオプションを確認」は補助プロセスの `menu`（Windows 本来のメニュー）。rename / delete / paste / newfolder / フォルダーを開く は補助プロセスが実行せずにアプリへ返し、アプリの処理（undo・その場の名前変更）で行う
