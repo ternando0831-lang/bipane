@@ -126,17 +126,17 @@ export class HomeView {
         sub: p.path,
         path: p.path,
         isDir: true,
-        icon: icon(PLACE_ICONS[p.kind])
+        icon: iconEl(stubEntry(p.path, true, 0, true), 32)
       })
     )
-    const favs = settings.favorites.map((f) => this.card({ label: f.name, sub: f.path, path: f.path, isDir: true, icon: icon(ICON_FOLDER) }))
+    const favs = settings.favorites.map((f) => this.card({ label: f.name, sub: f.path, path: f.path, isDir: true, icon: iconEl(stubEntry(f.path, true, 0, true), 32) }))
     const recent = settings.recent.map((p) =>
       this.card({
         label: baseName(p) || p,
         sub: parentOf(p) ?? '',
         path: p,
         isDir: true,
-        icon: icon(ICON_FOLDER),
+        icon: iconEl(stubEntry(p, true, 0, true), 32),
         menu: [{ label: '最近から削除', action: () => this.host.removeRecent(p) }]
       })
     )
@@ -157,12 +157,12 @@ export class HomeView {
         sub: d.total ? `空き ${formatSize(d.free)} / ${formatSize(d.total)}` : undefined,
         path: d.path,
         isDir: true,
-        icon: icon(ICON_DRIVE),
+        icon: iconEl(stubEntry(d.path, true, 0, true), 32),
         fill: d.total ? (d.total - d.free) / d.total : undefined
       })
     )
     const fileCards = files.map((f) => {
-      const icon = iconEl(stubEntry(f.path, f.isDir, f.at), 22)
+      const icon = iconEl(stubEntry(f.path, f.isDir, f.at), 32)
       return this.card({ label: f.name, sub: `${parentOf(f.path) ?? ''}  ·  ${formatDate(f.at)}`, path: f.path, isDir: f.isDir, icon })
     })
     const more = [this.section('ドライブ', ICON_DRIVE, driveCards), this.section('最近使ったファイル', ICON_CLOCK, fileCards, 'hsec-files')]

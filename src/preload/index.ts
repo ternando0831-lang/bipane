@@ -18,6 +18,7 @@ const api: ExploreApi = {
     exists: (p) => ipcRenderer.invoke('fs:exists', p),
     stat: (p) => ipcRenderer.invoke('fs:stat', p),
     listNames: (d) => ipcRenderer.invoke('fs:listNames', d),
+    subdirs: (d) => ipcRenderer.invoke('fs:subdirs', d),
     resolve: (i, b) => ipcRenderer.invoke('fs:resolve', i, b),
     readHead: (p, n) => ipcRenderer.invoke('fs:readHead', p, n),
     mkdir: (p) => ipcRenderer.invoke('fs:mkdir', p),
@@ -59,7 +60,8 @@ const api: ExploreApi = {
     clearClipboard: () => ipcRenderer.invoke('shell:clearClipboard'),
     copyText: (t) => ipcRenderer.invoke('shell:copyText', t),
     readShortcut: (p) => ipcRenderer.invoke('shell:readShortcut', p),
-    startDrag: (ps) => ipcRenderer.send('shell:startDrag', ps)
+    startDrag: (ps) => ipcRenderer.send('shell:startDrag', ps),
+    nativeMenu: (req) => ipcRenderer.invoke('shell:nativeMenu', req)
   },
   win: {
     minimize: () => ipcRenderer.send('win:minimize'),
@@ -67,9 +69,12 @@ const api: ExploreApi = {
     close: () => ipcRenderer.send('win:close'),
     isMaximized: () => ipcRenderer.invoke('win:isMaximized'),
     onMaximized: on<boolean>('win:maximized'),
-    setTheme: (dark) => ipcRenderer.send('win:setTheme', dark),
+    setTheme: (mode) => ipcRenderer.send('win:setTheme', mode),
     systemDark: () => ipcRenderer.invoke('win:systemDark'),
-    onSystemTheme: on<boolean>('win:systemTheme')
+    onSystemTheme: on<boolean>('win:systemTheme'),
+    hasMica: () => ipcRenderer.invoke('win:hasMica'),
+    accent: () => ipcRenderer.invoke('win:accent'),
+    onAccent: on<string>('win:accent')
   },
   archive: {
     zip: (req) => ipcRenderer.invoke('archive:zip', req),

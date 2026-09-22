@@ -1,8 +1,9 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, screen, shell, systemPreferences } from 'electron'
 import { promises as fs } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
-import type { IconRequest, OpRequest, SearchRequest, StatInfo, ThumbRequest } from '@shared/types'
-import { listDir, listDrives, quickPlaces, recentFiles, describeError } from './listing'
+import type { IconRequest, NativeMenuRequest, NativeMenuResult, OpRequest, SearchRequest, StatInfo, ThumbRequest } from '@shared/types'
+import { listDir, listDrives, listSubdirs, quickPlaces, recentFiles, describeError } from './listing'
 import { cancelOp, checkConflicts, closeAllWatchers, removePaths, runOp, trashPaths, unwatchDir, watchDir } from './fsops'
 import { cancelSearch, startSearch } from './search'
 import { cancelThumbs, getIconDataUrl, getThumb } from './icons'
@@ -28,20 +29,30 @@ function pathFromArgv(argv: string[], cwd: string): string | null {
   return rest[0] ?? null
 }
 
-// Mica-like desk colors (what the renderer paints under the caption buttons)
+// Windows 11 draws Mica behind the whole window; the renderer paints only the content surfaces, so the page
+// stays transparent. Before 22H2 (no system backdrop API) a solid color stands in for it.
+const HAS_MICA = process.platform === 'win32' && Number(os.release().split('.')[2] ?? 0) >= 22621
 const THEME = {
-  light: { bg: '#f1f1f0', symbol: '#1b1b19' },
-  dark: { bg: '#0e0e10', symbol: '#f2f2f0' }
+  light: { symbol: '#1a1a1a', solid: '#f3f3f3' },
+  dark: { symbol: '#ffffff', solid: '#202020' }
 }
 const TITLEBAR_H = 44
 
-function applyTheme(dark: boolean): void {
+type ThemeMode = 'system' | 'light' | 'dark'
+
+function paintChrome(): void {
   if (!win || win.isDestroyed()) return
-  const t = dark ? THEME.dark : THEME.light
-  win.setBackgroundColor(t.bg)
-  win.setTitleBarOverlay({ color: t.bg, symbolColor: t.symbol, height: TITLEBAR_H })
+  const t = nativeTheme.shouldUseDarkColors ? THEME.dark : THEME.light
+  win.setBackgroundColor(HAS_MICA ? '#00000000' : t.solid)
+  win.setTitleBarOverlay({ color: '#00000000', symbolColor: t.symbol, height: TITLEBAR_H })
+}
+
+function applyTheme(mode: ThemeMode): void {
+  // themeSource drives Mica's tint and the caption buttons, and the page's prefers-color-scheme with them
+  nativeTheme.themeSource = mode
+  paintChrome()
   // shell menus drawn by the helper follow the app theme
-  void shellhost.call('theme', { dark }).catch(() => undefined)
+  void shellhost.call('theme', { dark: nativeTheme.shouldUseDarkColors }).catch(() => undefined)
 }
 
 function createWindow(): void {
@@ -54,11 +65,12 @@ function createWindow(): void {
     height: state.height,
     minWidth: 760,
     minHeight: 480,
-    backgroundColor: t.bg,
+    backgroundColor: HAS_MICA ? '#00000000' : t.solid,
+    ...(HAS_MICA ? { backgroundMaterial: 'mica' as const } : {}),
     show: false,
     frame: false,
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: t.bg, symbolColor: t.symbol, height: TITLEBAR_H },
+    titleBarOverlay: { color: '#00000000', symbolColor: t.symbol, height: TITLEBAR_H },
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -130,6 +142,10 @@ function registerIpc(): void {
   ipcMain.handle('fs:list', wrap((p: string) => listDir(p)))
   ipcMain.handle('fs:drives', wrap(() => listDrives()))
   ipcMain.handle('fs:places', wrap(() => quickPlaces()))
+  ipcMain.handle(
+    'fs:subdirs',
+    wrap(async (d: string) => (await listSubdirs(d)).sort((a, b) => a.localeCompare(b, 'ja', { numeric: true, sensitivity: 'base' })))
+  )
   ipcMain.handle('fs:recentFiles', wrap((n: number) => recentFiles(n)))
   ipcMain.handle(
     'fs:exists',
@@ -246,6 +262,23 @@ function registerIpc(): void {
   ipcMain.handle('shell:clearClipboard', wrap(() => shellx.clearClipboard()))
   ipcMain.handle('shell:copyText', wrap((t: string) => shellx.copyText(t)))
   ipcMain.handle('shell:readShortcut', wrap((p: string) => shellx.readShortcut(p)))
+  ipcMain.handle('shell:nativeMenu', async (e, req: NativeMenuRequest): Promise<NativeMenuResult> => {
+    const w = BrowserWindow.fromWebContents(e.sender)
+    if (!w || !shellhost.available()) return { unavailable: true }
+    // client DIPs → physical screen pixels for TrackPopupMenuEx
+    const b = w.getContentBounds()
+    const pt = screen.dipToScreenPoint({ x: Math.round(b.x + req.x), y: Math.round(b.y + req.y) })
+    const owner = w.getNativeWindowHandle().readBigUInt64LE(0).toString()
+    const args: Record<string, unknown> = { x: pt.x, y: pt.y, extended: !!req.extended, isDir: !!req.isDir, owner }
+    if (req.dir) args['dir'] = req.dir
+    else args['paths'] = req.paths ?? []
+    try {
+      // waits on the user: no timeout
+      return await shellhost.call<NativeMenuResult>('menu', args, null)
+    } catch (err) {
+      return shellhost.isHostFailure(err) ? { unavailable: true } : { error: describeError(err) }
+    }
+  })
   ipcMain.on('shell:startDrag', async (e, paths: string[]) => {
     if (!paths.length) return
     let icon = nativeImage.createEmpty()
@@ -263,8 +296,14 @@ function registerIpc(): void {
   ipcMain.on('win:toggleMaximize', () => (win?.isMaximized() ? win.unmaximize() : win?.maximize()))
   ipcMain.on('win:close', () => win?.close())
   ipcMain.handle('win:isMaximized', () => !!win?.isMaximized())
-  ipcMain.on('win:setTheme', (_e, dark: boolean) => applyTheme(dark))
+  ipcMain.on('win:setTheme', (_e, mode: ThemeMode) => applyTheme(mode))
   ipcMain.handle('win:systemDark', () => nativeTheme.shouldUseDarkColors)
+  ipcMain.handle('win:hasMica', () => HAS_MICA)
+  // the user's Windows accent color (Settings → 個人用設定 → 色), as #rrggbb
+  ipcMain.handle('win:accent', () => '#' + systemPreferences.getAccentColor().slice(0, 6))
+  systemPreferences.on('accent-color-changed', (_e, c: string) => {
+    if (win && !win.isDestroyed()) win.webContents.send('win:accent', '#' + c.slice(0, 6))
+  })
 
   // ---- archive (Windows bsdtar) ----
   ipcMain.handle('archive:zip', (e, req: { id: string; sources: string[]; out: string }) => {
@@ -282,6 +321,7 @@ function registerIpc(): void {
     return p
   })
   nativeTheme.on('updated', () => {
+    paintChrome() // caption-button glyphs follow a system theme switch
     if (win && !win.isDestroyed()) win.webContents.send('win:systemTheme', nativeTheme.shouldUseDarkColors)
   })
 }

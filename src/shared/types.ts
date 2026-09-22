@@ -33,6 +33,8 @@ export interface DirListing {
   path: string
   entries: Entry[]
   error?: string
+  /** Explorer's type names for the extensions in this listing (key '' = folder), when known */
+  types?: Record<string, string>
 }
 
 export interface DriveInfo {
@@ -154,6 +156,32 @@ export interface ThumbResult {
   fallback?: boolean
 }
 
+/** The real shell context menu for items (`paths`, one folder) or a folder's background (`dir`). */
+export interface NativeMenuRequest {
+  paths?: string[]
+  dir?: string
+  /** client (CSS px) coordinates in the window */
+  x: number
+  y: number
+  /** Shift held: extended verbs (パスとしてコピー, 管理者として実行, …) */
+  extended?: boolean
+  /** the single item is a folder (its "open" navigates in the app instead of launching Explorer) */
+  isDir?: boolean
+}
+
+/**
+ * `verb` + `handled: false`: the app should do it itself (rename / delete / paste / newfolder / open a folder).
+ * `invoked`: Windows ran the command. `none`: dismissed. `unavailable`: the helper is not running.
+ */
+export interface NativeMenuResult {
+  verb?: string
+  handled?: boolean
+  invoked?: boolean
+  none?: boolean
+  error?: string
+  unavailable?: boolean
+}
+
 export interface ClipboardFiles {
   paths: string[]
   cut: boolean
@@ -170,6 +198,8 @@ export interface ExploreApi {
     stat(path: string): Promise<StatInfo | null>
     /** Names only (no stat / attrib): for path completion. Capped at 3000. */
     listNames(dir: string): Promise<Array<{ name: string; isDir: boolean }>>
+    /** Visible subfolder names of `dir` (navigation tree), sorted. */
+    subdirs(dir: string): Promise<string[]>
     /** Expand %ENV%, ~, relative segments against `base`; say what the result is. */
     resolve(input: string, base: string): Promise<{ path: string; kind: 'dir' | 'file' | 'missing' }>
     /** First `maxBytes` of a file as text (UTF-8 / UTF-16 BOM / Shift_JIS auto-detected). */
@@ -220,6 +250,8 @@ export interface ExploreApi {
     /** Resolve a `.lnk`; null when it is not a shortcut or cannot be read. */
     readShortcut(path: string): Promise<{ target: string; isDir: boolean } | null>
     startDrag(paths: string[]): void
+    /** Windows' own context menu (その他のオプションを確認 / Shift+右クリック), with every shell extension. */
+    nativeMenu(req: NativeMenuRequest): Promise<NativeMenuResult>
   }
   win: {
     minimize(): void
@@ -227,11 +259,16 @@ export interface ExploreApi {
     close(): void
     isMaximized(): Promise<boolean>
     onMaximized(cb: (max: boolean) => void): () => void
-    /** Recolor the native caption buttons and window background to match the renderer theme. */
-    setTheme(dark: boolean): void
+    /** The app theme: Mica's tint, the caption buttons and the shell menus follow it. */
+    setTheme(mode: 'system' | 'light' | 'dark'): void
     /** Whether the OS currently prefers dark colors. */
     systemDark(): Promise<boolean>
     onSystemTheme(cb: (dark: boolean) => void): () => void
+    /** Whether Windows draws Mica behind the window (Windows 11 22H2+). */
+    hasMica(): Promise<boolean>
+    /** The Windows accent color (#rrggbb) and its changes. */
+    accent(): Promise<string>
+    onAccent(cb: (color: string) => void): () => void
   }
   /** Absolute paths of dropped files. Pass an array of File — a FileList turns into `{}` across the bridge. */
   archive: {

@@ -178,6 +178,7 @@ namespace ShellHost {
         case "ping": Reply(id, J.Obj("version", J.Q("1"))); break;
         case "list": OnPool(id, delegate { return Listing.List(a.Str("path"), a.Bool("dirsOnly")); }); break;
         case "attrs": OnPool(id, delegate { return Listing.Attrs(a.Strs("paths")); }); break;
+        case "typeNames": OnPool(id, delegate { return Listing.TypeNames(a.Strs("exts")); }); break;
         case "drives": OnPool(id, delegate { return Drives.List(); }); break;
         case "icon": Thumbs.Icon(id, a); break;
         case "thumb": Thumbs.Enqueue(id, a); break;

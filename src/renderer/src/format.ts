@@ -12,24 +12,33 @@ export function formatSize(bytes: number): string {
   return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`
 }
 
+// Explorer's Japanese short form: 2026/09/23 6:09
 const dateFmt = new Intl.DateTimeFormat('ja-JP', {
   year: 'numeric',
   month: '2-digit',
   day: '2-digit',
-  hour: '2-digit',
+  hour: 'numeric',
   minute: '2-digit',
   hour12: false
 })
 
 export function formatDate(ms: number): string {
   if (!ms) return ''
-  return dateFmt.format(new Date(ms)).replace(/\//g, '-')
+  return dateFmt.format(new Date(ms))
+}
+
+/** Explorer's type names by extension ('' = folder), filled from each listing (`DirListing.types`). */
+const typeNames = new Map<string, string>()
+export function rememberTypeNames(types: Record<string, string> | undefined): void {
+  if (types) for (const [k, v] of Object.entries(types)) typeNames.set(k, v)
 }
 
 export function typeLabel(e: Entry): string {
-  if (e.isDir) return e.isLink ? 'リンク' : 'フォルダー'
+  if (e.isDir) return e.isLink ? 'リンク' : (typeNames.get('') ?? 'ファイル フォルダー')
+  const known = typeNames.get(e.ext)
+  if (known) return known
   if (!e.ext) return 'ファイル'
-  return e.ext.slice(1).toUpperCase()
+  return e.ext.slice(1).toUpperCase() + ' ファイル'
 }
 
 const collator = new Intl.Collator(['ja', 'en'], { numeric: true, sensitivity: 'base' })
@@ -182,11 +191,13 @@ export const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bm
 export const VIDEO_EXT = new Set(['.mp4', '.webm', '.mkv', '.mov', '.m4v'])
 
 /** A minimal Entry for things that are not from a listing (cards, tray, suggestions): enough for an icon. */
-export function stubEntry(path: string, isDir: boolean, mtime = 0): Entry {
+export function stubEntry(path: string, isDir: boolean, mtime = 0, ownIcon = false): Entry {
   const name = baseName(path)
   const dot = name.lastIndexOf('.')
   const ext = isDir || dot <= 0 ? '' : name.slice(dot).toLowerCase()
-  return { name, path, isDir, isLink: false, hidden: false, system: false, size: 0, mtime, birthtime: 0, ext, attrs: '', attr: 0, cloud: 0 }
+  // ownIcon: a special folder / drive / pinned folder shows its own icon (Downloads' arrow, the drive, …):
+  // the read-only bit is what makes icons.ts ask for the item's own icon instead of the generic folder
+  return { name, path, isDir, isLink: false, hidden: false, system: false, size: 0, mtime, birthtime: 0, ext, attrs: '', attr: ownIcon ? 1 : 0, cloud: 0 }
 }
 
 export function uid(): string {

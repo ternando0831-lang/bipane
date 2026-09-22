@@ -2,10 +2,15 @@ import type { Entry } from '@shared/types'
 import type { SortKey } from './format'
 import { uid } from './format'
 
-/** How a folder is laid out: detail rows, compact multi-column list, or thumbnail grid. */
-export type ViewMode = 'details' | 'list' | 'icons'
-export const VIEW_MODES: ViewMode[] = ['details', 'list', 'icons']
-export const VIEW_LABEL: Record<ViewMode, string> = { details: '詳細', list: '一覧', icons: 'アイコン' }
+/** How a folder is laid out: detail rows, compact multi-column list, or a thumbnail grid (medium / large). */
+export type ViewMode = 'details' | 'list' | 'icons' | 'large'
+/** order of the view menus and Ctrl+wheel steps (smallest → largest) */
+export const VIEW_MODES: ViewMode[] = ['details', 'list', 'icons', 'large']
+export const VIEW_LABEL: Record<ViewMode, string> = { details: '詳細', list: '一覧', icons: '中アイコン', large: '大アイコン' }
+/** grid views that show thumbnails */
+export function isIconView(v: ViewMode): boolean {
+  return v === 'icons' || v === 'large'
+}
 
 export interface Tab {
   id: string
@@ -88,16 +93,24 @@ export type StartupMode = 'home' | 'restore'
 
 // ---- details-view columns (global setting, persisted) ----
 export type ColumnKey = SortKey
+// Explorer's order and widths (measured at 125%: 名前 ~240, 更新日時 ~144, 種類 ~120, サイズ ~80 DIP)
 export const COLUMNS: Record<ColumnKey, { label: string; width: number; optional: boolean }> = {
-  name: { label: '名前', width: 0, optional: false },
-  ext: { label: '種類', width: 78, optional: true },
-  size: { label: 'サイズ', width: 68, optional: true },
-  mtime: { label: '更新日時', width: 132, optional: true },
-  birthtime: { label: '作成日時', width: 132, optional: true },
-  attrs: { label: '属性', width: 52, optional: true }
+  name: { label: '名前', width: 280, optional: false },
+  mtime: { label: '更新日時', width: 144, optional: true },
+  ext: { label: '種類', width: 150, optional: true },
+  size: { label: 'サイズ', width: 84, optional: true },
+  birthtime: { label: '作成日時', width: 144, optional: true },
+  attrs: { label: '属性', width: 60, optional: true }
 }
-export const COLUMN_ORDER: ColumnKey[] = ['name', 'ext', 'size', 'mtime', 'birthtime', 'attrs']
-export const DEFAULT_COLUMNS: ColumnKey[] = ['name', 'ext', 'size', 'mtime']
+export const COLUMN_ORDER: ColumnKey[] = ['name', 'mtime', 'ext', 'size', 'birthtime', 'attrs']
+export const DEFAULT_COLUMNS: ColumnKey[] = ['name', 'mtime', 'ext', 'size']
+/** width limits for column dragging */
+export const COLUMN_MIN = { name: 120, other: 40 }
+export const COLUMN_MAX = { name: 900, other: 400 }
+export function clampColumn(key: ColumnKey, w: number): number {
+  const k = key === 'name' ? 'name' : 'other'
+  return Math.round(Math.max(COLUMN_MIN[k], Math.min(COLUMN_MAX[k], w)))
+}
 export interface ColumnSettings {
   /** in display order; always starts with `name` */
   visible: ColumnKey[]
@@ -107,16 +120,14 @@ export interface ColumnSettings {
 export function columnWidth(key: ColumnKey): number {
   return settings.columns.widths[key] ?? COLUMNS[key].width
 }
-/** `grid-template-columns` for the header and the details rows */
+/** `grid-template-columns` for the header and the details rows: every column has its own width, like Explorer
+ *  (the name column does not stretch, so 種類 / サイズ stay next to the names on a wide pane). */
 export function columnTemplate(): string {
-  // the name column never collapses below 150px; extra columns get clipped on the right instead
-  return settings.columns.visible.map((k) => (k === 'name' ? 'minmax(150px, 1fr)' : `${columnWidth(k)}px`)).join(' ')
+  return settings.columns.visible.map((k) => `${columnWidth(k)}px`).join(' ')
 }
-/** The details rows stop growing at 920px with the default four columns; extra columns widen that cap. */
+/** Total width of the visible columns: the header and the row highlight end there. */
 export function detailsMax(): number {
-  const base = DEFAULT_COLUMNS.filter((k) => k !== 'name').reduce((a, k) => a + COLUMNS[k].width, 0)
-  const now = settings.columns.visible.filter((k) => k !== 'name').reduce((a, k) => a + columnWidth(k), 0)
-  return 920 + Math.max(0, now - base)
+  return settings.columns.visible.reduce((a, k) => a + columnWidth(k), 0)
 }
 /** identifies a header / row layout so stale ones get rebuilt */
 export function columnSig(): string {
@@ -249,7 +260,7 @@ function sanitizeColumns(c: unknown): ColumnSettings {
   }
   if (raw.widths && typeof raw.widths === 'object') {
     for (const [k, w] of Object.entries(raw.widths)) {
-      if (k in COLUMNS && k !== 'name' && typeof w === 'number' && Number.isFinite(w)) out.widths[k as ColumnKey] = Math.max(40, Math.min(400, w))
+      if (k in COLUMNS && typeof w === 'number' && Number.isFinite(w)) out.widths[k as ColumnKey] = clampColumn(k as ColumnKey, w)
     }
   }
   return out

@@ -142,7 +142,8 @@ namespace ShellHost {
       uint cb = (uint)Marshal.SizeOf(fi);
       IntPtr ok;
       if (j.Mode == "dir") ok = Win.SHGetFileInfoW("folder", Win.FILE_ATTRIBUTE_DIRECTORY, ref fi, cb, SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES);
-      else if (j.Mode == "file") ok = Win.SHGetFileInfoW(Listing.LongPath(j.Path), 0, ref fi, cb, SHGFI_SYSICONINDEX);
+      // plain path: SHGetFileInfo does not understand the \\?\ form (it answers with the generic document icon)
+      else if (j.Mode == "file") ok = Win.SHGetFileInfoW(j.Path, 0, ref fi, cb, SHGFI_SYSICONINDEX);
       else ok = Win.SHGetFileInfoW(System.IO.Path.GetFileName(j.Path), Win.FILE_ATTRIBUTE_NORMAL, ref fi, cb, SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES);
       if (ok == IntPtr.Zero && j.Mode == "file") // unreadable path: fall back to the type's icon
         ok = Win.SHGetFileInfoW(System.IO.Path.GetFileName(j.Path), Win.FILE_ATTRIBUTE_NORMAL, ref fi, cb, SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES);

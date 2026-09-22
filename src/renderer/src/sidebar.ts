@@ -1,6 +1,7 @@
 import type { DriveInfo, QuickPlace } from '@shared/types'
 import { api } from './api'
-import { baseName, formatSize, HOME_PATH, isSamePath } from './format'
+import { HOME_PATH, isInsideOf, isSamePath, joinPath, stubEntry } from './format'
+import { iconEl } from './icons'
 import { showMenu, type MenuItem } from './menu'
 import { dropEffectFor } from './pane'
 import { prompt } from './dialog'
@@ -13,30 +14,32 @@ export interface SidebarHost {
   navigate(path: string, where: NavWhere): void
   /** files dropped onto a folder item */
   drop(paths: string[], dest: string, forceCopy: boolean): void
-  /** folders dropped onto the お気に入り section */
+  /** folders dropped onto the pinned section */
   pin(paths: string[]): void
-  /** favorites / recent were edited here: persist and re-render whatever else shows them */
+  /** favorites were edited here: persist and re-render whatever else shows them */
   listsChanged(): void
   tray: TrayPanel
 }
 
 export const PLACE_ICONS: Record<QuickPlace['kind'], string> = {
-  home: 'M2 8l6-5 6 5v6H9v-4H7v4H2z',
-  desktop: 'M2 3h12v8H2zM6 13h4M8 11v2',
-  documents: 'M4 1h5l3 3v11H4zM9 1v3h3M6 8h4M6 11h4',
-  downloads: 'M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13h10',
+  home: 'M2 7.5 8 2.5l6 5V14H9.5v-4h-3v4H2z',
+  desktop: 'M2 3h12v8H2zM6 13.5h4M8 11v2.5',
+  documents: 'M4 1.5h5l3 3v10H4zM9 1.5v3h3M6 8h4M6 11h4',
+  downloads: 'M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13.5h10',
   pictures: 'M2 3h12v10H2zM2 11l4-4 3 3 2-2 3 3M11 6a1 1 0 1 0 0-2 1 1 0 0 0 0 2',
   music: 'M6 13a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM8 11V3l5-1v7M13 9a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
   videos: 'M2 4h9v8H2zM11 7l3-2v6l-3-2'
 }
-/** 最近のフォルダー rows in the sidebar (the home page lists all RECENT_MAX) */
-const SIDEBAR_RECENT = 5
-
-export const ICON_FOLDER ='M1.5 4.2h4.2l1.4 1.8h7.4v7.3a.8.8 0 0 1-.8.8H2.3a.8.8 0 0 1-.8-.8z'
+export const ICON_FOLDER = 'M1.5 4.2h4.2l1.4 1.8h7.4v7.3a.8.8 0 0 1-.8.8H2.3a.8.8 0 0 1-.8-.8z'
 export const ICON_STAR = 'M8 1.8l1.9 4 4.4.6-3.2 3 .8 4.4L8 11.7l-3.9 2.1.8-4.4-3.2-3 4.4-.6z'
 export const ICON_CLOCK = 'M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 4.5V8l2.5 1.5'
 export const ICON_DRIVE = 'M2 4h12v8H2zM4 10h1M11 10h1'
 export const ICON_TRAY = 'M2 9v4h12V9M2 9l2-6h8l2 6M2 9h3.5l1 2h3l1-2H14'
+const ICON_PC = 'M1.5 2.5h13v8.5h-13zM5.5 14h5M8 11v3'
+const ICON_PIN = 'M9.5 2 14 6.5l-3 1.5-2.5 4.5-5-5L8 5z M5.5 10.5 2 14'
+const CHEVRON = 'M6 3.5 10.5 8 6 12.5'
+/** the virtual root of the drive tree */
+const PC_PATH = 'pc:'
 
 export function icon(d: string): SVGSVGElement {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
@@ -54,101 +57,125 @@ function el(cls: string, text?: string): HTMLDivElement {
   return e
 }
 
-/** Left column: お気に入り / クイックアクセス / 仮置き / 最近のフォルダー / ドライブ. Each section re-renders on its own. */
+interface ItemOpts {
+  sub?: string
+  fill?: number
+  menu?: MenuItem[]
+  folderDrop?: boolean
+  /** tree: indentation level (0 = top) and expandability */
+  depth?: number
+  expandable?: boolean
+  expanded?: boolean
+  onToggle?: () => void
+  pinned?: boolean
+}
+
+/**
+ * Explorer's navigation pane: ホーム, the pinned folders (standard places + the user's favorites), PC (a lazily
+ * expanded drive → folder tree) and Explore Me's own 仮置き. Recently visited folders live on the home page.
+ */
 export class Sidebar {
   private currentPath = ''
-  private favHead = el('side-head', 'お気に入り')
-  private favs = el('side-group')
-  private places = el('side-group')
-  private recentHead = el('side-head', '最近のフォルダー')
-  private recent = el('side-group')
-  private drives = el('side-group')
-  private driveSig = ''
+  private top = el('side-group')
+  private pinned = el('side-group')
+  private tree = el('side-group')
   private placeList: QuickPlace[] = []
+  private drives: DriveInfo[] = []
+  private driveSig = ''
+  /** expanded tree nodes (lower-cased paths) and their loaded children */
+  private expanded = new Set<string>([PC_PATH])
+  private children = new Map<string, string[]>()
 
   constructor(
     private root: HTMLElement,
     private host: SidebarHost
   ) {
-    const placesHead = el('side-head', 'クイックアクセス')
-    const drivesHead = el('side-head', 'ドライブ')
-    root.append(this.favHead, this.favs, placesHead, this.places, host.tray.root, this.recentHead, this.recent, drivesHead, this.drives)
-    // whole お気に入り section is a drop target for folders to pin
-    for (const zone of [this.favHead, this.favs]) {
-      zone.addEventListener('dragover', (e) => {
-        if (!e.dataTransfer?.types.includes('Files')) return
-        e.preventDefault()
-        e.dataTransfer.dropEffect = 'link'
-        this.favHead.classList.add('drop-target')
-      })
-      zone.addEventListener('dragleave', (e) => {
-        if (!zone.contains(e.relatedTarget as Node)) this.favHead.classList.remove('drop-target')
-      })
-      zone.addEventListener('drop', (e) => {
-        e.preventDefault()
-        this.favHead.classList.remove('drop-target')
-        const paths = api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? []))
-        if (paths.length) host.pin(paths)
-      })
-    }
+    root.append(this.top, el('side-sep'), this.pinned, el('side-sep'), this.tree, el('side-sep'), host.tray.root)
+    this.top.append(this.item('ホーム', HOME_PATH, icon(PLACE_ICONS.home)))
+    // dropping folders on the pinned list pins them
+    this.pinned.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer?.types.includes('Files') || (e.target as HTMLElement).closest('.side-item')) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'link'
+      this.pinned.classList.add('drop-target')
+    })
+    this.pinned.addEventListener('dragleave', (e) => {
+      if (!this.pinned.contains(e.relatedTarget as Node)) this.pinned.classList.remove('drop-target')
+    })
+    this.pinned.addEventListener('drop', (e) => {
+      if ((e.target as HTMLElement).closest('.side-item')) return
+      e.preventDefault()
+      this.pinned.classList.remove('drop-target')
+      const paths = api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? []))
+      if (paths.length) host.pin(paths)
+    })
     this.renderFavorites()
-    this.renderRecent()
     void api.fs
       .places()
       .then((p) => {
         this.placeList = p
-        this.renderPlaces()
+        this.renderFavorites()
       })
       .catch(() => undefined)
-    void this.renderDrives()
-    // drive info costs a PowerShell process: poll slowly, and refresh when the window regains focus
-    setInterval(() => void this.renderDrives(), 60_000)
-    window.addEventListener('focus', () => void this.renderDrives())
+    void this.loadDrives()
+    // drives come and go (USB sticks, network): poll slowly, and refresh when the window regains focus
+    setInterval(() => void this.loadDrives(), 60_000)
+    window.addEventListener('focus', () => void this.loadDrives())
   }
 
   get placesList(): QuickPlace[] {
     return this.placeList
   }
 
-  /** Highlight the place / drive that matches the active pane's folder. */
+  /** Highlight the item for the active pane's folder; the tree opens down to it when it is already expanded. */
   setCurrent(path: string): void {
     this.currentPath = path
-    for (const el of this.root.querySelectorAll<HTMLElement>('.side-item')) {
-      el.classList.toggle('current', isSamePath(el.dataset['path'] ?? '', path))
+    for (const e of this.root.querySelectorAll<HTMLElement>('.side-item')) {
+      e.classList.toggle('current', isSamePath(e.dataset['path'] ?? '', path))
     }
   }
 
-  private item(label: string, path: string, ic: SVGSVGElement, opts: { sub?: string; fill?: number; menu?: MenuItem[]; folderDrop?: boolean } = {}): HTMLElement {
-    const el = document.createElement('div')
-    el.className = 'side-item' + (opts.fill !== undefined ? ' drive' : '') + (isSamePath(path, this.currentPath) ? ' current' : '')
-    el.title = path === HOME_PATH ? 'ホーム' : path
-    el.dataset['path'] = path
-    el.append(ic)
-    const text = document.createElement('div')
-    text.className = 'side-text'
-    const l = document.createElement('div')
-    l.className = 'side-label'
-    l.textContent = label
-    text.append(l)
+  private item(label: string, path: string, ic: Element, opts: ItemOpts = {}): HTMLElement {
+    const row = document.createElement('div')
+    row.className = 'side-item' + (opts.fill !== undefined ? ' drive' : '') + (isSamePath(path, this.currentPath) ? ' current' : '') + (opts.expanded ? ' expanded' : '')
+    row.title = path === HOME_PATH ? 'ホーム' : path === PC_PATH ? 'PC' : path
+    row.dataset['path'] = path
+    if (opts.depth !== undefined) {
+      row.style.paddingLeft = 10 + opts.depth * 14 + 'px'
+      const chev = el('side-chevron' + (opts.expandable ? '' : ' leaf'))
+      chev.append(icon(CHEVRON))
+      chev.addEventListener('click', (e) => {
+        e.stopPropagation()
+        opts.onToggle?.()
+      })
+      row.append(chev)
+    }
+    row.append(ic)
+    const text = el('side-text')
+    text.append(el('side-label', label))
     if (opts.fill !== undefined) {
-      const bar = document.createElement('div')
-      bar.className = 'side-bar' + (opts.fill > 0.9 ? ' warn' : '')
+      const bar = el('side-bar' + (opts.fill > 0.9 ? ' warn' : ''))
       const inner = document.createElement('div')
       inner.style.width = Math.round(opts.fill * 100) + '%'
       bar.append(inner)
       text.append(bar)
     }
-    if (opts.sub) {
-      const s = document.createElement('div')
-      s.className = 'side-sub'
-      s.textContent = opts.sub
-      text.append(s)
+    if (opts.sub) text.append(el('side-sub', opts.sub))
+    row.append(text)
+    if (opts.pinned) {
+      const pin = icon(ICON_PIN)
+      pin.classList.add('side-pin')
+      row.append(pin)
     }
-    el.append(text)
-    el.addEventListener('click', (e) => this.host.navigate(path, e.ctrlKey ? 'tab' : 'active'))
-    el.addEventListener('auxclick', (e) => e.button === 1 && this.host.navigate(path, 'tab'))
-    el.addEventListener('contextmenu', (e) => {
+    row.addEventListener('click', (e) => {
+      if (path === PC_PATH) return opts.onToggle?.()
+      this.host.navigate(path, e.ctrlKey ? 'tab' : 'active')
+    })
+    row.addEventListener('dblclick', () => opts.onToggle?.())
+    row.addEventListener('auxclick', (e) => e.button === 1 && path !== PC_PATH && this.host.navigate(path, 'tab'))
+    row.addEventListener('contextmenu', (e) => {
       e.preventDefault()
+      if (path === PC_PATH) return
       showMenu(e.clientX, e.clientY, [
         { label: '開く', action: () => this.host.navigate(path, 'active') },
         { label: '新しいタブで開く', action: () => this.host.navigate(path, 'tab') },
@@ -158,45 +185,43 @@ export class Sidebar {
       ])
     })
     if (opts.folderDrop) {
-      el.addEventListener('dragover', (e) => {
+      row.addEventListener('dragover', (e) => {
         if (!e.dataTransfer?.types.includes('Files')) return
         e.preventDefault()
         e.dataTransfer.dropEffect = dropEffectFor(e)
-        el.classList.add('drop-target')
+        row.classList.add('drop-target')
       })
-      el.addEventListener('dragleave', (e) => {
-        if (!el.contains(e.relatedTarget as Node)) el.classList.remove('drop-target')
+      row.addEventListener('dragleave', (e) => {
+        if (!row.contains(e.relatedTarget as Node)) row.classList.remove('drop-target')
       })
-      el.addEventListener('drop', (e) => {
+      row.addEventListener('drop', (e) => {
         e.preventDefault()
-        el.classList.remove('drop-target')
+        row.classList.remove('drop-target')
         const paths = api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? []))
         if (paths.length) this.host.drop(paths, path, e.ctrlKey)
       })
     }
-    return el
+    return row
   }
 
-  /** Paths that no longer exist get dimmed (not removed: a network drive may just be offline). */
-  private markMissing(group: HTMLElement): void {
-    for (const el of group.querySelectorAll<HTMLElement>('.side-item')) {
-      const p = el.dataset['path']
-      if (!p || p === HOME_PATH) continue
-      void api.fs.exists(p).then((ok) => el.classList.toggle('missing', !ok))
-    }
-  }
-
+  /** Standard places and the user's pinned folders, with their Windows icons. */
   renderFavorites(): void {
+    const rows: HTMLElement[] = []
+    for (const p of this.placeList) {
+      if (p.kind === 'home') continue
+      rows.push(this.item(p.name, p.path, iconEl(stubEntry(p.path, true, 0, true), 16), { folderDrop: true, pinned: true }))
+    }
     const list = settings.favorites
-    this.favs.replaceChildren(
-      ...list.map((f, i) =>
-        this.item(f.name, f.path, icon(ICON_FOLDER), {
+    list.forEach((f, i) => {
+      rows.push(
+        this.item(f.name, f.path, iconEl(stubEntry(f.path, true, 0, true), 16), {
           folderDrop: true,
+          pinned: true,
           menu: [
             {
               label: '名前の変更…',
               action: () =>
-                void prompt('お気に入りの名前', f.name).then((n) => {
+                void prompt('ピン留めの名前', f.name).then((n) => {
                   if (!n) return
                   settings.favorites = settings.favorites.map((x) => (x === f ? { ...x, name: n } : x))
                   this.host.listsChanged()
@@ -224,7 +249,7 @@ export class Sidebar {
             },
             { separator: true },
             {
-              label: 'お気に入りから削除',
+              label: 'ピン留めを外す',
               action: () => {
                 settings.favorites = settings.favorites.filter((x) => x !== f)
                 this.host.listsChanged()
@@ -233,61 +258,101 @@ export class Sidebar {
           ]
         })
       )
-    )
-    if (!list.length) this.favs.append(el('side-hint', 'フォルダーをここにドロップ、または Ctrl+D'))
-    this.markMissing(this.favs)
+    })
+    this.pinned.replaceChildren(...rows)
+    if (!list.length) this.pinned.append(el('side-hint', 'フォルダーをここにドロップ、または Ctrl+D でピン留め'))
+    this.markMissing(this.pinned)
   }
 
-  private renderPlaces(): void {
-    this.places.replaceChildren(
-      ...this.placeList.map((p) =>
-        p.kind === 'home'
-          ? this.item('ホーム', HOME_PATH, icon(PLACE_ICONS.home))
-          : this.item(p.name, p.path, icon(PLACE_ICONS[p.kind]), { folderDrop: true })
-      )
-    )
+  /** Recently visited folders are on the home page only; kept for callers that redraw every list. */
+  renderRecent(): void {}
+
+  /** Pinned folders that no longer exist get dimmed (not removed: a network drive may just be offline). */
+  private markMissing(group: HTMLElement): void {
+    for (const row of group.querySelectorAll<HTMLElement>('.side-item')) {
+      const p = row.dataset['path']
+      if (!p || p === HOME_PATH) continue
+      void api.fs.exists(p).then((ok) => row.classList.toggle('missing', !ok))
+    }
   }
 
-  renderRecent(): void {
-    // the sidebar keeps it short; the home page shows the full list
-    const list = settings.recent.slice(0, SIDEBAR_RECENT)
-    this.recentHead.hidden = !list.length
-    this.recent.replaceChildren(
-      ...list.map((p) =>
-        this.item(baseName(p) || p, p, icon(ICON_CLOCK), {
-          folderDrop: true,
-          menu: [
-            {
-              label: '最近から削除',
-              action: () => {
-                settings.recent = settings.recent.filter((x) => x !== p)
-                this.host.listsChanged()
-              }
-            }
-          ]
-        })
-      )
-    )
-    // folders that vanished are dropped from the list (see pruneRecent in main.ts), not struck through
-  }
-
-  private async renderDrives(): Promise<void> {
-    let drives: DriveInfo[] = []
+  private async loadDrives(): Promise<void> {
     try {
-      drives = await api.fs.drives()
+      this.drives = await api.fs.drives()
     } catch {
       return
     }
     // rebuilding the rows mid-drag would swallow a drop: only touch the DOM when something changed
-    const sig = JSON.stringify(drives)
+    const sig = JSON.stringify(this.drives.map((d) => d.path + d.label))
     if (sig === this.driveSig) return
     this.driveSig = sig
-    this.drives.replaceChildren(
-      ...drives.map((d) => {
-        const used = d.total ? (d.total - d.free) / d.total : undefined
-        const sub = d.total ? `空き ${formatSize(d.free)} / ${formatSize(d.total)}` : undefined
-        return this.item(`${d.label} (${d.path.slice(0, 2)})`, d.path, icon(ICON_DRIVE), { sub, fill: used, folderDrop: true })
+    this.renderTree()
+  }
+
+  private toggle(path: string): void {
+    const key = path.toLowerCase()
+    if (this.expanded.has(key)) {
+      this.expanded.delete(key)
+      this.renderTree()
+      return
+    }
+    this.expanded.add(key)
+    if (path === PC_PATH || this.children.has(key)) {
+      this.renderTree()
+      return
+    }
+    void api.fs
+      .subdirs(path)
+      .then((names) => this.children.set(key, names))
+      .catch(() => this.children.set(key, []))
+      .then(() => this.renderTree())
+  }
+
+  /** PC → drives → folders, expanded where the user opened them. */
+  private renderTree(): void {
+    const rows: HTMLElement[] = []
+    const pcOpen = this.expanded.has(PC_PATH)
+    rows.push(this.item('PC', PC_PATH, icon(ICON_PC), { depth: 0, expandable: true, expanded: pcOpen, onToggle: () => this.toggle(PC_PATH) }))
+    if (pcOpen) {
+      for (const d of this.drives) {
+        const label = `${d.label} (${d.path.slice(0, 2)})`
+        this.addNode(rows, d.path, label, 1, iconEl(stubEntry(d.path, true, 0, true), 16))
+      }
+    }
+    this.tree.replaceChildren(...rows)
+  }
+
+  private addNode(rows: HTMLElement[], path: string, label: string, depth: number, ic?: Element): void {
+    const key = path.toLowerCase()
+    const open = this.expanded.has(key)
+    const kids = this.children.get(key)
+    rows.push(
+      this.item(label, path, ic ?? iconEl(stubEntry(path, true, 0), 16), {
+        depth,
+        expandable: !kids || kids.length > 0,
+        expanded: open,
+        folderDrop: true,
+        onToggle: () => this.toggle(path)
       })
     )
+    if (open && kids) for (const name of kids) this.addNode(rows, joinPath(path, name), name, depth + 1)
+  }
+
+  /** Open the tree down to `path` (for "show in the navigation pane"). */
+  async reveal(path: string): Promise<void> {
+    const drive = this.drives.find((d) => isInsideOf(path, d.path))
+    if (!drive) return
+    this.expanded.add(PC_PATH)
+    let cur = drive.path
+    const parts = path.slice(drive.path.length).split('\\').filter(Boolean)
+    for (const part of parts) {
+      const key = cur.toLowerCase()
+      if (!this.children.has(key)) this.children.set(key, await api.fs.subdirs(cur).catch(() => []))
+      this.expanded.add(key)
+      cur = joinPath(cur, part)
+    }
+    this.renderTree()
+    this.setCurrent(this.currentPath)
+    this.root.querySelector<HTMLElement>(`.side-item[data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: 'nearest' })
   }
 }

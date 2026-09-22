@@ -1,0 +1,167 @@
+import { G } from './glyphs'
+import { closeMenu, isMenuOpen, showMenu, svgIcon, type MenuItem } from './menu'
+import { copyToClipboard } from './ops'
+import type { PaneView } from './pane'
+import { COLUMNS, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
+import { api } from './api'
+
+export interface CommandHost {
+  active(): PaneView
+  /** false while the layout is collapsed to one pane */
+  otherVisible(): boolean
+  setShowHidden(on: boolean): void
+  previewVisible(): boolean
+  togglePreview(): void
+  openSettings(): void
+}
+
+const VIEW_ICON = { details: G.details, list: G.list, icons: G.icons, large: G.large } as const
+const SORT_KEYS: ColumnKey[] = ['name', 'mtime', 'ext', 'size', 'birthtime']
+
+/**
+ * The command bar in the title-bar row (Windows 11 Explorer's toolbar): 新規作成 / cut copy paste rename delete /
+ * 並べ替え / 表示 / … — always acting on the active pane. Buttons follow its selection (`update`).
+ */
+export class CommandBar {
+  private btns = new Map<string, HTMLButtonElement>()
+  private dual: HTMLElement[] = []
+
+  constructor(
+    private root: HTMLElement,
+    private host: CommandHost
+  ) {
+    const p = (): PaneView => host.active()
+    this.menuButton('new', G.add, '新規作成', '新規作成', () => [
+      { label: 'フォルダー', icon: G.newFolder, shortcut: 'Ctrl+Shift+N', action: () => void p().createFolder() },
+      { label: 'テキスト ドキュメント', icon: G.newFile, action: () => void p().createFile() }
+    ])
+    this.sep()
+    this.button('cut', G.cut, '切り取り  Ctrl+X', () => void copyToClipboard(p().selectedPaths, true))
+    this.button('copy', G.copy, 'コピー  Ctrl+C', () => void copyToClipboard(p().selectedPaths, false))
+    this.button('paste', G.paste, '貼り付け  Ctrl+V', () => void p().paste())
+    this.button('rename', G.rename, '名前の変更  F2', () => void p().rename())
+    this.button('delete', G.delete, '削除  Delete', () => void p().deleteSelected(false))
+    this.sep()
+    this.menuButton('sort', G.sort, '並べ替え', '並べ替え', () => {
+      const t = p().tab
+      return [
+        ...SORT_KEYS.map((k) => ({ label: COLUMNS[k].label, checked: t.sortKey === k, action: () => p().sortBy(k, t.sortAsc) })),
+        { separator: true },
+        { label: '昇順', checked: t.sortAsc, action: () => p().sortBy(t.sortKey, true) },
+        { label: '降順', checked: !t.sortAsc, action: () => p().sortBy(t.sortKey, false) }
+      ]
+    })
+    this.menuButton('view', G.view, '表示', '表示', () => {
+      const t = p().tab
+      return [
+        ...[...VIEW_MODES].reverse().map((m) => ({
+          label: VIEW_LABEL[m],
+          icon: VIEW_ICON[m],
+          checked: t.view === m ? true : undefined,
+          shortcut: VIEW_SHORTCUT[m],
+          action: () => p().setView(m)
+        })),
+        { separator: true },
+        { label: '隠しファイル', checked: settings.showHidden, shortcut: 'Ctrl+H', action: () => host.setShowHidden(!settings.showHidden) },
+        { label: 'プレビュー ウィンドウ', checked: host.previewVisible(), shortcut: 'Alt+P', action: () => host.togglePreview() }
+      ]
+    })
+    this.menuButton('more', G.more, '', 'その他', () => {
+      const pane = p()
+      const sel = pane.selectedPaths
+      return [
+        { label: 'すべて選択', icon: G.selectAll, shortcut: 'Ctrl+A', action: () => pane.selectAll() },
+        { label: '選択の解除', icon: G.clear, shortcut: 'Ctrl+Shift+A', action: () => pane.deselectAll() },
+        { label: '選択の切り替え', icon: G.invert, shortcut: 'Ctrl+I', action: () => pane.invertSelection() },
+        { separator: true },
+        { label: 'パスのコピー', icon: G.link, shortcut: 'Ctrl+Shift+C', action: () => void api.shell.copyText(sel.join('\r\n') || pane.tab.path) },
+        { label: '圧縮して zip にする', icon: G.zip, disabled: !sel.length, action: () => void pane.zipSelected() },
+        { label: 'フォルダーのサイズを計算', icon: G.size, shortcut: 'Alt+S', disabled: !sel.length, action: () => pane.computeSelectedSizes() },
+        { label: 'ターミナルで開く', icon: G.terminal, shortcut: 'Ctrl+`', action: () => void api.shell.openTerminal(pane.tab.path) },
+        { separator: true },
+        { label: 'プロパティ', icon: G.properties, shortcut: 'Alt+Enter', action: () => pane.showProperties() },
+        { label: '設定', icon: G.settings, shortcut: 'Ctrl+,', action: () => host.openSettings() }
+      ]
+    })
+    // Explore Me's own: the two-pane transfers (only while two panes are shown)
+    this.dual.push(this.sep())
+    this.dual.push(this.button('toOtherCopy', G.toOtherCopy, '反対側へコピー  Shift+F5', () => void p().transferToOther('copy'), '反対側へコピー'))
+    this.dual.push(this.button('toOtherMove', G.toOtherMove, '反対側へ移動  Shift+F6', () => void p().transferToOther('move'), '反対側へ移動'))
+    // buttons are not focus stops: keyboard focus stays in the file list
+    root.addEventListener('mousedown', (e) => {
+      if ((e.target as HTMLElement).closest('button')) e.preventDefault()
+    })
+  }
+
+  private sep(): HTMLElement {
+    const s = document.createElement('div')
+    s.className = 'cmd-sep'
+    this.root.append(s)
+    return s
+  }
+
+  private button(id: string, icon: string, title: string, fn: () => void, label?: string): HTMLButtonElement {
+    const b = document.createElement('button')
+    b.className = 'cmd' + (label ? ' labeled' : '')
+    b.title = title
+    b.append(svgIcon(icon))
+    if (label) b.append(Object.assign(document.createElement('span'), { textContent: label }))
+    b.addEventListener('click', () => {
+      fn()
+      this.host.active().focus()
+    })
+    this.root.append(b)
+    this.btns.set(id, b)
+    return b
+  }
+
+  private menuButton(id: string, icon: string, label: string, title: string, items: () => MenuItem[]): HTMLButtonElement {
+    const b = document.createElement('button')
+    b.className = 'cmd' + (label ? ' labeled' : '') + ' has-menu'
+    b.title = title
+    b.append(svgIcon(icon))
+    if (label) {
+      b.append(Object.assign(document.createElement('span'), { textContent: label }))
+      b.append(svgIcon(G.chevronDown, 12))
+    }
+    b.addEventListener('click', () => {
+      // a second click on the same button closes its menu
+      if (isMenuOpen() && b.classList.contains('open')) {
+        closeMenu()
+        return
+      }
+      const r = b.getBoundingClientRect()
+      showMenu(r.left, r.bottom + 4, items())
+      b.classList.add('open')
+      const clear = (): void => b.classList.remove('open')
+      setTimeout(() => document.addEventListener('mousedown', clear, { once: true, capture: true }), 0)
+    })
+    this.root.append(b)
+    this.btns.set(id, b)
+    return b
+  }
+
+  /** Enable what makes sense for the active pane's current state. */
+  update(): void {
+    const pane = this.host.active()
+    const home = pane.isHome
+    const sel = home ? 0 : pane.selectedPaths.length
+    const set = (id: string, on: boolean): void => {
+      const b = this.btns.get(id)
+      if (b) b.disabled = !on
+    }
+    set('new', !home)
+    set('cut', sel > 0)
+    set('copy', sel > 0)
+    set('paste', !home)
+    set('rename', sel > 0)
+    set('delete', sel > 0)
+    set('sort', !home)
+    set('view', !home)
+    set('toOtherCopy', sel > 0)
+    set('toOtherMove', sel > 0)
+    for (const el of this.dual) el.hidden = !this.host.otherVisible()
+  }
+}
+
+const VIEW_SHORTCUT: Record<string, string> = { large: 'Ctrl+Shift+2', icons: 'Ctrl+Shift+3', list: 'Ctrl+Shift+5', details: 'Ctrl+Shift+6' }

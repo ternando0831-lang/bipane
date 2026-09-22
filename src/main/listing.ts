@@ -126,11 +126,34 @@ function attrFlags(dir: string): Promise<Map<string, string>> {
   })
 }
 
+/** Type names already asked for (per extension, '' = folder); they never change while the app runs. */
+const typeNameCache = new Map<string, string>()
+
+async function typeNamesFor(entries: Entry[]): Promise<Record<string, string>> {
+  const exts = new Set<string>(entries.map((e) => (e.isDir ? '' : e.ext)))
+  const missing = [...exts].filter((x) => !typeNameCache.has(x))
+  if (missing.length) {
+    try {
+      const r = await host.call<Record<string, string>>('typeNames', { exts: missing }, 10_000)
+      for (const x of missing) typeNameCache.set(x, r[x] ?? '')
+    } catch {
+      /* the renderer falls back to "TXT ファイル" style labels */
+    }
+  }
+  const out: Record<string, string> = {}
+  for (const x of exts) {
+    const n = typeNameCache.get(x)
+    if (n) out[x] = n
+  }
+  return out
+}
+
 export async function listDir(dir: string): Promise<DirListing> {
   if (host.available()) {
     try {
       const r = await host.call<{ entries: Array<[string, number, number, number, number, number]> }>('list', { path: dir }, 60_000)
-      return { path: dir, entries: entriesFromRows(dir, r.entries) }
+      const entries = entriesFromRows(dir, r.entries)
+      return { path: dir, entries, types: await typeNamesFor(entries) }
     } catch (err) {
       if (!host.isHostFailure(err)) return { path: dir, entries: [], error: describeError(err) }
       // the helper is gone: fall through to the Node implementation

@@ -16,6 +16,7 @@ import {
   joinPath,
   normalizePath,
   parentOf,
+  rememberTypeNames,
   sortEntries,
   stubEntry,
   transferProblem,
@@ -25,9 +26,11 @@ import {
   type SortKey
 } from './format'
 import { iconEl } from './icons'
-import { closeMenu, showMenu, type MenuItem } from './menu'
+import { closeMenu, showMenu, type MenuIconButton, type MenuItem } from './menu'
+import { G } from './glyphs'
 import { copyOrMove, copyToClipboard, pasteInto, removePermanent, trash, unzipInto, zipPaths } from './ops'
 import {
+  clampColumn,
   COLUMN_ORDER,
   COLUMNS,
   columnSig,
@@ -52,8 +55,6 @@ import { batchRenameDialog, type RenamePair } from './rename-dialog'
 import { cancelSize, folderSize, onSizeUpdate, requestSize } from './dirsize'
 import { pruneThumbs, shellThumb, thumbKey, videoThumb } from './thumbs'
 
-/** CSS size requested for icon-view thumbnails (the cell's picture box is 92 × 60) */
-const THUMB_CSS = 96
 
 export interface PaneHost {
   isActive(p: PaneView): boolean
@@ -86,6 +87,8 @@ export interface PaneHost {
   /** the user navigated this pane from `from` to `to` (for 同期ナビゲーション) */
   navigated(p: PaneView, from: string, to: string): void
   setSyncNav(on: boolean): void
+  /** open the navigation pane's tree down to this folder (Ctrl+Shift+E) */
+  revealInNav(path: string): void
 }
 
 /** Push the column layout into CSS (shared by both panes: it is one global setting). */
@@ -95,12 +98,18 @@ export function applyColumnStyles(): void {
   st.setProperty('--details-max', detailsMax() + 'px')
 }
 
-/** Cell geometry per view mode. Details: one full-width row per entry, 30px + 1px gap above and below.
- *  List / icons: a grid, `minW` is the narrowest cell before the column count drops (see styles.css). */
+/** Cell geometry per view mode. Details: one row per entry on a 30px pitch (Explorer's), the highlight 26px.
+ *  List / icons / large: a grid, `minW` is the narrowest cell before the column count drops (see styles.css). */
 const CELL: Record<ViewMode, { h: number; minW: number }> = {
-  details: { h: 32, minW: 0 },
+  details: { h: 30, minW: 0 },
   list: { h: 26, minW: 220 },
-  icons: { h: 112, minW: 120 }
+  icons: { h: 112, minW: 112 },
+  large: { h: 172, minW: 156 }
+}
+/** icon / thumbnail CSS sizes for the grid views */
+const GRID_ICON: Record<'icons' | 'large', { icon: number; thumb: number }> = {
+  icons: { icon: 48, thumb: 96 },
+  large: { icon: 96, thumb: 160 }
 }
 const OVERSCAN_ROWS = 4
 /** `.list-rows` sits 6px below the scroller's content top (styles.css) */
@@ -152,13 +161,15 @@ const ICON = {
   up: 'M8 13V3M3.5 7.5 8 3l4.5 4.5',
   refresh: 'M13 8a5 5 0 1 1-1.5-3.6M13 3v3h-3',
   search: 'M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9ZM10.5 10.5 14 14',
+  subfolders: 'M6 10.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM8.6 8.6 11 11M1.5 13.5h6M11 13.5h3.5M12.75 11.75v3.5',
   filter: 'M2 3h12L9.5 8.5V13l-3 1V8.5Z',
   close: 'M4 4l8 8M12 4l-8 8',
   plus: 'M8 3v10M3 8h10',
   // view modes
   details: 'M2 4h12M2 8h12M2 12h12',
   list: 'M2 4h5M9 4h5M2 8h5M9 8h5M2 12h5M9 12h5',
-  icons: 'M2.5 2.5h4v4h-4zM9.5 2.5h4v4h-4zM2.5 9.5h4v4h-4zM9.5 9.5h4v4h-4z'
+  icons: 'M2.5 2.5h4v4h-4zM9.5 2.5h4v4h-4zM2.5 9.5h4v4h-4zM9.5 9.5h4v4h-4z',
+  large: 'M2 2h12v9H2zM2 13.5h12'
 }
 
 export class PaneView {
@@ -178,10 +189,11 @@ export class PaneView {
   private suggestSeq = 0
   private suggestTimer: ReturnType<typeof setTimeout> | null = null
   private toolLeft = h('div', 'tools')
-  private viewBtn = h('button', 'tool view-btn', { title: '表示方法  Ctrl+Shift+5 / 6 / 7' })
   private filterWrap = h('div', 'filterwrap')
-  private filterInput = h('input', 'filter-input', { placeholder: '絞り込み（入力するだけで OK）', spellcheck: 'false' })
-  private filterMode = h('button', 'filter-mode', { title: '絞り込み / 検索（サブフォルダも）の切替  Ctrl+Shift+F' })
+  private filterInput = h('input', 'filter-input', { placeholder: '絞り込み', spellcheck: 'false' })
+  private filterMode = h('button', 'filter-mode', { title: 'このフォルダーの絞り込み / サブフォルダーも検索 の切替  Ctrl+Shift+F' })
+  private statusText = h('div', 'sb-text')
+  private statusViews = h('div', 'sb-views')
   private header = h('div', 'list-header')
   private scroller = h('div', 'list', { tabindex: '0' })
   private spacer = h('div', 'list-spacer')
@@ -288,14 +300,12 @@ export class PaneView {
       mkBtn(ICON.up, '上へ  Backspace', () => this.up()),
       mkBtn(ICON.refresh, '更新  Ctrl+R', () => this.refresh())
     )
-    this.viewBtn.append(svg(ICON.details))
-    this.viewBtn.addEventListener('click', () => {
-      const r = this.viewBtn.getBoundingClientRect()
-      showMenu(r.right - 160, r.bottom + 2, this.viewMenuItems())
-    })
-    this.pathBar.append(this.toolLeft, this.crumbs, this.pathInput, this.viewBtn, this.suggest)
-    this.filterMode.append(svg(ICON.filter))
-    this.filterWrap.append(this.filterMode, this.filterInput)
+    // address box (breadcrumbs / typed path) and, on its right, the search box — Explorer's address row
+    const address = h('div', 'address')
+    address.append(this.crumbs, this.pathInput, this.suggest)
+    this.filterMode.append(svg(ICON.search))
+    this.filterWrap.append(this.filterInput, this.filterMode)
+    this.pathBar.append(this.toolLeft, address, this.filterWrap)
 
     this.buildHeader()
     this.header.addEventListener('contextmenu', (e) => {
@@ -303,7 +313,14 @@ export class PaneView {
       this.showColumnMenu(e.clientX, e.clientY)
     })
     this.scroller.append(this.spacer, this.rows, this.empty)
-    this.root.append(this.tabBar, this.pathBar, this.filterWrap, this.header, this.scroller, this.home.root, this.status)
+    // status bar: counts on the left, the two layout toggles on the right (like Explorer)
+    for (const [mode, title] of [['details', '詳細  Ctrl+Shift+6'], ['large', '大アイコン  Ctrl+Shift+2']] as const) {
+      const b = h('button', 'sb-view', { title, 'data-mode': mode }, svg(ICON[mode]))
+      b.addEventListener('click', () => this.setView(mode))
+      this.statusViews.append(b)
+    }
+    this.status.append(this.statusText, this.statusViews)
+    this.root.append(this.tabBar, this.pathBar, this.header, this.scroller, this.home.root, this.status)
   }
 
   // ---------- details columns ----------
@@ -316,11 +333,14 @@ export class PaneView {
         if ((e.target as HTMLElement).classList.contains('col-grip')) return
         this.setSort(key)
       })
-      if (key !== 'name') {
-        const grip = h('div', 'col-grip', { title: 'ドラッグで幅を変更' })
-        grip.addEventListener('mousedown', (e) => this.beginColumnResize(e, key))
-        c.append(grip)
-      }
+      const grip = h('div', 'col-grip', { title: 'ドラッグで幅を変更（ダブルクリックで既定）' })
+      grip.addEventListener('mousedown', (e) => this.beginColumnResize(e, key))
+      grip.addEventListener('dblclick', (e) => {
+        e.stopPropagation()
+        delete settings.columns.widths[key]
+        this.host.columnsChanged()
+      })
+      c.append(grip)
       this.header.append(c)
     }
     this.header.dataset['sig'] = columnSig()
@@ -333,7 +353,7 @@ export class PaneView {
     const startW = columnWidth(key)
     document.body.classList.add('resizing')
     const move = (ev: MouseEvent): void => {
-      settings.columns.widths[key] = Math.max(40, Math.min(400, startW + ev.clientX - startX))
+      settings.columns.widths[key] = clampColumn(key, startW + ev.clientX - startX)
       applyColumnStyles()
     }
     const up = (): void => {
@@ -408,19 +428,74 @@ export class PaneView {
       if (ent && this.tab.selected.size > 1 && this.tab.selected.has(ent.path)) this.selectOnly(this.view.indexOf(ent))
     })
     this.scroller.addEventListener('dblclick', (e) => {
+      this.cancelSlowRename()
       if (this.editing) return
       const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
       if (row) this.openEntry(this.entryOf(row))
     })
+    // Explorer: clicking the name of the item that is already the only selection starts renaming it (after the
+    // double-click time, so a double-click still opens it)
+    this.scroller.addEventListener('click', (e) => {
+      const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
+      const ent = row ? this.entryOf(row) : undefined
+      const candidate = this.renameCandidate
+      this.renameCandidate = null
+      if (!ent || !candidate || candidate !== ent.path || e.detail !== 1 || e.shiftKey || e.ctrlKey) return
+      if (!(e.target as HTMLElement).closest('.name')) return
+      this.cancelSlowRename()
+      this.slowRenameTimer = setTimeout(() => {
+        this.slowRenameTimer = null
+        if (!this.editing && this.tab.selected.size === 1 && this.tab.selected.has(ent.path)) this.beginInlineRename(this.view.indexOf(ent))
+      }, 550)
+    })
+    this.scroller.addEventListener('scroll', () => this.cancelSlowRename())
+    this.scroller.addEventListener('keydown', () => this.cancelSlowRename(), true)
+    // middle click on a folder: open it in a new tab behind this one
+    this.scroller.addEventListener('mousedown', (e) => {
+      if (e.button === 1) e.preventDefault() // no autoscroll cursor
+    })
+    this.scroller.addEventListener('auxclick', (e) => {
+      if (e.button !== 1) return
+      const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
+      const ent = row ? this.entryOf(row) : undefined
+      if (ent?.isDir) void this.openTab(ent.path, false)
+    })
+    // mouse back / forward buttons, anywhere in the pane
+    this.root.addEventListener('mouseup', (e) => {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault()
+        this.host.activate(this)
+        if (e.button === 3) this.back()
+        else this.forward()
+      }
+    })
+    // Ctrl + wheel: step through the layouts (details → list → medium → large icons), like Explorer's icon sizes
+    this.scroller.addEventListener(
+      'wheel',
+      (e) => {
+        if (!e.ctrlKey || this.isHome) return
+        e.preventDefault()
+        const now = performance.now()
+        if (now - this.wheelAt < 180) return // one step per notch, not per wheel event
+        this.wheelAt = now
+        const i = VIEW_MODES.indexOf(this.tab.view)
+        const next = VIEW_MODES[Math.max(0, Math.min(VIEW_MODES.length - 1, i + (e.deltaY < 0 ? 1 : -1)))]
+        if (next !== this.tab.view) this.setView(next)
+      },
+      { passive: false }
+    )
     this.scroller.addEventListener('contextmenu', (e) => {
       e.preventDefault()
       const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
       const ent = row ? this.entryOf(row) : undefined
       if (ent) {
         if (!this.tab.selected.has(ent.path)) this.selectOnly(this.view.indexOf(ent))
-        this.showEntryMenu(e.clientX, e.clientY)
+        // Shift+right-click goes straight to Windows' own menu (with its extended verbs), like Windows 11
+        if (e.shiftKey) void this.showNativeMenu(e.clientX, e.clientY, true)
+        else this.showEntryMenu(e.clientX, e.clientY)
       } else {
-        this.showBackgroundMenu(e.clientX, e.clientY)
+        if (e.shiftKey) void this.showNativeMenu(e.clientX, e.clientY, true, true)
+        else this.showBackgroundMenu(e.clientX, e.clientY)
       }
     })
     // drag & drop
@@ -621,7 +696,10 @@ export class PaneView {
     const t = newTab(path, this.tab?.view ?? 'details')
     this.tabs.splice(this.active + 1, 0, t)
     if (activate) this.switchTab(this.active + 1)
-    else this.renderTabs()
+    else {
+      this.renderTabs()
+      this.host.persist() // a background tab (middle click, Ctrl+Shift+Enter) is part of the session too
+    }
     return this.load(t)
   }
   /** Remember the list's scroll position on the current tab (before the tab set is rearranged). */
@@ -803,6 +881,7 @@ export class PaneView {
       t.loading = false
       return false
     }
+    rememberTypeNames(res.types)
     t.entries = res.entries
     t.error = res.error ?? null
     t.loading = false
@@ -975,8 +1054,9 @@ export class PaneView {
     const t = this.tab
     const on = !!t?.searchMode
     this.filterWrap.classList.toggle('search', on)
-    this.filterInput.placeholder = on ? 'サブフォルダも含めて検索 — Enter で実行（* ? 使用可）' : '絞り込み（入力するだけで OK）'
-    this.filterMode.replaceChildren(svg(on ? ICON.search : ICON.filter))
+    const where = t && !this.isHome ? baseName(t.path) : ''
+    this.filterInput.placeholder = on ? `${where} とサブフォルダーを検索（Enter）` : `${where} を絞り込み`
+    this.filterMode.replaceChildren(svg(on ? ICON.subfolders : ICON.search))
     // while the user is typing in the box, leave the text alone — unless the tab underneath changed
     if (t && (force || document.activeElement !== this.filterInput)) this.filterInput.value = on ? (t.search?.query ?? '') : t.filter
   }
@@ -1051,6 +1131,16 @@ export class PaneView {
   }
 
   // ---------- sort ----------
+  /** Explicit sort (the command bar's 並べ替え menu). */
+  sortBy(key: SortKey, asc: boolean): void {
+    const t = this.tab
+    t.sortKey = key
+    t.sortAsc = asc
+    const cur = this.view[t.cursor]?.path
+    this.invalidateView()
+    if (cur) t.cursor = this.view.findIndex((e) => e.path === cur)
+    this.render()
+  }
   setSort(key: SortKey): void {
     const t = this.tab
     if (t.sortKey === key) t.sortAsc = !t.sortAsc
@@ -1209,7 +1299,7 @@ export class PaneView {
     row.classList.add('editing')
     row.draggable = false
     const nameEl = row.querySelector('.name')
-    if (this.tab.view === 'icons') row.append(input)
+    if (this.tab.view === 'icons' || this.tab.view === 'large') row.append(input)
     else (nameEl?.parentElement ?? row).append(input)
     const ed = { path: e.path, row, input, done: false }
     this.editing = ed
@@ -1416,8 +1506,9 @@ export class PaneView {
       e.preventDefault()
       e.stopPropagation()
     }
-    if (k === 'ArrowDown') return handled(), this.moveCursor(t.cursor + cols, e.shiftKey)
-    if (k === 'ArrowUp') return handled(), this.moveCursor(t.cursor - cols, e.shiftKey)
+    // Alt+arrows are navigation (back / forward / up), handled below
+    if (k === 'ArrowDown' && !e.altKey) return handled(), this.moveCursor(t.cursor + cols, e.shiftKey)
+    if (k === 'ArrowUp' && !e.altKey) return handled(), this.moveCursor(t.cursor - cols, e.shiftKey)
     if (cols > 1 && !e.altKey && k === 'ArrowRight') return handled(), this.moveCursor(t.cursor + 1, e.shiftKey)
     if (cols > 1 && !e.altKey && k === 'ArrowLeft') return handled(), this.moveCursor(t.cursor - 1, e.shiftKey)
     if (k === 'Home') return handled(), this.moveCursor(0, e.shiftKey)
@@ -1438,18 +1529,14 @@ export class PaneView {
       return this.openSelected()
     }
     if (k === 'Process') {
-      // the IME is composing with no editable element focused: hand the composition to the filter box
+      // the IME is composing with no editable element focused: hand the composition to the search box
       this.filterInput.focus()
       return
     }
-    if (k === 'Backspace' && !ctrl) return handled(), this.up()
-    if (k === 'F3') return handled(), this.host.togglePreview()
-    if (k === 'F4') {
-      handled()
-      const cur = this.view[t.cursor]
-      if (cur && !cur.isDir) void api.shell.openWith(cur.path)
-      return
-    }
+    // Explorer's keys: Backspace = back, F5 = refresh, F4 / Alt+D = address bar, F3 / Ctrl+E / Ctrl+F = search
+    if (k === 'Backspace' && !ctrl) return handled(), this.back()
+    if (k === 'F3') return handled(), this.focusFilter()
+    if (k === 'F4') return handled(), this.beginPathEdit()
     if (k === 'Escape') {
       handled()
       if (t.search || t.filter) this.clearFilterAndSearch()
@@ -1463,40 +1550,43 @@ export class PaneView {
       handled()
       const row = this.rows.querySelector<HTMLElement>(`.row[data-i="${t.cursor}"]`)
       const r = (row ?? this.scroller).getBoundingClientRect()
-      if (row && t.cursor >= 0) {
-        if (!t.selected.has(this.view[t.cursor].path)) this.selectOnly(t.cursor)
-        this.showEntryMenu(r.left + 40, r.bottom)
-      } else this.showBackgroundMenu(r.left + 40, r.top + 40)
+      const onItem = !!row && t.cursor >= 0
+      if (onItem && !t.selected.has(this.view[t.cursor].path)) this.selectOnly(t.cursor)
+      const x = r.left + 40
+      const y = onItem ? r.bottom : r.top + 40
+      // Windows 11: the menu key opens the compact menu, Shift+F10 the full (classic) one
+      if (k === 'F10') void this.showNativeMenu(x, y, false, !onItem)
+      else if (onItem) this.showEntryMenu(x, y)
+      else this.showBackgroundMenu(x, y)
       return
     }
     if (k === 'F2') return handled(), void this.rename()
-    if (k === 'F5') return handled(), void this.transferToOther('copy')
-    if (k === 'F6') return handled(), void this.transferToOther('move')
-    if (k === 'F7') return handled(), void this.createFolder()
+    if (k === 'F5' && e.shiftKey) return handled(), void this.transferToOther('copy')
+    if (k === 'F6' && e.shiftKey) return handled(), void this.transferToOther('move')
+    if (k === 'F5') return handled(), void this.refresh()
     if (k === 'Delete') return handled(), void this.deleteSelected(e.shiftKey)
     if (ctrl && e.altKey && k === 'Enter') return handled(), this.showProperties()
     if (ctrl) {
       const lk = k.toLowerCase()
-      if (e.shiftKey && ['!', '"', '#', '$', '1', '2', '3', '4'].includes(k)) {
-        // Ctrl+Shift+1..4 — JIS keyboards report the shifted symbol instead of the digit
-        const idx = { '!': 0, '"': 1, '#': 2, $: 3, '1': 0, '2': 1, '3': 2, '4': 3 }[k] ?? 0
-        return handled(), this.setSort((['name', 'ext', 'size', 'mtime'] as SortKey[])[idx])
-      }
-      if (e.shiftKey && ['%', '&', "'", '5', '6', '7'].includes(k)) {
-        // Ctrl+Shift+5..7 — view mode (details / list / icons)
-        const idx = { '%': 0, '&': 1, "'": 2, '5': 0, '6': 1, '7': 2 }[k] ?? 0
-        return handled(), this.setView(VIEW_MODES[idx])
+      if (e.shiftKey && /^Digit[1-8]$/.test(e.code)) {
+        // Explorer's layout keys (by physical key, so JIS / US layouts agree): 1-2 large, 3 medium, 4-5 list, 6 details
+        const n = Number(e.code.slice(5))
+        const mode: ViewMode = n <= 2 ? 'large' : n === 3 ? 'icons' : n <= 5 ? 'list' : 'details'
+        return handled(), this.setView(mode)
       }
       if (lk === 'a' && e.shiftKey) return handled(), this.deselectAll()
       if (lk === 'a') return handled(), this.selectAll()
       if (lk === 'i') return handled(), this.invertSelection()
       if (lk === 'e' && e.shiftKey) {
+        // Explorer: show the current folder in the navigation pane
         handled()
-        const cur = this.view[t.cursor]
-        return void (cur ? api.shell.showInExplorer(cur.path) : api.shell.open(t.path))
+        return this.host.revealInNav(t.path)
       }
+      if (lk === 'e') return handled(), this.focusFilter()
       if (k === '`' || k === '@') return handled(), void api.shell.openTerminal(t.path)
-      if (lk === 'n' && !e.shiftKey) return handled(), void this.createFile()
+      if (lk === 'n' && e.shiftKey) return handled(), void this.createFolder()
+      // Explorer opens a new window here; this app's equivalent is a new tab on the same folder
+      if (lk === 'n') return handled(), void this.openTab(t.path)
       if (lk === 'c' && e.shiftKey) return handled(), void api.shell.copyText(this.selectedPaths.join('\r\n') || t.path)
       if (lk === 'c') return handled(), void copyToClipboard(this.selectedPaths, false)
       if (lk === 'x') return handled(), void copyToClipboard(this.selectedPaths, true)
@@ -1506,36 +1596,72 @@ export class PaneView {
       if (lk === 'f') return handled(), this.focusFilter()
       if (lk === 'l' && e.shiftKey) return // Ctrl+Shift+L: theme toggle (handled globally)
       if (lk === 'l') return handled(), this.beginPathEdit()
-      if (lk === 'n' && e.shiftKey) return handled(), void this.createFolder()
       return
     }
     if (e.altKey) {
-      if (k.toLowerCase() === 's') return handled(), this.computeSelectedSizes()
+      const lk = k.toLowerCase()
+      if (lk === 's') return handled(), this.computeSelectedSizes()
+      if (lk === 'd') return handled(), this.beginPathEdit()
       if (k === 'ArrowLeft') return handled(), this.back()
       if (k === 'ArrowRight') return handled(), this.forward()
       if (k === 'ArrowUp') return handled(), this.up()
       if (k === 'Home') return handled(), void this.navigate(this.host.homePath())
       return
     }
-    // type-to-filter
-    if (k.length === 1 && !e.altKey && !e.metaKey) {
+    // typing jumps to the first item whose name starts with what was typed (Explorer's type-ahead)
+    if (k.length === 1 && !e.metaKey) {
       handled()
-      if (t.searchMode) {
-        t.searchMode = false
-        this.applySearchMode()
-      }
-      this.filterInput.value = t.filter + k
-      this.filterInput.focus()
-      this.filterInput.dispatchEvent(new Event('input'))
+      this.typeAhead(k)
     }
+  }
+
+  private typeBuf = ''
+  private typeAt = 0
+  /**
+   * Incremental "go to name": keys within a second extend the prefix; repeating one letter cycles through the
+   * items that start with it, like Explorer.
+   */
+  private typeAhead(ch: string): void {
+    const v = this.view
+    if (!v.length) return
+    const now = performance.now()
+    if (now - this.typeAt > 1000) this.typeBuf = ''
+    this.typeAt = now
+    const buf = this.typeBuf + ch.toLowerCase()
+    this.typeBuf = buf
+    const cycling = buf.length > 1 && [...buf].every((c) => c === buf[0])
+    const prefix = cycling ? buf[0] : buf
+    // a new first letter / a cycle continues after the cursor; a longer prefix may match the cursor item itself
+    const start = buf.length === 1 || cycling ? this.tab.cursor + 1 : Math.max(0, this.tab.cursor)
+    for (let n = 0; n < v.length; n++) {
+      const i = (start + n) % v.length
+      if (v[i].name.toLowerCase().startsWith(prefix)) {
+        this.selectOnly(i)
+        this.scrollIntoView(i)
+        return
+      }
+    }
+  }
+
+
+  private renameCandidate: string | null = null
+  private slowRenameTimer: ReturnType<typeof setTimeout> | null = null
+  private wheelAt = 0
+  private cancelSlowRename(): void {
+    if (this.slowRenameTimer) clearTimeout(this.slowRenameTimer)
+    this.slowRenameTimer = null
   }
 
   private onListMouseDown(e: MouseEvent): void {
     this.scroller.focus({ preventScroll: true })
+    this.cancelSlowRename()
     const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
     this.mouseDownRow = row
     if (e.button !== 0) return
     const ent = row ? this.entryOf(row) : undefined
+    // a click on the name of the one selected item may turn into a rename (see the click handler)
+    const t = this.tab
+    this.renameCandidate = ent && !e.shiftKey && !e.ctrlKey && t.selected.size === 1 && t.selected.has(ent.path) ? ent.path : null
     if (!ent) {
       // the scrollbar lives inside the scroller's box: a press on it must not start a rubber band
       const r = this.scroller.getBoundingClientRect()
@@ -1655,7 +1781,7 @@ export class PaneView {
 
   // ---------- menus ----------
   /** The selection's property sheet (one combined sheet for several items), else the cursor item, else the folder. */
-  private showProperties(): void {
+  showProperties(): void {
     const sel = this.selectedPaths
     const cur = this.view[this.tab.cursor]
     let paths = sel.length ? sel : cur ? [cur.path] : [this.tab.path]
@@ -1670,29 +1796,44 @@ export class PaneView {
     const one = sel.length === 1 ? sel[0] : null
     const cur = this.view[this.tab.cursor] ?? sel[0]
     if (!cur) return this.showBackgroundMenu(x, y)
+    const dual = this.host.otherVisible()
+    // Windows 11: the everyday commands as an icon row on top, the rest below, Windows' full menu last
+    const iconRow: MenuIconButton[] = [
+      { icon: G.cut, title: '切り取り  Ctrl+X', action: () => void copyToClipboard(this.selectedPaths, true) },
+      { icon: G.copy, title: 'コピー  Ctrl+C', action: () => void copyToClipboard(this.selectedPaths, false) },
+      { icon: G.rename, title: sel.length > 1 ? 'まとめて名前を変更  F2' : '名前の変更  F2', action: () => void this.rename() },
+      { icon: G.delete, title: '削除  Delete', action: () => void this.deleteSelected(false) }
+    ]
     const items: MenuItem[] = [
-      { label: '開く', shortcut: 'Enter', action: () => this.openSelected() },
-      ...(one && !one.isDir ? [{ label: 'プログラムから開く…', shortcut: 'F4', action: () => void api.shell.openWith(one.path) }] : []),
+      { label: '開く', icon: G.open, shortcut: 'Enter', action: () => this.openSelected() },
+      ...(one && !one.isDir ? [{ label: 'プログラムから開く', icon: G.openWith, action: () => void api.shell.openWith(one.path) }] : []),
       ...(one && one.isDir
         ? [
-            { label: '新しいタブで開く', shortcut: 'Ctrl+Shift+Enter', action: () => this.openTab(one.path) },
-            { label: '反対側のペインで開く', shortcut: 'Ctrl+Enter', action: () => this.host.other(this).navigate(one.path) }
+            { label: '新しいタブで開く', icon: G.newTab, shortcut: 'Ctrl+Shift+Enter', action: () => void this.openTab(one.path) },
+            ...(dual ? [{ label: '反対側のペインで開く', icon: G.otherPane, shortcut: 'Ctrl+Enter', action: () => void this.host.other(this).navigate(one.path) }] : [])
           ]
         : []),
       { separator: true },
+      ...(dual
+        ? [
+            { label: '反対側へコピー', icon: G.toOtherCopy, shortcut: 'Shift+F5', action: () => void this.transferToOther('copy') },
+            { label: '反対側へ移動', icon: G.toOtherMove, shortcut: 'Shift+F6', action: () => void this.transferToOther('move') }
+          ]
+        : []),
       {
         label: sel.every((e) => inTray(e.path)) ? '仮置きから外す' : '仮置きに入れる',
+        icon: G.tray,
         shortcut: 'Ctrl+S',
         action: () => this.host.trayToggle(this.selectedPaths)
       },
-      ...(one && one.isDir ? [{ label: isFavorite(one.path) ? 'お気に入りから削除' : 'お気に入りに追加', action: () => this.host.toggleFavorite(one.path) }] : []),
-      { separator: true },
-      { label: 'コピー', shortcut: 'Ctrl+C', action: () => void copyToClipboard(this.selectedPaths, false) },
-      { label: '切り取り', shortcut: 'Ctrl+X', action: () => void copyToClipboard(this.selectedPaths, true) },
+      ...(one && one.isDir
+        ? [{ label: isFavorite(one.path) ? 'ピン留めを外す' : 'ナビゲーションにピン留め', icon: G.star, action: () => this.host.toggleFavorite(one.path) }]
+        : []),
       ...(one && one.isDir
         ? [
             {
               label: 'このフォルダーに貼り付け',
+              icon: G.paste,
               action: () =>
                 void pasteInto(one.path).then((ok) => {
                   if (ok) void this.refresh()
@@ -1700,64 +1841,94 @@ export class PaneView {
             }
           ]
         : []),
-      ...(sel.some((e) => e.isDir)
-        ? [{ label: 'フォルダーサイズを計算', shortcut: 'Alt+S', action: () => this.computeSelectedSizes() }]
-        : []),
-      { label: '反対側へコピー', shortcut: 'F5', action: () => void this.transferToOther('copy') },
-      { label: '反対側へ移動', shortcut: 'F6', action: () => void this.transferToOther('move') },
       { separator: true },
-      { label: '圧縮して zip にする', action: () => void this.zipSelected() },
+      { label: '圧縮して zip にする', icon: G.zip, action: () => void this.zipSelected() },
       ...(one && one.ext === '.zip'
         ? [
-            { label: 'ここに展開', action: () => void this.unzipSelected(false) },
-            { label: '反対側のペインに展開', action: () => void this.unzipSelected(true) }
+            { label: 'ここに展開', icon: G.zip, action: () => void this.unzipSelected(false) },
+            ...(dual ? [{ label: '反対側のペインに展開', icon: G.zip, action: () => void this.unzipSelected(true) }] : [])
           ]
         : []),
+      ...(sel.some((e) => e.isDir) ? [{ label: 'フォルダーのサイズを計算', icon: G.size, shortcut: 'Alt+S', action: () => this.computeSelectedSizes() }] : []),
+      { label: 'パスのコピー', icon: G.link, shortcut: 'Ctrl+Shift+C', action: () => void api.shell.copyText(this.selectedPaths.join('\r\n')) },
+      ...(one && one.isDir ? [{ label: 'ターミナルで開く', icon: G.terminal, action: () => void api.shell.openTerminal(one.path) }] : []),
+      { label: '完全に削除', icon: G.delete, shortcut: 'Shift+Delete', danger: true, action: () => void this.deleteSelected(true) },
+      { label: 'プロパティ', icon: G.properties, shortcut: 'Alt+Enter', action: () => this.showProperties() },
       { separator: true },
-      { label: sel.length > 1 ? 'まとめて名前を変更…' : '名前の変更', shortcut: 'F2', disabled: !sel.length, action: () => void this.rename() },
-      { label: 'ごみ箱へ移動', shortcut: 'Del', action: () => void this.deleteSelected(false) },
-      { label: '完全に削除', shortcut: 'Shift+Del', danger: true, action: () => void this.deleteSelected(true) },
-      { separator: true },
-      { label: 'パスをコピー', shortcut: 'Ctrl+Shift+C', action: () => void api.shell.copyText(this.selectedPaths.join('\r\n')) },
-      { label: 'エクスプローラーで表示', shortcut: 'Ctrl+Shift+E', action: () => void api.shell.showInExplorer(cur.path) },
-      ...(one && one.isDir ? [{ label: 'ここでターミナルを開く', action: () => void api.shell.openTerminal(one.path) }] : []),
-      { label: 'プロパティ', shortcut: 'Alt+Enter', action: () => this.showProperties() }
+      { label: 'その他のオプションを確認', icon: G.moreOptions, shortcut: 'Shift+F10', action: () => void this.showNativeMenu(x, y, false) }
     ]
-    showMenu(x, y, items)
+    showMenu(x, y, items, iconRow)
   }
   private showBackgroundMenu(x: number, y: number): void {
     const p = this.tab.path
+    const t = this.tab
     const u = undoLabel()
     const r = redoLabel()
-    showMenu(x, y, [
-      { label: u ? `元に戻す: ${u}` : '元に戻す', shortcut: 'Ctrl+Z', disabled: !u, action: () => this.host.undo() },
-      { label: r ? `やり直す: ${r}` : 'やり直す', shortcut: 'Ctrl+Y', disabled: !r, action: () => this.host.redo() },
-      { separator: true },
-      { label: '貼り付け', shortcut: 'Ctrl+V', action: () => void this.paste() },
-      { separator: true },
-      { label: '新しいフォルダー', shortcut: 'F7', action: () => void this.createFolder() },
-      { label: '新しいファイル', shortcut: 'Ctrl+N', action: () => void this.createFile() },
-      { separator: true },
-      ...this.viewMenuItems(),
-      { separator: true },
-      { label: '更新', shortcut: 'Ctrl+R', action: () => void this.refresh() },
-      {
-        label: settings.showHidden ? '隠しファイルを隠す' : '隠しファイルを表示',
-        shortcut: 'Ctrl+H',
-        action: () => this.host.setShowHidden(!settings.showHidden)
-      },
-      { separator: true },
-      { label: isFavorite(p) ? 'お気に入りから削除' : 'お気に入りに追加', shortcut: 'Ctrl+D', action: () => this.host.toggleFavorite(p) },
-      {
-        label: (settings.syncNav ? '● ' : '　 ') + 'ペインの同期ナビゲーション',
-        shortcut: 'Ctrl+Shift+S',
-        action: () => this.host.setSyncNav(!settings.syncNav)
-      },
-      { label: 'パスをコピー', action: () => void api.shell.copyText(p) },
-      { label: 'エクスプローラーで開く', action: () => void api.shell.open(p) },
-      { label: 'ここでターミナルを開く', shortcut: 'Ctrl+`', action: () => void api.shell.openTerminal(p) },
-      { label: 'プロパティ', shortcut: 'Alt+Enter', action: () => void api.shell.properties([p]) }
-    ])
+    showMenu(
+      x,
+      y,
+      [
+        ...[...VIEW_MODES].reverse().map((m) => ({ label: VIEW_LABEL[m], icon: G[m], checked: t.view === m ? true : undefined, action: () => this.setView(m) })),
+        { separator: true },
+        { label: '新しいフォルダー', icon: G.newFolder, shortcut: 'Ctrl+Shift+N', action: () => void this.createFolder() },
+        { label: '新しいテキスト ドキュメント', icon: G.newFile, action: () => void this.createFile() },
+        { separator: true },
+        { label: u ? `元に戻す: ${u}` : '元に戻す', icon: G.undo, shortcut: 'Ctrl+Z', disabled: !u, action: () => this.host.undo() },
+        { label: r ? `やり直す: ${r}` : 'やり直す', icon: G.redo, shortcut: 'Ctrl+Y', disabled: !r, action: () => this.host.redo() },
+        { separator: true },
+        { label: '最新の情報に更新', icon: G.refresh, shortcut: 'F5', action: () => void this.refresh() },
+        { label: '隠しファイル', icon: G.hidden, checked: settings.showHidden, shortcut: 'Ctrl+H', action: () => this.host.setShowHidden(!settings.showHidden) },
+        { label: isFavorite(p) ? 'ピン留めを外す' : 'ナビゲーションにピン留め', icon: G.star, shortcut: 'Ctrl+D', action: () => this.host.toggleFavorite(p) },
+        { label: 'ペインの同期ナビゲーション', icon: G.link, checked: settings.syncNav, shortcut: 'Ctrl+Shift+S', action: () => this.host.setSyncNav(!settings.syncNav) },
+        { label: 'パスのコピー', icon: G.link, action: () => void api.shell.copyText(p) },
+        { label: 'ターミナルで開く', icon: G.terminal, shortcut: 'Ctrl+`', action: () => void api.shell.openTerminal(p) },
+        { label: 'エクスプローラーで開く', icon: G.explorer, action: () => void api.shell.open(p) },
+        { label: 'プロパティ', icon: G.properties, shortcut: 'Alt+Enter', action: () => void api.shell.properties([p]) },
+        { separator: true },
+        { label: 'その他のオプションを確認', icon: G.moreOptions, shortcut: 'Shift+F10', action: () => void this.showNativeMenu(x, y, false, true) }
+      ],
+      [{ icon: G.paste, title: '貼り付け  Ctrl+V', action: () => void this.paste() }]
+    )
+  }
+
+  /**
+   * Windows' own context menu for the selection (or the folder background), drawn by the helper process: every
+   * shell extension (7-Zip, VS Code, 送る, 新規作成…). Verbs the app does itself come back and run here.
+   */
+  async showNativeMenu(x: number, y: number, extended: boolean, background = false): Promise<void> {
+    if (this.isHome) return
+    const sel = this.selectedEntries
+    const one = sel.length === 1 ? sel[0] : null
+    const r =
+      background || !sel.length
+        ? await api.shell.nativeMenu({ dir: this.tab.path, x, y, extended })
+        : await api.shell.nativeMenu({ paths: sel.map((e) => e.path), x, y, extended, isDir: !!one?.isDir })
+    if (r.unavailable) {
+      await alert('Windows のメニューを表示できません', '補助プロセスが動いていません。アプリを再起動してください。')
+      return
+    }
+    if (r.error) await alert('コマンドを実行できませんでした', r.error)
+    if (r.handled === false && r.verb) {
+      switch (r.verb) {
+        case 'rename':
+          return void this.rename()
+        case 'delete':
+          return void this.deleteSelected(false)
+        case 'paste':
+          return void this.paste()
+        case 'newfolder':
+          return void this.createFolder()
+        case 'opennewwindow':
+        case 'opennewtab':
+          if (one) void this.openTab(one.path)
+          return
+        default:
+          if (one?.isDir) void this.navigate(one.path) // open / explore
+          return
+      }
+    }
+    // whatever Windows ran (新規作成, 送る, 7-Zip …) may have changed this folder
+    if (r.invoked) setTimeout(() => void this.refresh(), 400)
   }
 
   // ---------- rendering ----------
@@ -1843,11 +2014,11 @@ export class PaneView {
     this.header.hidden = t.view !== 'details'
     if (this.header.dataset['sig'] !== columnSig()) this.buildHeader()
     for (const m of VIEW_MODES) this.scroller.classList.toggle('mode-' + m, t.view === m)
-    this.viewBtn.replaceChildren(svg(ICON[t.view]))
+    for (const b of this.statusViews.querySelectorAll<HTMLElement>('.sb-view')) b.classList.toggle('on', b.dataset['mode'] === t.view)
     for (const c of this.header.querySelectorAll<HTMLElement>('.col')) {
       const on = c.dataset['key'] === t.sortKey
       c.classList.toggle('sorted', on)
-      c.querySelector('.sort-ind')!.textContent = on ? (t.sortAsc ? '▲' : '▼') : ''
+      c.classList.toggle('desc', on && !t.sortAsc)
     }
   }
   private scheduleRows(): void {
@@ -1912,10 +2083,11 @@ export class PaneView {
     // tooltips where the name may be clipped or the folder matters (grid modes, search hits)
     if (t.search) row.title = e.path
     else if (t.view !== 'details') row.title = e.name
-    if (t.view === 'icons') {
-      // thumbnail grid: the large shell icon first; Windows' thumbnail replaces it when there is one
+    if (t.view === 'icons' || t.view === 'large') {
+      // thumbnail grid: the shell icon first; Windows' thumbnail replaces it when there is one
+      const size = GRID_ICON[t.view]
       const thumb = h('div', 'thumb')
-      thumb.append(iconEl(e, 44))
+      thumb.append(iconEl(e, size.icon))
       if (!e.isDir) {
         const put = (url: string): void => {
           const img = h('img', 'thumb-img', { alt: '', draggable: 'false' })
@@ -1928,7 +2100,7 @@ export class PaneView {
           if (url === 'fallback') this.pageThumb(e, put)
           else put(url)
         }
-        const now = shellThumb(e, THUMB_CSS, this.thumbOwner, later)
+        const now = shellThumb(e, size.thumb, this.thumbOwner, later)
         if (now === 'fallback') this.pageThumb(e, put)
         else if (now) put(now)
       }
@@ -1993,7 +2165,10 @@ export class PaneView {
     }
     // thumbnails still queued for rows that scrolled away: drop them so the visible ones come first
     const live = new Set<string>()
-    if (t.view === 'icons') for (let i = start; i < end; i++) if (!v[i].isDir) live.add(thumbKey(v[i], THUMB_CSS))
+    if (t.view === 'icons' || t.view === 'large') {
+      const px = GRID_ICON[t.view].thumb
+      for (let i = start; i < end; i++) if (!v[i].isDir) live.add(thumbKey(v[i], px))
+    }
     pruneThumbs(this.thumbOwner, live)
   }
   renderStatus(): void {
@@ -2004,11 +2179,11 @@ export class PaneView {
     if (t.search) {
       text = `検索 "${t.search.query}": ${v.length} 件` + (t.search.running ? ' …' : t.search.truncated ? '（上限で打ち切り）' : ` / ${t.search.scanned.toLocaleString()} 項目を走査`)
     } else {
-      const dirs = v.filter((e) => e.isDir).length
-      text = `${v.length} 項目（フォルダー ${dirs}）`
-      if (t.filter) text += `  絞り込み: ${t.entries.length} 中`
+      // Explorer's wording: "10 個の項目"
+      text = `${v.length.toLocaleString()} 個の項目`
+      if (t.filter) text += `（${t.entries.length.toLocaleString()} 個中）`
     }
-    this.status.replaceChildren(h('span', '', {}, text))
+    this.statusText.replaceChildren(h('span', '', {}, text))
     if (sel.length) {
       // files count as they are; folders count once their total is known (Alt+S), "…" while computing
       let size = 0
@@ -2026,9 +2201,9 @@ export class PaneView {
           if (!s.done) pending = true
         }
       }
-      let label = `${sel.length} 選択`
+      let label = `${sel.length.toLocaleString()} 個の項目を選択`
       if (size || pending) label += `  ${formatSize(size)}${pending ? '…' : ''}${unknown ? '+' : ''}`
-      this.status.append(h('span', 'sel', {}, label))
+      this.statusText.append(h('span', 'sel', {}, label))
     }
   }
 

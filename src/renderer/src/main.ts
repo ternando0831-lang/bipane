@@ -1,4 +1,3 @@
-import '@fontsource-variable/inter'
 import './styles.css'
 import { api } from './api'
 import { isDialogOpen } from './dialog'
@@ -12,6 +11,7 @@ import { settingsDialog } from './settings-dialog'
 import { alert, infoToast } from './dialog'
 import { redo, undo } from './undo'
 import { TrayPanel } from './tray'
+import { CommandBar } from './commandbar'
 
 const app = document.getElementById('app')!
 const panesEl = document.getElementById('panes')!
@@ -34,13 +34,24 @@ let systemDark = matchMedia('(prefers-color-scheme: dark)').matches
 function applyTheme(): void {
   const dark = settings.theme === 'dark' || (settings.theme === 'system' && systemDark)
   document.documentElement.dataset['theme'] = dark ? 'dark' : 'light'
-  api.win.setTheme(dark)
+  api.win.setTheme(settings.theme)
 }
 applyTheme()
 api.win.onSystemTheme((d) => {
   systemDark = d
   applyTheme()
 })
+// Windows' accent color (個人用設定 → 色) tints buttons, focus rings and checks, like other Windows 11 apps
+function setAccent(c: string): void {
+  if (/^#[0-9a-f]{6}$/i.test(c)) document.documentElement.style.setProperty('--sys-accent', c)
+}
+void api.win.accent().then(setAccent)
+api.win.onAccent(setAccent)
+// no Mica while maximized (see styles.css): the page paints the fallback color itself
+const setMaximized = (on: boolean): void => void document.documentElement.classList.toggle('maximized', on)
+void api.win.isMaximized().then(setMaximized)
+api.win.onMaximized(setMaximized)
+void api.win.hasMica().then((on) => document.documentElement.classList.toggle('no-mica', !on))
 function cycleTheme(): void {
   const order = ['system', 'light', 'dark'] as const
   settings.theme = order[(order.indexOf(settings.theme) + 1) % order.length]
@@ -56,12 +67,15 @@ const host: PaneHost = {
     for (const x of panes) x.root.classList.toggle('active', x.index === activeIndex)
     updateTitle()
     void preview.show(p.cursorEntry) // the preview follows the active pane, not just its cursor moves
+    commandBar?.update()
     persist()
   },
   other: (p) => panes[p.index === 0 ? 1 : 0],
   otherVisible: () => !single,
   cursorChanged: (p) => {
-    if (p.index === activeIndex) void preview.show(p.cursorEntry)
+    if (p.index !== activeIndex) return
+    void preview.show(p.cursorEntry)
+    commandBar?.update()
   },
   togglePreview: () => setPreview(!preview.visible),
   homePath: () => homePath,
@@ -100,7 +114,8 @@ const host: PaneHost = {
   },
   places: () => sidebar.placesList,
   navigated: (p, from, to) => void syncOther(p, from, to),
-  setSyncNav
+  setSyncNav,
+  revealInNav: (p) => void sidebar.reveal(p)
 }
 
 // ---- ペインの同期ナビゲーション ----
@@ -214,6 +229,8 @@ function swapPanes(): void {
 }
 
 const preview = new Preview(document.getElementById('preview')!)
+// created once the panes exist (below); hooks above tolerate it being undefined during construction
+let commandBar: CommandBar | undefined
 
 function setPreview(on: boolean): void {
   preview.setVisible(on)
@@ -237,6 +254,7 @@ function setSingle(on: boolean): void {
     else void panes[1].openTab(HOME_PATH)
   }
   for (const p of panes) p.relayout()
+  commandBar?.update()
   active().focus()
   persist()
 }
@@ -248,6 +266,15 @@ panesEl.append(panes[0].root, splitter, panes[1].root)
 function active(): PaneView {
   return panes[activeIndex]
 }
+
+commandBar = new CommandBar(document.getElementById('cmdbar')!, {
+  active,
+  otherVisible: () => !single,
+  setShowHidden: (on) => setShowHidden(on),
+  previewVisible: () => preview.visible,
+  togglePreview: () => setPreview(!preview.visible),
+  openSettings: () => void openSettings()
+})
 
 function persist(): void {
   savePersisted({
@@ -579,10 +606,10 @@ window.addEventListener('keydown', (e) => {
     document.getElementById('help')!.classList.toggle('open')
   } else if (e.key === 'Escape' && document.getElementById('help')!.classList.contains('open')) {
     document.getElementById('help')!.classList.remove('open')
-  } else if (e.ctrlKey && !e.shiftKey && (k === 'l' || k === 'f') && !inInput) {
+  } else if (!inInput && ((e.ctrlKey && !e.shiftKey && (k === 'l' || k === 'f' || k === 'e')) || (e.altKey && k === 'd') || e.key === 'F4' || e.key === 'F3')) {
     // the list did not have focus (sidebar / header / dialog just closed): act on the active pane anyway
     e.preventDefault()
-    if (k === 'l') active().beginPathEdit()
+    if (k === 'l' || k === 'd' || e.key === 'F4') active().beginPathEdit()
     else active().focusFilter()
   }
 })

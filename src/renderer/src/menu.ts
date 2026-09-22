@@ -4,7 +4,19 @@ export interface MenuItem {
   disabled?: boolean
   danger?: boolean
   separator?: boolean
+  /** a check mark in the icon column (toggles, the current view / sort) */
+  checked?: boolean
+  /** 16px line icon (SVG path in a 16×16 box) in the icon column */
+  icon?: string
   action?: () => void
+}
+
+/** A row of icon-only commands across the top of the menu (Windows 11: 切り取り / コピー / 名前の変更 / 削除). */
+export interface MenuIconButton {
+  icon: string
+  title: string
+  disabled?: boolean
+  action: () => void
 }
 
 let current: HTMLElement | null = null
@@ -17,21 +29,25 @@ export function closeMenu(): void {
   window.removeEventListener('blur', closeMenu)
 }
 
+export function isMenuOpen(): boolean {
+  return !!current
+}
+
 function onDocDown(ev: MouseEvent): void {
   if (current && !current.contains(ev.target as Node)) closeMenu()
 }
 
 function onDocKey(ev: KeyboardEvent): void {
   if (!current) return
-  const items = Array.from(current.querySelectorAll<HTMLElement>('.menu-item:not(.disabled)'))
+  const items = Array.from(current.querySelectorAll<HTMLElement>('.menu-item:not(.disabled), .menu-iconbtn:not(:disabled)'))
   const idx = items.findIndex((i) => i.classList.contains('hover'))
   if (ev.key === 'Escape') {
     closeMenu()
-  } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+  } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
     ev.preventDefault()
+    const fwd = ev.key === 'ArrowDown' || ev.key === 'ArrowRight'
     // nothing highlighted yet: ↓ starts at the first item, ↑ at the last
-    const next =
-      ev.key === 'ArrowDown' ? (idx + 1) % items.length : idx < 0 ? items.length - 1 : (idx - 1 + items.length) % items.length
+    const next = fwd ? (idx + 1) % items.length : idx < 0 ? items.length - 1 : (idx - 1 + items.length) % items.length
     items.forEach((i, n) => i.classList.toggle('hover', n === next))
   } else if (ev.key === 'Enter') {
     ev.preventDefault()
@@ -43,10 +59,49 @@ function onDocKey(ev: KeyboardEvent): void {
   ev.stopImmediatePropagation()
 }
 
-export function showMenu(x: number, y: number, items: MenuItem[]): void {
+export function svgIcon(d: string, size = 16): SVGSVGElement {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  s.setAttribute('viewBox', '0 0 16 16')
+  s.setAttribute('width', String(size))
+  s.setAttribute('height', String(size))
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  p.setAttribute('d', d)
+  s.append(p)
+  return s
+}
+
+const CHECK = 'M3.5 8.5 6.5 11.5 12.5 4.5'
+
+/**
+ * Windows 11 style flyout menu at (x, y). `iconRow` puts the most common commands as icon buttons on top.
+ * Items get a 16px icon column (their icon, or a check mark).
+ */
+export function showMenu(x: number, y: number, items: MenuItem[], iconRow?: MenuIconButton[]): void {
   closeMenu()
   const m = document.createElement('div')
-  m.className = 'menu acrylic'
+  m.className = 'menu flyout'
+  if (iconRow?.length) {
+    const row = document.createElement('div')
+    row.className = 'menu-iconrow'
+    for (const b of iconRow) {
+      const btn = document.createElement('button')
+      btn.className = 'menu-iconbtn'
+      btn.title = b.title
+      btn.disabled = !!b.disabled
+      btn.append(svgIcon(b.icon))
+      btn.addEventListener('click', () => {
+        closeMenu()
+        b.action()
+      })
+      btn.addEventListener('mouseenter', () => {
+        m.querySelectorAll('.hover').forEach((e) => e.classList.remove('hover'))
+        btn.classList.add('hover')
+      })
+      row.append(btn)
+    }
+    m.append(row)
+  }
+  const hasIcons = items.some((it) => it.icon || it.checked !== undefined)
   for (const it of items) {
     if (it.separator) {
       m.append(Object.assign(document.createElement('div'), { className: 'menu-sep' }))
@@ -54,7 +109,15 @@ export function showMenu(x: number, y: number, items: MenuItem[]): void {
     }
     const row = document.createElement('div')
     row.className = 'menu-item' + (it.disabled ? ' disabled' : '') + (it.danger ? ' danger' : '')
+    if (hasIcons) {
+      const ic = document.createElement('span')
+      ic.className = 'menu-icon'
+      if (it.checked) ic.append(svgIcon(CHECK))
+      else if (it.icon) ic.append(svgIcon(it.icon))
+      row.append(ic)
+    }
     const l = document.createElement('span')
+    l.className = 'menu-label'
     l.textContent = it.label ?? ''
     row.append(l)
     if (it.shortcut) {
@@ -77,10 +140,11 @@ export function showMenu(x: number, y: number, items: MenuItem[]): void {
   }
   document.body.append(m)
   const r = m.getBoundingClientRect()
-  const px = Math.min(x, window.innerWidth - r.width - 8)
-  const py = Math.min(y, window.innerHeight - r.height - 8)
-  m.style.left = Math.max(4, px) + 'px'
-  m.style.top = Math.max(4, py) + 'px'
+  // open upward / leftward when there is no room, like a native menu
+  const px = x + r.width > window.innerWidth - 8 ? Math.max(4, x - r.width) : x
+  const py = y + r.height > window.innerHeight - 8 ? Math.max(4, Math.min(y - r.height, window.innerHeight - r.height - 8)) : y
+  m.style.left = px + 'px'
+  m.style.top = py + 'px'
   current = m
   setTimeout(() => {
     document.addEventListener('mousedown', onDocDown, true)
