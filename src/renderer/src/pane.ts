@@ -114,6 +114,9 @@ const GRID_ICON: Record<'icons' | 'large', { icon: number; thumb: number }> = {
 const OVERSCAN_ROWS = 4
 /** `.list-rows` sits 6px below the scroller's content top (styles.css) */
 const ROWS_TOP = 6
+/** Everything a row shows of an entry: equal after a re-list means the row can stay as it is. */
+const rowSig = (e: Entry): string =>
+  [e.name, e.size, e.mtime, e.birthtime, e.attr, e.attrs, e.cloud, e.hidden, e.isLink].join('|')
 
 /**
  * Effect to announce during dragover. Asking for an effect the drag source didn't allow makes the OS
@@ -276,6 +279,22 @@ export class PaneView {
     this.viewCache = null
     for (const el of this.rowEls.values()) el.remove()
     this.rowEls.clear()
+    this.clampIndices()
+  }
+  /** The same folder was re-listed: drop only the rows whose entry changed or went away. Folder rows are always
+   *  rebuilt, since their size cell follows the size cache that a change inside them clears. */
+  private invalidateChanged(prev: Entry[]): void {
+    if (this.editing) this.cancelInlineRename()
+    this.viewCache = null
+    const was = new Map(prev.map((e) => [e.path, rowSig(e)]))
+    const now = new Map(this.tab.entries.map((e) => [e.path, e]))
+    for (const [p, el] of this.rowEls) {
+      const e = now.get(p)
+      if (!e || e.isDir || was.get(p) !== rowSig(e)) {
+        el.remove()
+        this.rowEls.delete(p)
+      }
+    }
     this.clampIndices()
   }
   /** cursor / anchor are indices into `view`; keep them valid whenever the list may have shrunk */
@@ -882,6 +901,7 @@ export class PaneView {
       return false
     }
     rememberTypeNames(res.types)
+    const prev = t.entries
     t.entries = res.entries
     t.error = res.error ?? null
     t.loading = false
@@ -891,7 +911,10 @@ export class PaneView {
       t.viewAuto = false
     }
     if (t === this.tab) {
-      this.invalidate()
+      // a re-list (watcher, after an operation) keeps the rows that did not change: rebuilding every row replays
+      // each thumbnail's fade-in, and reading a file for its thumbnail alone fires the watcher (last access time)
+      if (silent) this.invalidateChanged(prev)
+      else this.invalidate()
       if (t.cursor < 0 && this.view.length && !silent) t.cursor = 0
       this.render()
       if (!silent) {
@@ -2089,8 +2112,10 @@ export class PaneView {
       const thumb = h('div', 'thumb')
       thumb.append(iconEl(e, size.icon))
       if (!e.isDir) {
-        const put = (url: string): void => {
-          const img = h('img', 'thumb-img', { alt: '', draggable: 'false' })
+        // fades in when it arrives later; one already cached shows at once (fading every row in again while
+        // scrolling flickers)
+        const put = (url: string, fade = true): void => {
+          const img = h('img', fade ? 'thumb-img' : 'thumb-img instant', { alt: '', draggable: 'false' })
           img.src = url
           thumb.replaceChildren(img)
         }
@@ -2102,7 +2127,7 @@ export class PaneView {
         }
         const now = shellThumb(e, size.thumb, this.thumbOwner, later)
         if (now === 'fallback') this.pageThumb(e, put)
-        else if (now) put(now)
+        else if (now) put(now, false)
       }
       row.append(thumb, h('div', 'name', {}, e.name))
       return row
