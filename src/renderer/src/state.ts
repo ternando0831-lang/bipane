@@ -29,6 +29,8 @@ export interface Tab {
   search: { id: string; query: string; running: boolean; hits: Entry[]; scanned: number; truncated: boolean } | null
   /** bumps on every load request; a response for an older request is dropped */
   loadSeq: number
+  /** the next load picks the folder's own view (remembered, else guessed from its contents) */
+  viewAuto: boolean
 }
 
 export function newTab(path: string, view: ViewMode = 'details'): Tab {
@@ -50,11 +52,39 @@ export function newTab(path: string, view: ViewMode = 'details'): Tab {
     scrollTop: 0,
     searchMode: false,
     search: null,
-    loadSeq: 0
+    loadSeq: 0,
+    viewAuto: true
   }
 }
 
+// ---- per-folder view mode (like Explorer: each folder keeps the layout it was last shown in) ----
+export const FOLDER_VIEWS_MAX = 1000
+const IMAGE_OR_VIDEO = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.heic', '.heif', '.avif', '.jfif', '.tif', '.tiff', '.dng', '.cr2', '.nef', '.arw', '.raf', '.rw2',
+  '.mp4', '.mov', '.mkv', '.webm', '.m4v', '.avi', '.wmv'
+])
+
+/** The view to open `path` in: what the user last chose there, else icons for a folder of pictures / videos. */
+export function viewForFolder(path: string, entries: Entry[]): ViewMode {
+  const saved = settings.folderViews[path.toLowerCase()]
+  if (saved) return saved
+  const files = entries.filter((e) => !e.isDir && !e.hidden)
+  if (files.length >= 4 && files.filter((e) => IMAGE_OR_VIDEO.has(e.ext)).length / files.length >= 0.6) return 'icons'
+  return 'details'
+}
+
+/** Remember the user's choice for this folder (most recent last; the oldest drop off past the cap). */
+export function rememberFolderView(path: string, mode: ViewMode): void {
+  const key = path.toLowerCase()
+  delete settings.folderViews[key]
+  settings.folderViews[key] = mode
+  const keys = Object.keys(settings.folderViews)
+  for (let i = 0; i < keys.length - FOLDER_VIEWS_MAX; i++) delete settings.folderViews[keys[i]]
+}
+
 export type Theme = 'system' | 'light' | 'dark'
+/** What a launch opens: one home tab per pane (default), or the tabs that were open last time. */
+export type StartupMode = 'home' | 'restore'
 
 // ---- details-view columns (global setting, persisted) ----
 export type ColumnKey = SortKey
@@ -110,6 +140,9 @@ export interface Settings {
   tray: string[]
   /** navigating in one pane mirrors into the other */
   syncNav: boolean
+  /** view mode chosen per folder, keyed by lower-cased path */
+  folderViews: Record<string, ViewMode>
+  startup: StartupMode
 }
 
 export const RECENT_MAX = 10
@@ -122,7 +155,9 @@ export const settings: Settings = {
   favorites: [],
   recent: [],
   tray: [],
-  syncNav: false
+  syncNav: false,
+  folderViews: {},
+  startup: 'home'
 }
 
 const sameKey = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
@@ -188,6 +223,16 @@ export interface PersistedState {
   recent?: string[]
   tray?: string[]
   syncNav?: boolean
+  folderViews?: Record<string, ViewMode>
+  startup?: StartupMode
+}
+
+function sanitizeFolderViews(v: unknown): Record<string, ViewMode> {
+  const out: Record<string, ViewMode> = {}
+  if (!v || typeof v !== 'object') return out
+  const entries = Object.entries(v as Record<string, unknown>).slice(-FOLDER_VIEWS_MAX)
+  for (const [k, m] of entries) if (k && VIEW_MODES.includes(m as ViewMode)) out[k.toLowerCase()] = m as ViewMode
+  return out
 }
 
 function stringList(v: unknown, max: number): string[] {
@@ -247,7 +292,9 @@ export function loadPersisted(): PersistedState | null {
         : [],
       recent: stringList(s.recent, RECENT_MAX),
       tray: stringList(s.tray, TRAY_MAX),
-      syncNav: !!s.syncNav
+      syncNav: !!s.syncNav,
+      folderViews: sanitizeFolderViews(s.folderViews),
+      startup: s.startup === 'restore' ? 'restore' : 'home'
     }
   } catch {
     return null

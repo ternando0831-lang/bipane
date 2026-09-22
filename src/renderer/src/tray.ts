@@ -1,6 +1,5 @@
-import type { Entry } from '@shared/types'
 import { api } from './api'
-import { baseName, parentOf } from './format'
+import { baseName, parentOf, stubEntry } from './format'
 import { iconEl } from './icons'
 import { showMenu } from './menu'
 import { onOpCompleted } from './ops'
@@ -140,8 +139,7 @@ export class TrayPanel {
       const row = el('side-item tray-item' + (missing ? ' missing' : ''))
       row.title = p
       row.dataset['path'] = p
-      const fake: Entry = { name: baseName(p), path: p, isDir, isLink: false, hidden: false, size: 0, mtime: 0, birthtime: 0, ext: isDir ? '' : p.slice(p.lastIndexOf('.')).toLowerCase(), attrs: '' }
-      row.append(iconEl(fake))
+      row.append(iconEl(stubEntry(p, isDir)))
       const text = el('side-text')
       text.append(el('side-label', baseName(p)), el('side-sub', parentOf(p) ?? ''))
       row.append(text)

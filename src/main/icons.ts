@@ -1,37 +1,63 @@
 import { app } from 'electron'
-import path from 'node:path'
+import type { IconRequest, ThumbRequest, ThumbResult } from '@shared/types'
+import * as host from './shellhost'
 
-/** Extensions whose icon depends on the individual file, not the type. */
-const PER_FILE = new Set(['.exe', '.lnk', '.ico', '.url', '.appref-ms', '.msi', '.scr', '.cur'])
-
+/** In-flight / finished icon lookups by the renderer's own key (type, size, and the path for per-item icons). */
 const cache = new Map<string, Promise<string>>()
 
-function keyFor(p: string, isDir: boolean, large: boolean): string {
-  const size = large ? 'L:' : 'N:'
-  if (isDir) return size + 'dir:generic'
-  const ext = path.extname(p).toLowerCase()
-  if (!ext) return size + 'file:none'
-  if (PER_FILE.has(ext)) return size + 'file:' + p.toLowerCase()
-  return size + 'ext:' + ext
+function keyFor(r: IconRequest): string {
+  if (r.mode === 'dir') return `${r.px}:dir`
+  if (r.mode === 'file') return `${r.px}:f:${r.path.toLowerCase()}`
+  const dot = r.path.lastIndexOf('.')
+  const slash = Math.max(r.path.lastIndexOf('\\'), r.path.lastIndexOf('/'))
+  return `${r.px}:x:${dot > slash ? r.path.slice(dot).toLowerCase() : ''}`
 }
 
-export async function getIconDataUrl(p: string, isDir: boolean, large = false): Promise<string> {
-  const key = keyFor(p, isDir, large)
-  let pending = cache.get(key)
-  if (!pending) {
-    pending = app
-      .getFileIcon(p, { size: large ? 'large' : 'normal' })
-      .then((img) => (img.isEmpty() ? '' : img.toDataURL()))
-      .catch(() => '')
-    cache.set(key, pending)
-    // a transient failure (locked file, unreachable share) must not poison the whole extension
-    void pending.then((url) => {
-      if (!url && cache.get(key) === pending) cache.delete(key)
+async function fetchIcon(r: IconRequest): Promise<string> {
+  if (host.available()) {
+    try {
+      return (await host.call<{ url: string }>('icon', { path: r.path, mode: r.mode, px: r.px }, 15_000)).url
+    } catch (err) {
+      if (!host.isHostFailure(err)) return ''
+    }
+  }
+  // fallback: Electron's own lookup (32px at most, blurry when scaled up but better than nothing)
+  const img = await app.getFileIcon(r.path, { size: r.px > 32 ? 'large' : 'normal' })
+  return img.isEmpty() ? '' : img.toDataURL()
+}
+
+export function getIconDataUrl(r: IconRequest): Promise<string> {
+  const key = keyFor(r)
+  let p = cache.get(key)
+  if (!p) {
+    p = fetchIcon(r).catch(() => '')
+    cache.set(key, p)
+    // a transient failure (locked file, unreachable share) must not poison the whole type
+    void p.then((url) => {
+      if (!url && cache.get(key) === p) cache.delete(key)
     })
-    if (cache.size > 2000) {
+    if (cache.size > 4000) {
       const first = cache.keys().next().value
       if (first !== undefined) cache.delete(first)
     }
   }
-  return pending
+  return p
+}
+
+export async function getThumb(r: ThumbRequest): Promise<ThumbResult> {
+  if (!host.available()) return { fallback: true }
+  try {
+    return await host.call<ThumbResult>('thumb', { key: r.key, path: r.path, px: r.px, cacheOnly: r.cacheOnly }, 30_000)
+  } catch (err) {
+    return host.isHostFailure(err) ? { fallback: true } : { none: true }
+  }
+}
+
+export async function cancelThumbs(keys: string[]): Promise<void> {
+  if (!keys.length || !host.available()) return
+  try {
+    await host.call('thumbCancel', { keys }, 5_000)
+  } catch {
+    /* nothing queued any more */
+  }
 }

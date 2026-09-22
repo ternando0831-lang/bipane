@@ -42,13 +42,17 @@ const api: ExploreApi = {
     onDone: on<SearchDone>('search:done')
   },
   icon: {
-    get: (p: string, isDir?: boolean, large?: boolean) => ipcRenderer.invoke('icon:get', p, !!isDir, !!large)
+    get: (req) => ipcRenderer.invoke('icon:get', req)
+  },
+  thumb: {
+    get: (req) => ipcRenderer.invoke('thumb:get', req),
+    cancel: (keys) => ipcRenderer.invoke('thumb:cancel', keys)
   },
   shell: {
     open: (p) => ipcRenderer.invoke('shell:open', p),
     openWith: (p) => ipcRenderer.invoke('shell:openWith', p),
     showInExplorer: (p) => ipcRenderer.invoke('shell:showInExplorer', p),
-    properties: (p) => ipcRenderer.invoke('shell:properties', p),
+    properties: (ps) => ipcRenderer.invoke('shell:properties', ps),
     openTerminal: (d) => ipcRenderer.invoke('shell:openTerminal', d),
     copyFiles: (ps, cut) => ipcRenderer.invoke('shell:copyFiles', ps, cut),
     readFiles: () => ipcRenderer.invoke('shell:readFiles'),

@@ -101,6 +101,20 @@ export class Preview {
       rows.append(el('div', 'pv-k', 'サイズ'), this.sizeCell)
       return
     }
+    if (e.cloud) addRow('状態', CLOUD_LABEL[e.cloud])
+    if (e.cloud === 1 && !this.download.has(e.path.toLowerCase())) {
+      // online-only: reading it for a preview would download it. Show what Windows has cached, and ask.
+      const box = el('div', 'pv-empty pv-cloud')
+      const btn = el('button', 'pv-btn', '表示する（ダウンロードされます）')
+      btn.addEventListener('click', () => {
+        this.download.add(e.path.toLowerCase())
+        void this.show(e, true)
+      })
+      box.append(el('div', '', 'クラウドにのみあるファイルです'), btn)
+      this.stage.append(box)
+      void this.shellThumb(e, my, null)
+      return
+    }
     if (IMAGE_EXT.has(e.ext)) {
       const img = el('img', 'pv-image')
       img.alt = e.name
@@ -178,6 +192,25 @@ export class Preview {
       }
       return
     }
-    this.stage.append(el('div', 'pv-empty', 'プレビューに対応していない形式です'))
+    // anything else: Windows' own thumbnail (Office documents, PSD, 3D models… whatever has a handler)
+    await this.shellThumb(e, my, 'プレビューに対応していない形式です')
+  }
+
+  /** Online-only files the user chose to open here anyway (this session). */
+  private download = new Set<string>()
+
+  /** The shell thumbnail in the stage; `fallback` text (or nothing) when there is none. */
+  private async shellThumb(e: Entry, my: number, fallback: string | null): Promise<void> {
+    const px = Math.round(300 * (window.devicePixelRatio || 1))
+    const r = await api.thumb.get({ key: `pv|${e.path.toLowerCase()}|${e.mtime}|${px}`, path: e.path, px, cacheOnly: e.cloud === 1 })
+    if (my !== this.seq) return
+    if (r.url) {
+      const img = el('img', 'pv-image')
+      img.alt = e.name
+      img.src = r.url
+      this.stage.prepend(img)
+    } else if (fallback) this.stage.append(el('div', 'pv-empty', fallback))
   }
 }
+
+const CLOUD_LABEL = { 0: '', 1: 'クラウドのみ', 2: 'このデバイスで使用可能', 3: '常にこのデバイスに保持' } as const

@@ -1,6 +1,6 @@
-import type { DriveInfo, Entry, QuickPlace, RecentFile } from '@shared/types'
+import type { DriveInfo, QuickPlace, RecentFile } from '@shared/types'
 import { api } from './api'
-import { baseName, formatDate, formatSize, parentOf } from './format'
+import { baseName, formatDate, formatSize, parentOf, stubEntry } from './format'
 import { iconEl } from './icons'
 import { showMenu, type MenuItem } from './menu'
 import { ICON_CLOCK, ICON_DRIVE, ICON_FOLDER, ICON_STAR, icon, PLACE_ICONS, type NavWhere } from './sidebar'
@@ -98,7 +98,7 @@ export class HomeView {
             { label: 'フォルダーを開く', action: () => this.host.open(parentOf(opts.path) ?? opts.path, 'active') }
           ]
       if (opts.menu) items.push({ separator: true }, ...opts.menu)
-      items.push({ separator: true }, { label: 'プロパティ', action: () => void api.shell.properties(opts.path) })
+      items.push({ separator: true }, { label: 'プロパティ', action: () => void api.shell.properties([opts.path]) })
       showMenu(e.clientX, e.clientY, items)
     })
     void api.fs.exists(opts.path).then((ok) => c.classList.toggle('missing', !ok))
@@ -162,8 +162,8 @@ export class HomeView {
       })
     )
     const fileCards = files.map((f) => {
-      const fake: Entry = { name: f.name, path: f.path, isDir: f.isDir, isLink: false, hidden: false, size: 0, mtime: f.at, birthtime: 0, ext: f.ext, attrs: '' }
-      return this.card({ label: f.name, sub: `${parentOf(f.path) ?? ''}  ·  ${formatDate(f.at)}`, path: f.path, isDir: f.isDir, icon: iconEl(fake) })
+      const icon = iconEl(stubEntry(f.path, f.isDir, f.at), 22)
+      return this.card({ label: f.name, sub: `${parentOf(f.path) ?? ''}  ·  ${formatDate(f.at)}`, path: f.path, isDir: f.isDir, icon })
     })
     const more = [this.section('ドライブ', ICON_DRIVE, driveCards), this.section('最近使ったファイル', ICON_CLOCK, fileCards, 'hsec-files')]
     this.root.append(...more.filter((s): s is HTMLElement => !!s))

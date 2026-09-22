@@ -516,10 +516,10 @@ body.resizing * {
 }
 
 /* ---------- home page ---------- */
-.pane.home .filterwrap,
-.pane.home .list-header,
-.pane.home .list,
-.pane.home .statusbar {
+.pane.on-home .filterwrap,
+.pane.on-home .list-header,
+.pane.on-home .list,
+.pane.on-home .statusbar {
   display: none;
 }
 .home {
@@ -530,7 +530,7 @@ body.resizing * {
   padding: 8px 22px 24px;
   outline: none;
 }
-.pane.home .home {
+.pane.on-home .home {
   display: block;
 }
 .hgreet {
@@ -1420,6 +1420,10 @@ svg.icon.link {
 .list-empty.error {
   color: var(--danger);
 }
+/* most folders list in well under a quarter second: only a slow one (network, huge folder) says so */
+.list-empty.loading {
+  animation: fade 120ms ease 250ms both;
+}
 
 /* status */
 .statusbar {
@@ -1651,6 +1655,44 @@ svg.icon.link {
 }
 .rn-summary.bad {
   color: var(--danger-ink);
+}
+/* 設定 */
+.set-section + .set-section {
+  margin-top: 16px;
+}
+.set-head {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-4);
+  margin-bottom: 6px;
+}
+.set-options {
+  display: grid;
+  gap: 2px;
+}
+.set-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.set-option:hover {
+  background: var(--hover);
+}
+.set-option input {
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+.set-option-text {
+  display: grid;
+  gap: 1px;
+}
+.set-hint {
+  font-size: 11.5px;
+  color: var(--ink-4);
 }
 .dialog-hint {
   margin-top: 6px;
@@ -1901,6 +1943,11 @@ svg.icon.link {
   text-align: center;
   padding: 24px;
   font-size: 12.5px;
+}
+.pv-cloud {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
 }
 .pv-meta {
   border-top: 1px solid var(--line);

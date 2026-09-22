@@ -1,0 +1,161 @@
+import { app } from 'electron'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+
+/**
+ * The resident Windows helper (`native/exploreme-shell`, C#): directory listing, shell icons / thumbnails, the shell
+ * context menu, property sheets, the clipboard and the recycle bin through Win32 / COM directly.
+ * One process, newline-delimited JSON over stdio. When it cannot start (or keeps crashing) every caller falls
+ * back to its Node implementation, so the app still works without it.
+ */
+
+interface Pending {
+  resolve: (v: unknown) => void
+  reject: (e: Error) => void
+  timer: NodeJS.Timeout | null
+}
+
+/** Error from the helper, carrying a Node-style code (ENOENT, EACCES, …) for `describeError`. */
+export class HostError extends Error {
+  constructor(
+    readonly code: string,
+    message: string
+  ) {
+    super(message)
+  }
+}
+
+let child: ChildProcess | null = null
+let ready: Promise<boolean> | null = null
+let seq = 0
+let buf = ''
+const pending = new Map<number, Pending>()
+/** crash timestamps: three within a minute and the helper stays off for this session */
+const crashes: number[] = []
+let disabled = false
+
+function exePath(): string {
+  return app.isPackaged ? path.join(process.resourcesPath, 'exploreme-shell.exe') : path.join(app.getAppPath(), 'resources', 'exploreme-shell.exe')
+}
+
+function onLine(line: string): void {
+  let m: { id?: number; ok?: boolean; r?: unknown; code?: string; e?: string }
+  try {
+    m = JSON.parse(line)
+  } catch {
+    console.error('[exploreme-shell] bad line', line.slice(0, 200))
+    return
+  }
+  if (m.id === undefined) return
+  const p = pending.get(m.id)
+  if (!p) return
+  pending.delete(m.id)
+  if (p.timer) clearTimeout(p.timer)
+  if (m.ok) p.resolve(m.r)
+  else p.reject(new HostError(m.code ?? 'EFAIL', m.e ?? 'exploreme-shell error'))
+}
+
+function start(): Promise<boolean> {
+  if (disabled) return Promise.resolve(false)
+  if (ready) return ready
+  const exe = exePath()
+  if (!existsSync(exe)) {
+    console.error('[exploreme-shell] missing', exe)
+    disabled = true
+    return Promise.resolve(false)
+  }
+  ready = new Promise<boolean>((resolve) => {
+    let settled = false
+    const settle = (ok: boolean): void => {
+      if (!settled) {
+        settled = true
+        resolve(ok)
+      }
+    }
+    const c = spawn(exe, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    child = c
+    buf = ''
+    c.on('error', (err) => {
+      console.error('[exploreme-shell] spawn failed', err.message)
+      disabled = true
+      settle(false)
+    })
+    c.stderr?.on('data', (d: Buffer) => console.error(String(d).trimEnd()))
+    c.stdout?.on('data', (d: Buffer) => {
+      buf += d.toString('utf8')
+      let i: number
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i)
+        buf = buf.slice(i + 1)
+        if (!settled && line.startsWith('{"ready"')) settle(true)
+        else onLine(line)
+      }
+    })
+    c.on('exit', (code) => {
+      if (child === c) {
+        child = null
+        ready = null
+      }
+      for (const [id, p] of pending) {
+        if (p.timer) clearTimeout(p.timer)
+        p.reject(new HostError('EHOST', `exploreme-shell exited (${code})`))
+        pending.delete(id)
+      }
+      settle(false)
+      if (quitting) return
+      const now = Date.now()
+      crashes.push(now)
+      while (crashes.length && now - crashes[0] > 60_000) crashes.shift()
+      console.error(`[exploreme-shell] exited with ${code}`)
+      if (crashes.length >= 3) {
+        console.error('[exploreme-shell] crashing repeatedly: falling back to the Node implementations')
+        disabled = true
+      }
+    })
+    // a helper that never says "ready" is as good as none
+    setTimeout(() => settle(false), 5000)
+  })
+  return ready
+}
+
+let quitting = false
+app.on('will-quit', () => {
+  quitting = true
+  child?.stdin?.end()
+})
+
+/** Start the helper early so the first listing does not pay for the process start. */
+export function warmUp(): void {
+  void start()
+}
+
+/** True when the helper is running (or can still be started). */
+export function available(): boolean {
+  return !disabled
+}
+
+/**
+ * Send one request. `timeoutMs = null` for operations that wait on the user (menus, dialogs).
+ * Rejects with `HostError('EHOST')` when the helper is unavailable — callers then use their fallback.
+ */
+export async function call<T>(op: string, args: Record<string, unknown> = {}, timeoutMs: number | null = 15_000): Promise<T> {
+  if (!(await start()) || !child?.stdin) throw new HostError('EHOST', 'exploreme-shell unavailable')
+  const id = ++seq
+  return new Promise<T>((resolve, reject) => {
+    const timer =
+      timeoutMs === null
+        ? null
+        : setTimeout(() => {
+            pending.delete(id)
+            reject(new HostError('ETIMEDOUT', `${op} timed out`))
+          }, timeoutMs)
+    pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer })
+    child!.stdin!.write(JSON.stringify({ ...args, id, op }) + '\n')
+  })
+}
+
+/** The helper could not run the request at all (not an ordinary file-system error): use the fallback. */
+export function isHostFailure(err: unknown): boolean {
+  return err instanceof HostError && err.code === 'EHOST'
+}

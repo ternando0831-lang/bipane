@@ -16,6 +16,16 @@ Electron 33 + electron-vite + TypeScript（レンダラーはフレームワー�
 - **アプリのウィンドウは `Get-Process` の `MainWindowTitle` で探さない。** ツールチップ（Chromium はタイトル無しの可視トップレベルウィンドウ）が出ていると、それが "main window" になって `NO_WINDOW` になる。`EnumWindows` で「可視かつタイトルに Explore Me を含む」ウィンドウを探す（scratchpad の `keys.ps1` `shot.ps1` `click.ps1` `drag.ps1` は対応済み）。クリック後はカーソルをタイトルバーへ退避させる
 - Windows のプロパティシートは `Get-Process` の `MainWindowHandle` に出ない。存在確認は `EnumWindows` で「自プロセスの可視ウィンドウ数」を数える（`shellx.ts` の `PS_WINDOW_COUNT`）
 
+## 補助プロセス（exploreme-shell.exe）
+
+- `native/exploreme-shell/*.cs`（C# 5）を Windows 標準の .NET Framework csc でビルドし `resources/exploreme-shell.exe` に置く（`scripts/build-native.mjs`。`npm run dev` / `build` / `dist` の前に自動、ソースが新しいときだけ）。配布時は `extraResources` で同梱。exe は git 管理外
+- main の `shellhost.ts` が 1 本だけ spawn し、stdin/stdout の改行区切り JSON で要求する。一覧（FindFirstFileEx）・アイコン（システムイメージリスト）・サムネイル（IShellItemImageFactory）・シェルの右クリックメニュー・プロパティ・クリップボード・ごみ箱・ドライブ・「プログラムから開く」を担う
+- **op を足すときは C# の `Dispatch` → `shellhost.call()` → 呼び出し側で `isHostFailure(err)` なら Node 実装へフォールバック**の順。起動できない・1 分に 3 回落ちたら Node 実装に固定される。ユーザー操作を待つ op（menu / props / openWith / trash）は `timeoutMs = null`
+- **アプリ起動中は exe がロックされてビルドが失敗する**（CS0016）。ビルド前にアプリを終了する（補助プロセスは stdin が閉じると自分で終わる）
+- **IShellItemImageFactory のサムネイルは DIB ヘッダーが下から（biHeight > 0）と言うのに実データは上から並ぶ。** 反転させない（元画像の上端・下端の明るさで確認済み）。HBITMAP は `Image.FromHbitmap` だとアルファが落ちるので行を手でコピーする
+- 補助プロセスは裏のプロセスなので、自分のウィンドウ（プロパティ・メニュー）を前面に出すのは `ShellMenu.ForceForeground`（UI スレッドで呼ぶ）。素の `SetForegroundWindow` は拒否されてアプリの裏に出る
+- 名前を `shellhost.exe` にしない（Windows 自身の `C:\Windows\System32\ShellHost.exe` と紛らわしい）
+
 ## 設計上の約束
 
 - vault への書き込みはしない。IPC は `src/shared/types.ts` の `ExploreApi` が契約。追加するときは types → preload → main の順で3か所そろえる
@@ -24,7 +34,7 @@ Electron 33 + electron-vite + TypeScript（レンダラーはフレームワー�
 - テーマは `styles.css` の CSS 変数だけで切り替える（`:root` = ライト、`:root[data-theme='dark']` = ダーク）。TS 側で色を直書きしない。ネイティブのキャプションボタン色は `win:setTheme` でメインに通知する
 - 見た目の正本は Claude Design の「Explore Me - 新UI」（`design/` にエクスポートを置いてある）。数値はそこから取る
 - `attrib` による隠し属性検出は `listDir` 内で stat と並行実行。遅延が問題になったら遅延適用に切り替える。**`attrib.exe` を直接 `execFile` する（cmd.exe を挟まない）。** cmd 経由だと `foo&calc&bar` のようなフォルダ名がコマンドとして実行される
-- **外部プロセスの呼び出し方**: PowerShell は `runPowerShell()`（`listing.ts`）経由。stdout を UTF-8 に固定し、エラーレコードを exit 1 に変換している。長いパス列挙は一時ファイル経由（コマンドライン 32K 制限）。**コンソールアプリ（powershell / cmd）を `spawn` するとき `detached: true` を付けない**（コンソールを持てず 60ms で無言終了する。プロパティ画面が初期実装から開いていなかった原因）。GUI アプリ（rundll32 / wt）は付けてよい。fire-and-forget の子には必ず `.on('error')`
+- **外部プロセスの呼び出し方**: Windows API で済むものは補助プロセスへ（上記）。PowerShell は補助プロセスが使えないときのフォールバックだけに残っている。PowerShell は `runPowerShell()`（`listing.ts`）経由。stdout を UTF-8 に固定し、エラーレコードを exit 1 に変換している。長いパス列挙は一時ファイル経由（コマンドライン 32K 制限）。**コンソールアプリ（powershell / cmd）を `spawn` するとき `detached: true` を付けない**（コンソールを持てず 60ms で無言終了する。プロパティ画面が初期実装から開いていなかった原因）。GUI アプリ（rundll32 / wt）は付けてよい。fire-and-forget の子には必ず `.on('error')`
 - **一覧の再描画は 2 段階**: `invalidateView()` = 並び・絞り込み・隠し表示・検索ヒット追加（viewCache だけ捨て、行 DOM は使い回す）／ `invalidate()` = `load`/`refresh` で中身が変わったとき（行 DOM を全破棄）。どちらも `clampIndices()` で cursor/anchor を範囲内に収める。`load` は `Tab.loadSeq` で古い応答を捨て boolean を返す
 - **ドラッグ＆ドロップ**: `dragover` の `dropEffect` は `dropEffectFor(e)` で `effectAllowed` に合わせる（`startDrag` の許可は `copyLink` だけ。`move` を要求すると OS が ✖ で拒否し drop が来ない）。`dataTransfer.files` は `Array.from()` して File の配列で preload に渡す（FileList は contextBridge を越えると `{}` になる）
 - **キャンセル可能な長い処理**は `fsops.registerJob(id, onCancel)` に登録し、renderer は `fs.cancel(id)` で止める（コピー／移動、今後の zip・フォルダサイズ）
@@ -33,5 +43,9 @@ Electron 33 + electron-vite + TypeScript（レンダラーはフレームワー�
 - お気に入り・最近・仮置きは `settings`（`state.ts`）が唯一の正で、サイドバー（`sidebar.ts` / `tray.ts`）とホーム画面（`home.ts`）は毎回そこから描く。変更したら `listsChanged()`（main.ts）で永続化と再描画をまとめて行う。名前変更・移動は `remapPath` で追従
 - zip は `System32\tar.exe`（bsdtar）を引数配列で spawn。**作成時は `--options hdrcharset=UTF-8` を必ず付ける**（無いと日本語名が `?` になり展開で `_` に化ける）。進捗は `-v` の行数
 - 列は `settings.columns`（全体設定）→ `columnTemplate()` を `:root` の `--cols` に流す。行は `dataset.sig` が違えば作り直す。名前列は `minmax(150px, 1fr)`
-- 永続化は `localStorage`（`explore-me:state`）。タブのパス・アクティブペイン・分割比・1画面・プレビュー・隠し表示
+- 永続化は `localStorage`（`explore-me:state`）。タブのパス・アクティブペイン・分割比・1画面・プレビュー・隠し表示・フォルダーごとの表示方法・起動時の動作
+- **起動時は既定で左右ともホームタブ 1 枚**（`settings.startup = 'home'`）。設定（Ctrl+,）で `restore` にすると前回のタブをそのまま復元する。起動のたびにホームタブを「足す」実装にしない（起動ごとにタブが 1 枚ずつ増えた）
+- **表示方法はフォルダーごと**（`settings.folderViews`、小文字パス → ViewMode、上限 1000）。`navigate` が `tab.viewAuto` を立て、`load` が記憶値か中身からの推定（画像・動画が 6 割以上ならアイコン）を適用する。`setView` がそのフォルダーに記憶する
+- 隠しファイルはエクスプローラーと同じ: 隠し属性だけで判定（`.git` のようなドット名は表示）、隠し + システム（保護された OS ファイル）は隠しファイル表示中も出さない
+- **OneDrive のクラウドのみのファイル（`Entry.cloud === 1`）は中身を読まない。** サムネイルは Windows のキャッシュだけ（`cacheOnly`）、プレビューは「表示する（ダウンロードされます）」を押したときだけ
 - UI 文言は日本語。ショートカット追加時は `index.html` のヘルプとコンテキストメニューの表記も同時に更新する

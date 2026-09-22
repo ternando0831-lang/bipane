@@ -1,11 +1,12 @@
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, shell } from 'electron'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import type { OpRequest, SearchRequest, StatInfo } from '@shared/types'
+import type { IconRequest, OpRequest, SearchRequest, StatInfo, ThumbRequest } from '@shared/types'
 import { listDir, listDrives, quickPlaces, recentFiles, describeError } from './listing'
 import { cancelOp, checkConflicts, closeAllWatchers, removePaths, runOp, trashPaths, unwatchDir, watchDir } from './fsops'
 import { cancelSearch, startSearch } from './search'
-import { getIconDataUrl } from './icons'
+import { cancelThumbs, getIconDataUrl, getThumb } from './icons'
+import * as shellhost from './shellhost'
 import * as shellx from './shellx'
 import { loadWindowState, trackWindowState } from './winstate'
 import { dirSize } from './dirsize'
@@ -39,6 +40,8 @@ function applyTheme(dark: boolean): void {
   const t = dark ? THEME.dark : THEME.light
   win.setBackgroundColor(t.bg)
   win.setTitleBarOverlay({ color: t.bg, symbolColor: t.symbol, height: TITLEBAR_H })
+  // shell menus drawn by the helper follow the app theme
+  void shellhost.call('theme', { dark }).catch(() => undefined)
 }
 
 function createWindow(): void {
@@ -227,14 +230,16 @@ function registerIpc(): void {
   })
   ipcMain.handle('search:cancel', (_e, id: string) => cancelSearch(id))
 
-  // ---- icons ----
-  ipcMain.handle('icon:get', (_e, p: string, isDir: boolean, large: boolean) => getIconDataUrl(p, isDir, large))
+  // ---- icons / thumbnails ----
+  ipcMain.handle('icon:get', (_e, req: IconRequest) => getIconDataUrl(req))
+  ipcMain.handle('thumb:get', (_e, req: ThumbRequest) => getThumb(req))
+  ipcMain.handle('thumb:cancel', (_e, keys: string[]) => cancelThumbs(keys))
 
   // ---- shell ----
   ipcMain.handle('shell:open', wrap((p: string) => shellx.openPath(p)))
   ipcMain.handle('shell:openWith', wrap((p: string) => shellx.openWith(p)))
   ipcMain.handle('shell:showInExplorer', wrap((p: string) => shellx.showInExplorer(p)))
-  ipcMain.handle('shell:properties', wrap((p: string) => shellx.showProperties(p)))
+  ipcMain.handle('shell:properties', wrap((ps: string[]) => shellx.showProperties(ps)))
   ipcMain.handle('shell:openTerminal', wrap((d: string) => shellx.openTerminal(d)))
   ipcMain.handle('shell:copyFiles', wrap((paths: string[], cut: boolean) => shellx.copyFilesToClipboard(paths, cut)))
   ipcMain.handle('shell:readFiles', wrap(() => shellx.readFilesFromClipboard()))
@@ -344,6 +349,7 @@ app.setAppUserModelId('dev.terua.exploreme')
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null)
+  shellhost.warmUp() // the first listing should not pay for starting the helper
   registerIpc()
   createWindow()
   app.on('activate', () => {

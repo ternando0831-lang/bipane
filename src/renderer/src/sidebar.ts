@@ -29,7 +29,10 @@ export const PLACE_ICONS: Record<QuickPlace['kind'], string> = {
   music: 'M6 13a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM8 11V3l5-1v7M13 9a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
   videos: 'M2 4h9v8H2zM11 7l3-2v6l-3-2'
 }
-export const ICON_FOLDER = 'M1.5 4.2h4.2l1.4 1.8h7.4v7.3a.8.8 0 0 1-.8.8H2.3a.8.8 0 0 1-.8-.8z'
+/** 最近のフォルダー rows in the sidebar (the home page lists all RECENT_MAX) */
+const SIDEBAR_RECENT = 5
+
+export const ICON_FOLDER ='M1.5 4.2h4.2l1.4 1.8h7.4v7.3a.8.8 0 0 1-.8.8H2.3a.8.8 0 0 1-.8-.8z'
 export const ICON_STAR = 'M8 1.8l1.9 4 4.4.6-3.2 3 .8 4.4L8 11.7l-3.9 2.1.8-4.4-3.2-3 4.4-.6z'
 export const ICON_CLOCK = 'M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 4.5V8l2.5 1.5'
 export const ICON_DRIVE = 'M2 4h12v8H2zM4 10h1M11 10h1'
@@ -151,7 +154,7 @@ export class Sidebar {
         { label: '新しいタブで開く', action: () => this.host.navigate(path, 'tab') },
         { label: '反対側のペインで開く', action: () => this.host.navigate(path, 'other') },
         ...(opts.menu ? [{ separator: true } as MenuItem, ...opts.menu] : []),
-        ...(path === HOME_PATH ? [] : [{ separator: true } as MenuItem, { label: 'プロパティ', action: () => void api.shell.properties(path) }])
+        ...(path === HOME_PATH ? [] : [{ separator: true } as MenuItem, { label: 'プロパティ', action: () => void api.shell.properties([path]) }])
       ])
     })
     if (opts.folderDrop) {
@@ -246,7 +249,8 @@ export class Sidebar {
   }
 
   renderRecent(): void {
-    const list = settings.recent
+    // the sidebar keeps it short; the home page shows the full list
+    const list = settings.recent.slice(0, SIDEBAR_RECENT)
     this.recentHead.hidden = !list.length
     this.recent.replaceChildren(
       ...list.map((p) =>
@@ -264,7 +268,7 @@ export class Sidebar {
         })
       )
     )
-    this.markMissing(this.recent)
+    // folders that vanished are dropped from the list (see pruneRecent in main.ts), not struck through
   }
 
   private async renderDrives(): Promise<void> {

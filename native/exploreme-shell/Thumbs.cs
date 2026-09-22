@@ -1,0 +1,298 @@
+// Shell icons (system image list, per extension) and thumbnails (IShellItemImageFactory) as data URLs.
+// Icons have their own STA thread so a slow thumbnail provider can never hold up the list's icons.
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+namespace ShellHost {
+  static class Thumbs {
+    class Job { public long Id; public string Key; public string Path; public int Px; public bool CacheOnly; public bool IsIcon; public string Mode; public DateTime Queued; }
+
+    static readonly object gate = new object();
+    static readonly List<Job> thumbQueue = new List<Job>();
+    static readonly List<Job> iconQueue = new List<Job>();
+    static readonly HashSet<string> cancelled = new HashSet<string>();
+    static readonly Dictionary<string, string> iconPngByIndex = new Dictionary<string, string>();
+    /// <summary>when each worker picked up its current job (watchdog)</summary>
+    static readonly Dictionary<Thread, DateTime> busySince = new Dictionary<Thread, DateTime>();
+    static int thumbWorkers;
+
+    public static void Start(int workers) {
+      thumbWorkers = workers;
+      for (int i = 0; i < workers; i++) StartWorker(false);
+      StartWorker(true);
+      var dog = new Thread(Watchdog);
+      dog.IsBackground = true;
+      dog.Start();
+    }
+
+    static void StartWorker(bool icons) {
+      var t = new Thread(delegate () { WorkerLoop(icons); });
+      t.SetApartmentState(ApartmentState.STA);
+      t.IsBackground = true;
+      t.Start();
+    }
+
+    /// <summary>A thumbnail provider that hangs would starve the pool: abandon that thread and start a fresh one.</summary>
+    static void Watchdog() {
+      while (true) {
+        Thread.Sleep(2000);
+        var stuck = new List<Thread>();
+        lock (gate) {
+          foreach (var kv in busySince) if ((DateTime.UtcNow - kv.Value).TotalSeconds > 20) stuck.Add(kv.Key);
+          foreach (var t in stuck) busySince.Remove(t);
+        }
+        foreach (var t in stuck) {
+          Program.Log("worker stuck, replacing");
+          StartWorker(t.Name == "icons");
+        }
+      }
+    }
+
+    public static void Icon(long id, Args a) {
+      var j = new Job { Id = id, Key = a.StrOr("key", ""), Path = a.Str("path"), Px = a.Int("px", 16), Mode = a.StrOr("mode", "ext"), IsIcon = true, Queued = DateTime.UtcNow };
+      lock (gate) { iconQueue.Add(j); Monitor.PulseAll(gate); }
+    }
+
+    public static void Enqueue(long id, Args a) {
+      var j = new Job { Id = id, Key = a.StrOr("key", ""), Path = a.Str("path"), Px = a.Int("px", 96), CacheOnly = a.Bool("cacheOnly"), Queued = DateTime.UtcNow };
+      lock (gate) {
+        cancelled.Remove(j.Key);
+        thumbQueue.Add(j);
+        Monitor.PulseAll(gate);
+      }
+    }
+
+    public static void Cancel(List<string> keys) {
+      lock (gate) {
+        foreach (var k in keys) cancelled.Add(k);
+        // answer queued ones right away so the main process does not keep them pending
+        for (int i = thumbQueue.Count - 1; i >= 0; i--) {
+          if (cancelled.Contains(thumbQueue[i].Key)) {
+            Program.Reply(thumbQueue[i].Id, "{\"cancelled\":true}");
+            thumbQueue.RemoveAt(i);
+          }
+        }
+      }
+    }
+
+    static void WorkerLoop(bool icons) {
+      if (icons) Thread.CurrentThread.Name = "icons";
+      while (true) {
+        Job j;
+        lock (gate) {
+          var q = icons ? iconQueue : thumbQueue;
+          while (q.Count == 0) Monitor.Wait(gate);
+          // newest first: while scrolling, the rows on screen are the ones asked for last
+          int idx = icons ? 0 : q.Count - 1;
+          j = q[idx];
+          q.RemoveAt(idx);
+          if (!icons && cancelled.Remove(j.Key)) { Program.Reply(j.Id, "{\"cancelled\":true}"); continue; }
+          busySince[Thread.CurrentThread] = DateTime.UtcNow;
+        }
+        try {
+          Program.Reply(j.Id, icons ? IconJson(j) : ThumbJson(j));
+        } catch (Exception e) {
+          Program.Fail(j.Id, e);
+        }
+        bool abandoned;
+        lock (gate) {
+          abandoned = !busySince.ContainsKey(Thread.CurrentThread);
+          busySince.Remove(Thread.CurrentThread);
+        }
+        if (abandoned) return; // the watchdog already started a replacement
+      }
+    }
+
+    // ---------- icons ----------
+    const uint SHGFI_SYSICONINDEX = 0x4000, SHGFI_USEFILEATTRIBUTES = 0x10;
+    static readonly Guid IID_IImageList = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
+    static readonly int[] listIds = { 1, 0, 2, 4 }; // SMALL, LARGE, EXTRALARGE, JUMBO
+    static int[] listSizes;
+
+    static int[] ListSizes() {
+      if (listSizes != null) return listSizes;
+      var sizes = new int[listIds.Length];
+      for (int i = 0; i < listIds.Length; i++) {
+        sizes[i] = new[] { 16, 32, 48, 256 }[i];
+        try {
+          IImageList il;
+          Guid g = IID_IImageList;
+          if (Win.SHGetImageList(listIds[i], ref g, out il) == 0) {
+            IntPtr h = IntPtr.Zero;
+            il.GetIcon(0, 1, ref h);
+            if (h != IntPtr.Zero) {
+              using (var ico = System.Drawing.Icon.FromHandle(h)) sizes[i] = ico.Width;
+              Win.DestroyIcon(h);
+            }
+          }
+        } catch { }
+      }
+      listSizes = sizes;
+      return sizes;
+    }
+
+    static string IconJson(Job j) {
+      var fi = new SHFILEINFO();
+      uint cb = (uint)Marshal.SizeOf(fi);
+      IntPtr ok;
+      if (j.Mode == "dir") ok = Win.SHGetFileInfoW("folder", Win.FILE_ATTRIBUTE_DIRECTORY, ref fi, cb, SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES);
+      else if (j.Mode == "file") ok = Win.SHGetFileInfoW(Listing.LongPath(j.Path), 0, ref fi, cb, SHGFI_SYSICONINDEX);
+      else ok = Win.SHGetFileInfoW(System.IO.Path.GetFileName(j.Path), Win.FILE_ATTRIBUTE_NORMAL, ref fi, cb, SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES);
+      if (ok == IntPtr.Zero && j.Mode == "file") // unreadable path: fall back to the type's icon
+        ok = Win.SHGetFileInfoW(System.IO.Path.GetFileName(j.Path), Win.FILE_ATTRIBUTE_NORMAL, ref fi, cb, SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES);
+      if (ok == IntPtr.Zero) throw new HostError("ENOICON", "no icon");
+      string cacheKey = fi.iIcon + "@" + j.Px;
+      string png;
+      lock (iconPngByIndex) iconPngByIndex.TryGetValue(cacheKey, out png);
+      if (png == null) {
+        using (var bmp = IconBitmap(fi.iIcon, j.Px)) png = ToDataUrl(bmp, true);
+        lock (iconPngByIndex) iconPngByIndex[cacheKey] = png;
+      }
+      return J.Obj("url", J.Q(png), "index", fi.iIcon.ToString());
+    }
+
+    static Bitmap IconBitmap(int index, int px) {
+      var sizes = ListSizes();
+      int pick = sizes.Length - 1;
+      for (int i = 0; i < sizes.Length; i++) if (sizes[i] >= px) { pick = i; break; }
+      Bitmap src = ListIcon(listIds[pick], index);
+      // JUMBO: icons that only have a 48px image come back as a small picture in the corner of 256x256
+      if (listIds[pick] == 4 && src != null && OnlyTopLeft(src, sizes[2])) {
+        src.Dispose();
+        src = ListIcon(2, index);
+      }
+      if (src == null) throw new HostError("ENOICON", "no icon image");
+      if (src.Width == px && src.Height == px) return src;
+      var dst = new Bitmap(px, px, PixelFormat.Format32bppArgb);
+      using (var g = Graphics.FromImage(dst)) {
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.CompositingQuality = CompositingQuality.HighQuality;
+        g.DrawImage(src, new Rectangle(0, 0, px, px));
+      }
+      src.Dispose();
+      return dst;
+    }
+
+    static Bitmap ListIcon(int list, int index) {
+      IImageList il;
+      Guid g = IID_IImageList;
+      if (Win.SHGetImageList(list, ref g, out il) != 0) return null;
+      IntPtr h = IntPtr.Zero;
+      il.GetIcon(index, 1 /*ILD_TRANSPARENT*/, ref h);
+      if (h == IntPtr.Zero) return null;
+      try {
+        using (var ico = System.Drawing.Icon.FromHandle(h)) return ico.ToBitmap();
+      } finally {
+        Win.DestroyIcon(h);
+      }
+    }
+
+    static bool OnlyTopLeft(Bitmap b, int edge) {
+      for (int y = 0; y < b.Height; y += 4)
+        for (int x = 0; x < b.Width; x += 4)
+          if ((x >= edge || y >= edge) && b.GetPixel(x, y).A != 0) return false;
+      return true;
+    }
+
+    // ---------- thumbnails ----------
+    static readonly Guid IID_IShellItemImageFactory = new Guid("BCC18B79-BA16-442F-80C4-8A59C30C463B");
+    const int SIIGBF_THUMBNAILONLY = 0x8, SIIGBF_INCACHEONLY = 0x10;
+
+    static string ThumbJson(Job j) {
+      object o;
+      Guid g = IID_IShellItemImageFactory;
+      try {
+        Win.SHCreateItemFromParsingName(j.Path, IntPtr.Zero, ref g, out o);
+      } catch (Exception) {
+        return "{\"none\":true}";
+      }
+      try {
+        IntPtr hbm;
+        int flags = SIIGBF_THUMBNAILONLY | (j.CacheOnly ? SIIGBF_INCACHEONLY : 0);
+        int hr = ((IShellItemImageFactory)o).GetImage(new SIZE(j.Px, j.Px), flags, out hbm);
+        if (hr != 0 || hbm == IntPtr.Zero) return "{\"none\":true}";
+        try {
+          bool alpha;
+          using (var b = FromHbitmap32(hbm, out alpha))
+            return J.Obj("url", J.Q(ToDataUrl(b, alpha)), "w", b.Width.ToString(), "h", b.Height.ToString());
+        } finally {
+          Win.DeleteObject(hbm);
+        }
+      } finally {
+        Marshal.ReleaseComObject(o);
+      }
+    }
+
+    /// <summary>Image.FromHbitmap drops alpha: copy the 32bpp DIB rows (bottom-up) by hand.</summary>
+    static Bitmap FromHbitmap32(IntPtr hbm, out bool hasAlpha) {
+      hasAlpha = false;
+      var ds = new DIBSECTION();
+      if (Win.GetObjectDib(hbm, Marshal.SizeOf(typeof(DIBSECTION)), ref ds) != Marshal.SizeOf(typeof(DIBSECTION)))
+        return System.Drawing.Image.FromHbitmap(hbm); // not a DIB section: GDI+ copes (without alpha)
+      var bm = ds.dsBm;
+      if (bm.bmBitsPixel != 32 || bm.bmBits == IntPtr.Zero) return System.Drawing.Image.FromHbitmap(hbm);
+      int w = bm.bmWidth, h = Math.Abs(bm.bmHeight);
+      // IShellItemImageFactory's DIB stores rows top-down even though its header says bottom-up (biHeight > 0):
+      // measured 2026-09-23 against the source images' top / bottom bands. Copy rows as stored.
+      const bool bottomUp = false;
+      var outBmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+      var data = outBmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+      var row = new byte[bm.bmWidthBytes];
+      for (int y = 0; y < h; y++) {
+        int srcRow = bottomUp ? h - 1 - y : y;
+        Marshal.Copy(new IntPtr(bm.bmBits.ToInt64() + (long)srcRow * bm.bmWidthBytes), row, 0, bm.bmWidthBytes);
+        if (!hasAlpha) for (int x = 3; x < w * 4; x += 4) if (row[x] != 0) { hasAlpha = true; break; }
+        Marshal.Copy(row, 0, new IntPtr(data.Scan0.ToInt64() + (long)y * data.Stride), w * 4);
+      }
+      if (!hasAlpha) {
+        // an opaque picture whose alpha bytes are all zero: make it opaque instead of invisible
+        var buf = new byte[data.Stride * h];
+        Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+        for (int i = 3; i < buf.Length; i += 4) buf[i] = 255;
+        Marshal.Copy(buf, 0, data.Scan0, buf.Length);
+      } else {
+        // IShellItemImageFactory hands out premultiplied alpha; GDI+ wants straight alpha
+        var buf = new byte[data.Stride * h];
+        Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+        bool translucent = false;
+        for (int i = 0; i < buf.Length; i += 4) {
+          int a = buf[i + 3];
+          if (a == 255 || a == 0) continue;
+          translucent = true;
+          buf[i] = (byte)Math.Min(255, buf[i] * 255 / a);
+          buf[i + 1] = (byte)Math.Min(255, buf[i + 1] * 255 / a);
+          buf[i + 2] = (byte)Math.Min(255, buf[i + 2] * 255 / a);
+        }
+        if (translucent) Marshal.Copy(buf, 0, data.Scan0, buf.Length);
+        // fully opaque everywhere: JPEG is fine
+        bool anyClear = false;
+        for (int i = 3; i < buf.Length; i += 4) if (buf[i] != 255) { anyClear = true; break; }
+        hasAlpha = anyClear;
+      }
+      outBmp.UnlockBits(data);
+      return outBmp;
+    }
+
+    static ImageCodecInfo jpegCodec;
+    static string ToDataUrl(Bitmap b, bool alpha) {
+      using (var ms = new MemoryStream()) {
+        if (alpha) {
+          b.Save(ms, ImageFormat.Png);
+          return "data:image/png;base64," + Convert.ToBase64String(ms.ToArray());
+        }
+        if (jpegCodec == null) foreach (var c in ImageCodecInfo.GetImageEncoders()) if (c.MimeType == "image/jpeg") jpegCodec = c;
+        var ep = new EncoderParameters(1);
+        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 88L);
+        b.Save(ms, jpegCodec, ep);
+        return "data:image/jpeg;base64," + Convert.ToBase64String(ms.ToArray());
+      }
+    }
+  }
+}

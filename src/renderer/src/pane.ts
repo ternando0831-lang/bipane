@@ -17,6 +17,7 @@ import {
   normalizePath,
   parentOf,
   sortEntries,
+  stubEntry,
   transferProblem,
   typeLabel,
   uid,
@@ -37,9 +38,11 @@ import {
   inTray,
   isFavorite,
   newTab,
+  rememberFolderView,
   settings,
   VIEW_LABEL,
   VIEW_MODES,
+  viewForFolder,
   type ColumnKey,
   type Tab,
   type ViewMode
@@ -47,7 +50,10 @@ import {
 import { pushUndo, redoLabel, undoLabel } from './undo'
 import { batchRenameDialog, type RenamePair } from './rename-dialog'
 import { cancelSize, folderSize, onSizeUpdate, requestSize } from './dirsize'
-import { videoThumb } from './thumbs'
+import { pruneThumbs, shellThumb, thumbKey, videoThumb } from './thumbs'
+
+/** CSS size requested for icon-view thumbnails (the cell's picture box is 92 × 60) */
+const THUMB_CSS = 96
 
 export interface PaneHost {
   isActive(p: PaneView): boolean
@@ -233,7 +239,8 @@ export class PaneView {
     const t = this.tab
     const source = t.search ? t.search.hits : t.entries
     const q = t.filter.trim().toLowerCase()
-    let list = settings.showHidden ? source : source.filter((e) => !e.hidden)
+    // like Explorer: "show hidden" reveals hidden items but not protected OS files (hidden + system)
+    let list = source.filter((e) => !e.system && (settings.showHidden || !e.hidden))
     if (q) list = list.filter((e) => e.name.toLowerCase().includes(q))
     this.viewCache = sortEntries(list, t.sortKey, t.sortAsc)
     return this.viewCache
@@ -697,6 +704,7 @@ export class PaneView {
     t.cursor = -1
     t.anchor = -1
     t.scrollTop = 0
+    t.viewAuto = true
     closeMenu()
     const ok = await this.load(t)
     this.watchCurrent()
@@ -749,7 +757,8 @@ export class PaneView {
       const st = this.scroller.scrollTop
       const ok = await this.load(t, true)
       if (!ok || t !== this.tab) return // superseded, or the user switched tabs meanwhile
-      t.selected = new Set([...sel].filter((p) => t.entries.some((e) => e.path === p)))
+      const present = new Set(t.entries.map((e) => e.path))
+      t.selected = new Set([...sel].filter((p) => present.has(p)))
       if (cursorPath) t.cursor = this.view.findIndex((e) => e.path === cursorPath)
       this.renderList()
       this.scroller.scrollTop = st // after renderList: the spacer must have its new height first
@@ -777,7 +786,15 @@ export class PaneView {
       return true
     }
     t.loading = true
-    if (!silent && t === this.tab) this.render()
+    if (!silent) {
+      // never show the previous folder's items under the new path while the listing is on its way
+      t.entries = []
+      t.error = null
+      if (t === this.tab) {
+        this.invalidate()
+        this.render()
+      }
+    }
     const res = await api.fs.list(t.path)
     if (seq !== t.loadSeq) return false // navigated / reloaded meanwhile: a newer response wins
     if (silent && this.editing && t === this.tab) {
@@ -789,6 +806,11 @@ export class PaneView {
     t.entries = res.entries
     t.error = res.error ?? null
     t.loading = false
+    if (t.viewAuto && !t.error) {
+      // a freshly opened folder: its remembered view, or icons when it is mostly pictures / videos
+      t.view = viewForFolder(t.path, t.entries)
+      t.viewAuto = false
+    }
     if (t === this.tab) {
       this.invalidate()
       if (t.cursor < 0 && this.view.length && !silent) t.cursor = 0
@@ -920,8 +942,7 @@ export class PaneView {
     this.suggest.classList.toggle('open', this.suggestItems.length > 0)
     this.suggestItems.forEach((it, i) => {
       const row = h('div', 'ps-item' + (i === this.suggestIndex ? ' hover' : ''), { 'data-i': String(i) })
-      const fake: Entry = { name: it.name, path: it.full, isDir: it.isDir, isLink: false, hidden: false, size: 0, mtime: 0, birthtime: 0, ext: it.isDir ? '' : it.name.slice(it.name.lastIndexOf('.')).toLowerCase(), attrs: '' }
-      row.append(iconEl(fake), h('span', 'ps-name', {}, it.name))
+      row.append(iconEl(stubEntry(it.full, it.isDir)), h('span', 'ps-name', {}, it.name))
       this.suggest.append(row)
     })
   }
@@ -1007,6 +1028,8 @@ export class PaneView {
     if (t.view === mode) return
     this.cancelInlineRename()
     t.view = mode
+    // the choice belongs to this folder (search results are a temporary list, not a folder)
+    if (!this.isHome && !t.search) rememberFolderView(t.path, mode)
     this.render()
     if (t.cursor >= 0) this.scrollIntoView(t.cursor)
     this.host.persist()
@@ -1631,9 +1654,16 @@ export class PaneView {
   private suppressClick = false
 
   // ---------- menus ----------
+  /** The selection's property sheet (one combined sheet for several items), else the cursor item, else the folder. */
   private showProperties(): void {
-    const e = this.view[this.tab.cursor]
-    void api.shell.properties(e ? e.path : this.tab.path)
+    const sel = this.selectedPaths
+    const cur = this.view[this.tab.cursor]
+    let paths = sel.length ? sel : cur ? [cur.path] : [this.tab.path]
+    // search hits can come from different folders; the multi-item sheet needs one parent
+    const parent = (parentOf(paths[0]) ?? '').toLowerCase()
+    paths = paths.filter((p) => (parentOf(p) ?? '').toLowerCase() === parent)
+    if (this.isHome) return
+    void api.shell.properties(paths)
   }
   private showEntryMenu(x: number, y: number): void {
     const sel = this.selectedEntries
@@ -1691,7 +1721,7 @@ export class PaneView {
       { label: 'パスをコピー', shortcut: 'Ctrl+Shift+C', action: () => void api.shell.copyText(this.selectedPaths.join('\r\n')) },
       { label: 'エクスプローラーで表示', shortcut: 'Ctrl+Shift+E', action: () => void api.shell.showInExplorer(cur.path) },
       ...(one && one.isDir ? [{ label: 'ここでターミナルを開く', action: () => void api.shell.openTerminal(one.path) }] : []),
-      { label: 'プロパティ', shortcut: 'Alt+Enter', action: () => void api.shell.properties(cur.path) }
+      { label: 'プロパティ', shortcut: 'Alt+Enter', action: () => this.showProperties() }
     ]
     showMenu(x, y, items)
   }
@@ -1726,14 +1756,14 @@ export class PaneView {
       { label: 'パスをコピー', action: () => void api.shell.copyText(p) },
       { label: 'エクスプローラーで開く', action: () => void api.shell.open(p) },
       { label: 'ここでターミナルを開く', shortcut: 'Ctrl+`', action: () => void api.shell.openTerminal(p) },
-      { label: 'プロパティ', shortcut: 'Alt+Enter', action: () => void api.shell.properties(p) }
+      { label: 'プロパティ', shortcut: 'Alt+Enter', action: () => void api.shell.properties([p]) }
     ])
   }
 
   // ---------- rendering ----------
   render(): void {
     this.root.classList.toggle('active', this.host.isActive(this))
-    this.root.classList.toggle('home', this.isHome)
+    this.root.classList.toggle('on-home', this.isHome)
     this.renderTabs()
     this.renderPath()
     if (this.isHome) {
@@ -1746,6 +1776,7 @@ export class PaneView {
   }
   /** Re-measure after the pane's width changed (window resize, splitter drag, layout toggle). */
   relayout(): void {
+    if (!this.tab) return // a resize before boot restored the tabs
     this.renderPath()
     this.renderList()
   }
@@ -1846,6 +1877,7 @@ export class PaneView {
               ? '一致する項目がありません'
               : 'このフォルダーは空です'
     this.empty.classList.toggle('error', !!t.error)
+    this.empty.classList.toggle('loading', t.loading && !t.error && !v.length)
     this.empty.style.display = v.length ? 'none' : ''
     this.renderRows()
     this.renderStatus()
@@ -1859,6 +1891,20 @@ export class PaneView {
    *  a mousedown that re-renders doesn't swap the element under the pointer (which would break click → dblclick). */
   private rowEls = new Map<string, HTMLElement>()
 
+  private get thumbOwner(): string {
+    return `pane${this.index}`
+  }
+  /** Without the helper: images load themselves and videos get a frame grabbed in the page — never for
+   *  online-only cloud files, which would be downloaded just to draw a preview. */
+  private pageThumb(e: Entry, show: (url: string) => void): void {
+    if (e.cloud === 1) return
+    if (IMAGE_EXT.has(e.ext)) show(fileUrl(e.path))
+    else if (VIDEO_EXT.has(e.ext)) {
+      const cached = videoThumb(e.path, e.mtime, e.size, show)
+      if (cached) show(cached)
+    }
+  }
+
   private buildRow(e: Entry, t: Tab): HTMLElement {
     const row = h('div', 'row', { draggable: 'true' })
     row.dataset['mode'] = t.view
@@ -1867,26 +1913,25 @@ export class PaneView {
     if (t.search) row.title = e.path
     else if (t.view !== 'details') row.title = e.name
     if (t.view === 'icons') {
-      // thumbnail grid: images show themselves, everything else its large shell icon
+      // thumbnail grid: the large shell icon first; Windows' thumbnail replaces it when there is one
       const thumb = h('div', 'thumb')
-      if (!e.isDir && IMAGE_EXT.has(e.ext)) {
-        const img = h('img', 'thumb-img', { alt: '', draggable: 'false', loading: 'lazy', decoding: 'async' })
-        img.src = fileUrl(e.path)
-        img.addEventListener('error', () => img.replaceWith(iconEl(e, true)))
-        thumb.append(img)
-      } else if (!e.isDir && VIDEO_EXT.has(e.ext)) {
-        // large icon first; a captured frame replaces it once the (throttled) grab finishes
-        const icon = iconEl(e, true)
-        thumb.append(icon)
-        const show = (url: string): void => {
-          if (this.rowEls.get(e.path) !== row) return // row was rebuilt meanwhile
+      thumb.append(iconEl(e, 44))
+      if (!e.isDir) {
+        const put = (url: string): void => {
           const img = h('img', 'thumb-img', { alt: '', draggable: 'false' })
           img.src = url
-          icon.replaceWith(img)
+          thumb.replaceChildren(img)
         }
-        const cached = videoThumb(e.path, e.mtime, e.size, show)
-        if (cached) show(cached)
-      } else thumb.append(iconEl(e, true))
+        // arriving later: only if this row is still the one on screen (it is not registered yet while building)
+        const later = (url: string): void => {
+          if (this.rowEls.get(e.path) !== row) return
+          if (url === 'fallback') this.pageThumb(e, put)
+          else put(url)
+        }
+        const now = shellThumb(e, THUMB_CSS, this.thumbOwner, later)
+        if (now === 'fallback') this.pageThumb(e, put)
+        else if (now) put(now)
+      }
       row.append(thumb, h('div', 'name', {}, e.name))
       return row
     }
@@ -1946,6 +1991,10 @@ export class PaneView {
         this.rowEls.delete(p)
       }
     }
+    // thumbnails still queued for rows that scrolled away: drop them so the visible ones come first
+    const live = new Set<string>()
+    if (t.view === 'icons') for (let i = start; i < end; i++) if (!v[i].isDir) live.add(thumbKey(v[i], THUMB_CSS))
+    pruneThumbs(this.thumbOwner, live)
   }
   renderStatus(): void {
     const t = this.tab

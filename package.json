@@ -7,12 +7,15 @@
   "author": "terua",
   "private": true,
   "scripts": {
+    "native": "node scripts/build-native.mjs",
+    "predev": "node scripts/build-native.mjs",
     "dev": "electron-vite dev",
+    "prebuild": "node scripts/build-native.mjs",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "dist": "electron-vite build && electron-builder --win --dir"
+    "dist": "node scripts/build-native.mjs && electron-vite build && electron-builder --win --dir"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -35,7 +38,13 @@
       "target": [
         "dir"
       ]
-    }
+    },
+    "extraResources": [
+      {
+        "from": "resources/exploreme-shell.exe",
+        "to": "exploreme-shell.exe"
+      }
+    ]
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0"

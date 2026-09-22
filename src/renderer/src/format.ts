@@ -181,6 +181,14 @@ export function fileUrl(p: string): string {
 export const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico', '.avif', '.jfif'])
 export const VIDEO_EXT = new Set(['.mp4', '.webm', '.mkv', '.mov', '.m4v'])
 
+/** A minimal Entry for things that are not from a listing (cards, tray, suggestions): enough for an icon. */
+export function stubEntry(path: string, isDir: boolean, mtime = 0): Entry {
+  const name = baseName(path)
+  const dot = name.lastIndexOf('.')
+  const ext = isDir || dot <= 0 ? '' : name.slice(dot).toLowerCase()
+  return { name, path, isDir, isLink: false, hidden: false, system: false, size: 0, mtime, birthtime: 0, ext, attrs: '', attr: 0, cloud: 0 }
+}
+
 export function uid(): string {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36)
 }

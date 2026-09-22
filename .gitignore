@@ -2,3 +2,6 @@ node_modules/
 out/
 dist/
 *.log
+.xreview-critique/
+.xreview*/
+resources/exploreme-shell.exe

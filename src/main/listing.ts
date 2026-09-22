@@ -2,7 +2,8 @@ import { promises as fs, Dirent } from 'node:fs'
 import path from 'node:path'
 import { app, shell } from 'electron'
 import { execFile } from 'node:child_process'
-import type { DirListing, DriveInfo, Entry, QuickPlace, RecentFile } from '@shared/types'
+import type { CloudState, DirListing, DriveInfo, Entry, QuickPlace, RecentFile } from '@shared/types'
+import * as host from './shellhost'
 
 const HIDDEN_NAMES = new Set([
   '$recycle.bin',
@@ -40,7 +41,58 @@ export async function entryFromDirent(dir: string, d: Dirent): Promise<Entry | n
     // broken links, locked / over-long paths: keep what the dirent told us rather than hiding the entry
   }
   const ext = isDir ? '' : path.extname(d.name).toLowerCase()
-  return { name: d.name, path: full, isDir, isLink, hidden: isHiddenName(d.name), size, mtime, birthtime, ext, attrs: '' }
+  return { name: d.name, path: full, isDir, isLink, hidden: isHiddenName(d.name), size, mtime, birthtime, ext, attrs: '', attr: 0, system: false, cloud: 0 }
+}
+
+const A_READONLY = 0x1
+const A_HIDDEN = 0x2
+const A_SYSTEM = 0x4
+const A_DIRECTORY = 0x10
+const A_ARCHIVE = 0x20
+const A_OFFLINE = 0x1000
+const A_PINNED = 0x80000
+const A_RECALL_ON_OPEN = 0x40000
+const A_RECALL_ON_DATA_ACCESS = 0x400000
+const TAG_MOUNT_POINT = 0xa0000003
+const TAG_SYMLINK = 0xa000000c
+
+/** OneDrive-style placeholder state from the attributes and the reparse tag (IO_REPARSE_TAG_CLOUD_*). */
+export function cloudState(attr: number, tag: number): CloudState {
+  const isCloud = ((tag & 0xffff0fff) >>> 0) === 0x9000001a
+  if (attr & (A_RECALL_ON_DATA_ACCESS | A_RECALL_ON_OPEN | A_OFFLINE)) return 1
+  if (!isCloud) return 0
+  return attr & A_PINNED ? 3 : 2
+}
+
+/** [name, attributes, size, mtime, ctime, reparseTag] rows from shellhost's `list` → entries. */
+function entriesFromRows(dir: string, rows: Array<[string, number, number, number, number, number]>): Entry[] {
+  const out: Entry[] = new Array(rows.length)
+  for (let i = 0; i < rows.length; i++) {
+    const [name, attr, size, mtime, ctime, tag] = rows[i]
+    const isDir = (attr & A_DIRECTORY) !== 0
+    const hidden = (attr & A_HIDDEN) !== 0
+    let attrs = ''
+    if (attr & A_READONLY) attrs += 'R'
+    if (hidden) attrs += 'H'
+    if (attr & A_SYSTEM) attrs += 'S'
+    if (attr & A_ARCHIVE) attrs += 'A'
+    out[i] = {
+      name,
+      path: path.join(dir, name),
+      isDir,
+      isLink: tag === TAG_MOUNT_POINT || tag === TAG_SYMLINK,
+      hidden,
+      system: hidden && (attr & A_SYSTEM) !== 0,
+      size,
+      mtime,
+      birthtime: ctime,
+      ext: isDir ? '' : path.extname(name).toLowerCase(),
+      attrs,
+      attr,
+      cloud: cloudState(attr, tag)
+    }
+  }
+  return out
 }
 
 const ATTRIB_EXE = path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'attrib.exe')
@@ -75,6 +127,34 @@ function attrFlags(dir: string): Promise<Map<string, string>> {
 }
 
 export async function listDir(dir: string): Promise<DirListing> {
+  if (host.available()) {
+    try {
+      const r = await host.call<{ entries: Array<[string, number, number, number, number, number]> }>('list', { path: dir }, 60_000)
+      return { path: dir, entries: entriesFromRows(dir, r.entries) }
+    } catch (err) {
+      if (!host.isHostFailure(err)) return { path: dir, entries: [], error: describeError(err) }
+      // the helper is gone: fall through to the Node implementation
+    }
+  }
+  return listDirNode(dir)
+}
+
+/** Folder names only (folder tree, path completion). */
+export async function listSubdirs(dir: string): Promise<string[]> {
+  if (host.available()) {
+    try {
+      const r = await host.call<{ entries: Array<[string, number, number, number, number, number]> }>('list', { path: dir, dirsOnly: true }, 30_000)
+      return r.entries.filter((e) => !(e[1] & A_HIDDEN)).map((e) => e[0])
+    } catch (err) {
+      if (!host.isHostFailure(err)) throw err
+    }
+  }
+  const d = await fs.readdir(dir, { withFileTypes: true })
+  return d.filter((x) => x.isDirectory() && !isHiddenName(x.name)).map((x) => x.name)
+}
+
+/** Fallback: readdir + stat per entry + attrib.exe for the hidden / system flags. */
+async function listDirNode(dir: string): Promise<DirListing> {
   try {
     const flagsP = attrFlags(dir)
     const dirents = await fs.readdir(dir, { withFileTypes: true })
@@ -92,6 +172,7 @@ export async function listDir(dir: string): Promise<DirListing> {
         if (!f) continue
         e.attrs = ['R', 'H', 'S', 'A'].filter((c) => f.includes(c)).join('')
         if (f.includes('H')) e.hidden = true
+        if (f.includes('H') && f.includes('S')) e.system = true
       }
     }
     return { path: dir, entries }
@@ -124,6 +205,10 @@ export function describeError(err: unknown): string {
       return '空き容量が足りません'
     case 'EXDEV':
       return 'ドライブをまたぐ操作に失敗しました'
+    case 'ENOTREADY':
+      return 'デバイスの準備ができていません'
+    case 'ETIMEDOUT':
+      return '応答がありません（ネットワークや外付けドライブを確認してください）'
     default:
       return e?.message ?? String(err)
   }
@@ -141,6 +226,19 @@ let driveCache: { at: number; drives: DriveInfo[] } | null = null
 
 export async function listDrives(): Promise<DriveInfo[]> {
   if (driveCache && Date.now() - driveCache.at < 15_000) return driveCache.drives
+  if (host.available()) {
+    try {
+      const r = await host.call<Array<{ path: string; type: number; label: string; total: number; free: number; ready: boolean }>>('drives', {}, 20_000)
+      // empty card readers / optical drives without media are not worth a row
+      const drives = r
+        .filter((d) => d.ready || d.type === 4)
+        .map((d) => ({ path: d.path, label: d.label || DRIVE_TYPE_LABEL[d.type] || 'ローカル ディスク', total: d.total, free: d.free }))
+      driveCache = { at: Date.now(), drives }
+      return drives
+    } catch (err) {
+      if (!host.isHostFailure(err)) throw err
+    }
+  }
   const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
   const present = (
     await Promise.all(

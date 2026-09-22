@@ -9,9 +9,17 @@ export interface Entry {
   /** creation time (ms); 0 when unknown */
   birthtime: number
   ext: string
-  /** Windows attribute letters present (subset of "RHSA"), from `attrib`. Empty for search hits. */
+  /** Windows attribute letters present (subset of "RHSA"). Empty for search hits. */
   attrs: string
+  /** Raw Win32 FILE_ATTRIBUTE_* bits; 0 when unknown (Node fallback, search hits). */
+  attr: number
+  /** Protected operating-system file (hidden + system): stays hidden even when hidden files are shown. */
+  system: boolean
+  /** OneDrive / cloud-files state: 0 not a cloud file, 1 online-only, 2 available locally, 3 always keep. */
+  cloud: CloudState
 }
+
+export type CloudState = 0 | 1 | 2 | 3
 
 /** Result of `fs.stat` for a single path (null when missing). */
 export interface StatInfo {
@@ -116,6 +124,36 @@ export interface DirSizeProgress {
   error?: string
 }
 
+/**
+ * `ext`: the icon of the file type (no disk access — safe for cloud placeholders); `file`: the item's own icon
+ * (exe / lnk / ico, customised or special folders, drives); `dir`: the generic folder.
+ */
+export type IconMode = 'ext' | 'file' | 'dir'
+
+export interface IconRequest {
+  path: string
+  mode: IconMode
+  px: number
+}
+
+export interface ThumbRequest {
+  key: string
+  path: string
+  px: number
+  /** only what Windows already has cached (online-only cloud files must not be downloaded for a preview) */
+  cacheOnly: boolean
+}
+
+export interface ThumbResult {
+  url?: string
+  w?: number
+  h?: number
+  /** no thumbnail for this file (keep the icon) */
+  none?: boolean
+  cancelled?: boolean
+  fallback?: boolean
+}
+
 export interface ClipboardFiles {
   paths: string[]
   cut: boolean
@@ -159,14 +197,21 @@ export interface ExploreApi {
     onDone(cb: (d: SearchDone) => void): () => void
   }
   icon: {
-    /** Shell icon as a data URL. `large` = 48px (icon view), otherwise 32px. */
-    get(path: string, isDir?: boolean, large?: boolean): Promise<string>
+    /** Shell icon as a data URL ('' when there is none), rendered at `px` device pixels. */
+    get(req: IconRequest): Promise<string>
+  }
+  thumb: {
+    /** Shell thumbnail (Windows thumbnail cache). `fallback` = the helper is unavailable: draw it yourself. */
+    get(req: ThumbRequest): Promise<ThumbResult>
+    /** Drop queued requests whose rows scrolled away. */
+    cancel(keys: string[]): Promise<void>
   }
   shell: {
     open(path: string): Promise<string>
     openWith(path: string): Promise<void>
     showInExplorer(path: string): Promise<void>
-    properties(path: string): Promise<void>
+    /** Native property sheet; several paths (same folder) get the combined multi-item sheet. */
+    properties(paths: string[]): Promise<void>
     openTerminal(dir: string): Promise<void>
     copyFiles(paths: string[], cut: boolean): Promise<void>
     readFiles(): Promise<ClipboardFiles>

@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ClipboardFiles } from '@shared/types'
 import { runPowerShell } from './listing'
+import * as host from './shellhost'
 
 function psQuote(s: string): string {
   return "'" + s.replace(/'/g, "''") + "'"
@@ -20,8 +21,18 @@ export async function openPath(p: string): Promise<string> {
   return shell.openPath(p)
 }
 
-/** Windows "Open with..." dialog. OpenAs_RunDLL takes the raw command-line tail, so no quoting. */
+/** Windows "Open with..." dialog (SHOpenWithDialog in the helper; rundll32 as the fallback). */
 export async function openWith(p: string): Promise<void> {
+  if (!host.available()) return openWithRundll(p)
+  // modal: settles only when the user closes the dialog, so no timeout and nobody waits for it
+  void host.call('openWith', { path: p }, null).catch((err) => {
+    if (host.isHostFailure(err)) openWithRundll(p)
+    else console.error('[openWith]', err.message)
+  })
+}
+
+function openWithRundll(p: string): void {
+  // OpenAs_RunDLL takes the raw command-line tail, so no quoting
   detach(
     spawn('rundll32.exe', ['shell32.dll,OpenAs_RunDLL ' + p], {
       detached: true,
@@ -49,10 +60,26 @@ const PS_WINDOW_COUNT = [
   'Add-Type -Namespace W -Name U -MemberDefinition $def'
 ].join('; ')
 
-/** Native Properties sheet via Shell.Application. The dialog belongs to the PowerShell process, so we keep
- *  that process alive while it still owns a visible window — polling with EnumWindows, which never
- *  activates anything (AppActivate used to yank the focus back every half second). */
-export async function showProperties(p: string): Promise<void> {
+/**
+ * Native property sheet. The helper is resident, so the sheet simply lives in it; several items get the
+ * combined multi-item sheet (SHMultiFileProperties).
+ */
+export async function showProperties(paths: string[]): Promise<void> {
+  if (!paths.length) return
+  if (host.available()) {
+    try {
+      await host.call('props', { paths }, null)
+      return
+    } catch (err) {
+      if (!host.isHostFailure(err)) throw err
+    }
+  }
+  return showPropertiesPs(paths[0])
+}
+
+/** Fallback: Shell.Application in a PowerShell child that stays alive while it still owns a visible window —
+ *  polling with EnumWindows, which never activates anything (AppActivate used to yank the focus back). */
+async function showPropertiesPs(p: string): Promise<void> {
   const dir = path.dirname(p)
   const name = path.basename(p)
   const isRoot = /^[A-Za-z]:\\?$/.test(p)
@@ -103,6 +130,14 @@ async function withPathFile<T>(paths: string[], fn: (file: string) => Promise<T>
 /** Put real file objects on the clipboard so Explorer / other apps can paste them. */
 export async function copyFilesToClipboard(paths: string[], cut: boolean): Promise<void> {
   if (!paths.length) return
+  if (host.available()) {
+    try {
+      await host.call('clipWrite', { paths, cut }, 10_000)
+      return
+    } catch (err) {
+      if (!host.isHostFailure(err)) throw err
+    }
+  }
   await withPathFile(paths, async (file) => {
     const load = `$paths = @(Get-Content -LiteralPath ${psQuote(file)} -Encoding UTF8 | Where-Object { $_ -ne '' })`
     // Preferred DropEffect = 2 -> move, 5 -> copy. Set-Clipboard alone always means copy.
@@ -114,6 +149,13 @@ export async function copyFilesToClipboard(paths: string[], cut: boolean): Promi
 }
 
 export async function readFilesFromClipboard(): Promise<ClipboardFiles> {
+  if (host.available()) {
+    try {
+      return await host.call<ClipboardFiles>('clipRead', {}, 10_000)
+    } catch (err) {
+      if (!host.isHostFailure(err)) return { paths: [], cut: false }
+    }
+  }
   const script = `Add-Type -AssemblyName System.Windows.Forms; $d = [System.Windows.Forms.Clipboard]::GetDataObject(); if ($d -eq $null -or -not $d.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) { '{"paths":[],"cut":false}'; exit }; $files = @($d.GetData([System.Windows.Forms.DataFormats]::FileDrop)); $cut = $false; if ($d.GetDataPresent('Preferred DropEffect')) { $ms = $d.GetData('Preferred DropEffect'); if ($ms -ne $null) { $b = New-Object byte[] 4; [void]$ms.Read($b,0,4); $cut = ($b[0] -band 2) -ne 0 } }; @{ paths = $files; cut = $cut } | ConvertTo-Json -Compress`
   try {
     const out = await runPowerShell(script)

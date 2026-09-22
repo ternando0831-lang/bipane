@@ -3,6 +3,7 @@ import path from 'node:path'
 import { shell, WebContents } from 'electron'
 import type { ConflictPolicy, OpProgress, OpRequest, OpResultItem } from '@shared/types'
 import { describeError } from './listing'
+import * as host from './shellhost'
 
 // ---- cancellable jobs (copy / move now; archives and folder sizes reuse this) ----
 const jobs = new Map<string, () => void>()
@@ -242,7 +243,19 @@ async function eachPath(paths: string[], fn: (p: string) => Promise<void>): Prom
   if (errors.length) throw new Error(`${errors.length} 件を削除できませんでした\n${errors.slice(0, 8).join('\n')}`)
 }
 
-export function trashPaths(paths: string[]): Promise<void> {
+export async function trashPaths(paths: string[]): Promise<void> {
+  for (const p of paths) assertDeletable(p)
+  // one shell operation for the whole selection (per-item trashItem is slow for many files); it cannot take
+  // paths beyond MAX_PATH, and a "too big for the recycle bin" warning may wait on the user → no timeout
+  if (host.available() && paths.every((p) => p.length < 260)) {
+    try {
+      const r = await host.call<{ aborted?: boolean } | null>('trash', { paths }, null)
+      if (r?.aborted) throw new Error('キャンセルしました')
+      return
+    } catch (err) {
+      if (!host.isHostFailure(err)) throw new Error(describeError(err))
+    }
+  }
   return eachPath(paths, (p) => shell.trashItem(p))
 }
 

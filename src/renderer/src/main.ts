@@ -7,7 +7,8 @@ import { applyColumnStyles, PaneView, type PaneHost } from './pane'
 import { Preview } from './preview'
 import { Sidebar } from './sidebar'
 import { baseName, HOME_PATH, isHomePath, isInsideOf, isSamePath, joinPath, parentOf, transferProblem } from './format'
-import { isFavorite, loadPersisted, newTab, noteRecent, remapPath, savePersisted, settings, toggleFavorite } from './state'
+import { isFavorite, loadPersisted, newTab, noteRecent, remapPath, rememberFolderView, savePersisted, settings, toggleFavorite, type ViewMode } from './state'
+import { settingsDialog } from './settings-dialog'
 import { alert, infoToast } from './dialog'
 import { redo, undo } from './undo'
 import { TrayPanel } from './tray'
@@ -80,6 +81,7 @@ const host: PaneHost = {
   visited: (p) => {
     noteRecent(p)
     listsChanged()
+    void pruneRecent()
   },
   pathRenamed: (from, to) => {
     remapPath(from, to)
@@ -143,6 +145,16 @@ function doToggleFavorite(p: string): void {
   listsChanged()
 }
 
+/** Drop recent folders that no longer exist (deleted, renamed outside the app, drive gone). */
+async function pruneRecent(): Promise<void> {
+  const list = [...settings.recent]
+  const ok = await Promise.all(list.map((p) => api.fs.exists(p).catch(() => true)))
+  const gone = new Set(list.filter((_, i) => !ok[i]))
+  if (!gone.size) return
+  settings.recent = settings.recent.filter((p) => !gone.has(p))
+  listsChanged()
+}
+
 /** favorites / recent / tray changed: persist and redraw every place that shows them */
 function listsChanged(): void {
   persist()
@@ -169,6 +181,20 @@ function setShowHidden(on: boolean): void {
     p.render()
   }
   persist()
+}
+
+/** 設定 (Ctrl+, / title-bar gear): apply what changed and save. */
+async function openSettings(): Promise<void> {
+  const r = await settingsDialog()
+  if (!r) return
+  settings.startup = r.startup
+  if (r.theme !== settings.theme) {
+    settings.theme = r.theme
+    applyTheme()
+  }
+  if (r.showHidden !== settings.showHidden) setShowHidden(r.showHidden)
+  persist()
+  active().focus()
 }
 
 /** Swap the two panes' tab sets (Ctrl+U). */
@@ -204,7 +230,12 @@ function setSingle(on: boolean): void {
   document.getElementById('btn-layout')!.classList.toggle('on', !on)
   if (on && activeIndex === 1) host.activate(panes[0])
   // going from one pane to two: the freshly revealed pane starts on the home page
-  if (!on && wasSingle && booted && !panes[1].isHome) void panes[1].openTab(HOME_PATH)
+  // (switching to a home tab it already has, so toggling layouts never piles up home tabs)
+  if (!on && wasSingle && booted && !panes[1].isHome) {
+    const h = panes[1].tabs.findIndex((t) => isHomePath(t.path))
+    if (h >= 0) panes[1].switchTab(h)
+    else void panes[1].openTab(HOME_PATH)
+  }
   for (const p of panes) p.relayout()
   active().focus()
   persist()
@@ -231,7 +262,9 @@ function persist(): void {
     favorites: settings.favorites,
     recent: settings.recent,
     tray: settings.tray,
-    syncNav: settings.syncNav
+    syncNav: settings.syncNav,
+    folderViews: settings.folderViews,
+    startup: settings.startup
   })
 }
 
@@ -272,10 +305,16 @@ async function boot(): Promise<void> {
   settings.recent = saved?.recent ?? []
   settings.tray = saved?.tray ?? []
   settings.syncNav = saved?.syncNav ?? false
+  settings.folderViews = saved?.folderViews ?? {}
+  settings.startup = saved?.startup ?? 'home'
+  // views used to be kept per tab: carry a non-default one over as that folder's own view
+  for (const p of saved?.panes ?? [])
+    for (const t of p.tabs) if (t.view && t.view !== 'details' && !isHomePath(t.path) && !settings.folderViews[t.path.toLowerCase()]) rememberFolderView(t.path, t.view)
   document.getElementById('btn-sync')!.classList.toggle('on', settings.syncNav)
   applyColumnStyles()
   sidebar.renderFavorites()
   sidebar.renderRecent()
+  void pruneRecent()
   void tray.validate()
   systemDark = await api.win.systemDark()
   applyTheme()
@@ -285,19 +324,18 @@ async function boot(): Promise<void> {
   const home = places.find((p) => p.kind === 'home')?.path ?? 'C:\\'
   homePath = home
   for (const i of [0, 1] as const) {
-    const s = saved?.panes[i]
-    const saved_tabs = s?.tabs.filter((t) => t.path) ?? []
-    const valid: typeof saved_tabs = []
-    for (const t of saved_tabs) if (isHomePath(t.path) || (await api.fs.exists(t.path))) valid.push(t)
-    if (!valid.length) valid.push({ path: i === 0 ? home : 'C:\\' })
-    let activeTab = Math.min(s?.active ?? 0, valid.length - 1)
-    if (i === 0) {
-      // the left pane always starts on the home page (its previous tabs stay behind it)
-      const idx = valid.findIndex((t) => isHomePath(t.path))
-      if (idx >= 0) activeTab = idx
-      else {
-        valid.unshift({ path: HOME_PATH })
-        activeTab = 0
+    // default: every launch starts on one home tab per pane. 設定 → 起動時 can bring last session's tabs back
+    // (as they were — adding a home tab on top of them made the tab row grow by one per launch).
+    let valid: Array<{ path: string; view?: ViewMode }> = [{ path: HOME_PATH }]
+    let activeTab = 0
+    if (settings.startup === 'restore') {
+      const s = saved?.panes[i]
+      const tabs = s?.tabs.filter((t) => t.path) ?? []
+      const ok = await Promise.all(tabs.map((t) => (isHomePath(t.path) ? true : api.fs.exists(t.path))))
+      const kept = tabs.filter((_, k) => ok[k])
+      if (kept.length) {
+        valid = kept
+        activeTab = Math.min(Math.max(0, s?.active ?? 0), kept.length - 1)
       }
     }
     panes[i].tabs = valid.map((t) => newTab(t.path, t.view ?? 'details'))
@@ -449,6 +487,11 @@ window.addEventListener('keydown', (e) => {
     active().focus()
     return
   }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key === ',') {
+    e.preventDefault()
+    void openSettings()
+    return
+  }
   if (e.ctrlKey && e.shiftKey && k === 'd') {
     e.preventDefault()
     setSingle(!single)
@@ -553,6 +596,7 @@ document.getElementById('btn-layout')!.addEventListener('click', () => setSingle
 document.getElementById('btn-sync')!.addEventListener('click', () => setSyncNav(!settings.syncNav))
 document.getElementById('btn-preview')!.addEventListener('click', () => setPreview(!preview.visible))
 document.getElementById('btn-help')!.addEventListener('click', () => document.getElementById('help')!.classList.toggle('open'))
+document.getElementById('btn-settings')!.addEventListener('click', () => void openSettings())
 document.getElementById('help')!.addEventListener('click', (e) => {
   if (e.target === e.currentTarget) (e.currentTarget as HTMLElement).classList.remove('open')
 })
