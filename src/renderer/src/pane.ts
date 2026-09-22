@@ -1,0 +1,1989 @@
+import type { Entry, QuickPlace } from '@shared/types'
+import { api } from './api'
+import { HomeView } from './home'
+import { alert, confirm, isDialogOpen, prompt } from './dialog'
+import {
+  baseName,
+  breadcrumbs,
+  fileUrl,
+  formatDate,
+  formatSize,
+  HOME_PATH,
+  IMAGE_EXT,
+  VIDEO_EXT,
+  isHomePath,
+  isSamePath,
+  joinPath,
+  normalizePath,
+  parentOf,
+  sortEntries,
+  transferProblem,
+  typeLabel,
+  uid,
+  validateName,
+  type SortKey
+} from './format'
+import { iconEl } from './icons'
+import { closeMenu, showMenu, type MenuItem } from './menu'
+import { copyOrMove, copyToClipboard, pasteInto, removePermanent, trash, unzipInto, zipPaths } from './ops'
+import {
+  COLUMN_ORDER,
+  COLUMNS,
+  columnSig,
+  columnTemplate,
+  columnWidth,
+  DEFAULT_COLUMNS,
+  detailsMax,
+  inTray,
+  isFavorite,
+  newTab,
+  settings,
+  VIEW_LABEL,
+  VIEW_MODES,
+  type ColumnKey,
+  type Tab,
+  type ViewMode
+} from './state'
+import { pushUndo, redoLabel, undoLabel } from './undo'
+import { batchRenameDialog, type RenamePair } from './rename-dialog'
+import { cancelSize, folderSize, onSizeUpdate, requestSize } from './dirsize'
+import { videoThumb } from './thumbs'
+
+export interface PaneHost {
+  isActive(p: PaneView): boolean
+  activate(p: PaneView): void
+  other(p: PaneView): PaneView
+  /** false while the layout is collapsed to a single pane */
+  otherVisible(): boolean
+  /** cursor / selection / directory changed in this pane */
+  cursorChanged(p: PaneView): void
+  togglePreview(): void
+  homePath(): string
+  persist(): void
+  /** single switch for the hidden-files setting (title-bar button, Ctrl+H and the context menu stay in sync) */
+  setShowHidden(on: boolean): void
+  /** let go of any file the preview holds open (call before deleting / moving / renaming) */
+  releasePreview(): void
+  undo(): void
+  redo(): void
+  /** the shared column layout changed (visibility / widths): every pane re-renders */
+  columnsChanged(): void
+  /** a real folder was opened (for 最近のフォルダー) */
+  visited(path: string): void
+  /** an item was renamed / moved: pinned, parked and recent paths follow it */
+  pathRenamed(from: string, to: string): void
+  toggleFavorite(path: string): void
+  removeRecent(path: string): void
+  /** park / unpark in the 仮置き tray */
+  trayToggle(paths: string[]): void
+  places(): QuickPlace[]
+  /** the user navigated this pane from `from` to `to` (for 同期ナビゲーション) */
+  navigated(p: PaneView, from: string, to: string): void
+  setSyncNav(on: boolean): void
+}
+
+/** Push the column layout into CSS (shared by both panes: it is one global setting). */
+export function applyColumnStyles(): void {
+  const st = document.documentElement.style
+  st.setProperty('--cols', columnTemplate())
+  st.setProperty('--details-max', detailsMax() + 'px')
+}
+
+/** Cell geometry per view mode. Details: one full-width row per entry, 30px + 1px gap above and below.
+ *  List / icons: a grid, `minW` is the narrowest cell before the column count drops (see styles.css). */
+const CELL: Record<ViewMode, { h: number; minW: number }> = {
+  details: { h: 32, minW: 0 },
+  list: { h: 26, minW: 220 },
+  icons: { h: 112, minW: 120 }
+}
+const OVERSCAN_ROWS = 4
+/** `.list-rows` sits 6px below the scroller's content top (styles.css) */
+const ROWS_TOP = 6
+
+/**
+ * Effect to announce during dragover. Asking for an effect the drag source didn't allow makes the OS
+ * refuse the drop outright (no `drop` event at all) — a native drag started by `webContents.startDrag`
+ * offers copy/link only, so "move" is requested only when it is actually on the table. The copy-vs-move
+ * decision for the file operation itself is made at drop time from the modifier keys and drives.
+ */
+export function dropEffectFor(e: DragEvent): 'copy' | 'move' {
+  const allowed = e.dataTransfer?.effectAllowed ?? 'uninitialized'
+  const moveOk = allowed === 'move' || allowed === 'copyMove' || allowed === 'linkMove' || allowed === 'all' || allowed === 'uninitialized'
+  return !e.ctrlKey && moveOk ? 'move' : 'copy'
+}
+
+function confirmMany(n: number): Promise<boolean> {
+  return confirm('まとめて開く', `${n} 個のファイルをそれぞれのアプリで開きます。よろしいですか？`, '開く')
+}
+
+function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  cls?: string,
+  attrs?: Record<string, string>,
+  ...children: Array<Node | string>
+): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag)
+  if (cls) e.className = cls
+  if (attrs) for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v)
+  e.append(...children)
+  return e
+}
+
+function svg(d: string, size = 16): SVGSVGElement {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  s.setAttribute('viewBox', '0 0 16 16')
+  s.setAttribute('width', String(size))
+  s.setAttribute('height', String(size))
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  p.setAttribute('d', d)
+  s.append(p)
+  return s
+}
+
+const ICON = {
+  back: 'M10 3 5 8l5 5',
+  fwd: 'M6 3l5 5-5 5',
+  up: 'M8 13V3M3.5 7.5 8 3l4.5 4.5',
+  refresh: 'M13 8a5 5 0 1 1-1.5-3.6M13 3v3h-3',
+  search: 'M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9ZM10.5 10.5 14 14',
+  filter: 'M2 3h12L9.5 8.5V13l-3 1V8.5Z',
+  close: 'M4 4l8 8M12 4l-8 8',
+  plus: 'M8 3v10M3 8h10',
+  // view modes
+  details: 'M2 4h12M2 8h12M2 12h12',
+  list: 'M2 4h5M9 4h5M2 8h5M9 8h5M2 12h5M9 12h5',
+  icons: 'M2.5 2.5h4v4h-4zM9.5 2.5h4v4h-4zM2.5 9.5h4v4h-4zM9.5 9.5h4v4h-4z'
+}
+
+export class PaneView {
+  readonly root: HTMLElement
+  tabs: Tab[] = []
+  active = 0
+
+  private tabBar = h('div', 'tabbar')
+  private pathBar = h('div', 'pathbar')
+  private crumbs = h('div', 'crumbs')
+  private pathInput = h('input', 'path-input', { spellcheck: 'false' })
+  private suggest = h('div', 'path-suggest acrylic')
+  private suggestItems: Array<{ name: string; isDir: boolean; full: string }> = []
+  /** names of the folder the current suggestions came from, keyed by the typed folder part */
+  private suggestCache: { dirPart: string; names: Array<{ name: string; isDir: boolean }> } | null = null
+  private suggestIndex = -1
+  private suggestSeq = 0
+  private suggestTimer: ReturnType<typeof setTimeout> | null = null
+  private toolLeft = h('div', 'tools')
+  private viewBtn = h('button', 'tool view-btn', { title: '表示方法  Ctrl+Shift+5 / 6 / 7' })
+  private filterWrap = h('div', 'filterwrap')
+  private filterInput = h('input', 'filter-input', { placeholder: '絞り込み（入力するだけで OK）', spellcheck: 'false' })
+  private filterMode = h('button', 'filter-mode', { title: '絞り込み / 検索（サブフォルダも）の切替  Ctrl+Shift+F' })
+  private header = h('div', 'list-header')
+  private scroller = h('div', 'list', { tabindex: '0' })
+  private spacer = h('div', 'list-spacer')
+  private rows = h('div', 'list-rows')
+  private empty = h('div', 'list-empty')
+  private status = h('div', 'statusbar')
+
+  private viewCache: Entry[] | null = null
+  private rafPending = false
+  private unwatchChanged: (() => void) | null = null
+  private refreshing = false
+  private refreshDirty = false
+  /** row under the last mousedown, to turn a plain click on a multi-selection into a single selection */
+  private mouseDownRow: HTMLElement | null = null
+  /** in-place rename in progress (F2): the row must survive re-renders until Enter / Esc / blur */
+  private editing: { path: string; row: HTMLElement; input: HTMLInputElement; done: boolean } | null = null
+  private refreshAfterEdit = false
+
+  /** the start page, shown instead of the list while the tab's path is `home:` */
+  private home: HomeView
+
+  constructor(
+    private host: PaneHost,
+    readonly index: 0 | 1
+  ) {
+    this.root = h('section', 'pane', { 'data-index': String(index) })
+    this.home = new HomeView({
+      open: (p, where) => {
+        if (where === 'tab') void this.openTab(p)
+        else if (where === 'other') void this.host.other(this).navigate(p)
+        else void this.navigate(p)
+      },
+      openFile: (p) =>
+        void api.shell.open(p).then((err) => {
+          if (err) void alert('開けませんでした', err)
+        }),
+      toggleFavorite: (p) => this.host.toggleFavorite(p),
+      removeRecent: (p) => this.host.removeRecent(p),
+      places: () => this.host.places()
+    })
+    this.build()
+    this.bind()
+  }
+
+  get isHome(): boolean {
+    return !!this.tab && isHomePath(this.tab.path)
+  }
+
+  // ---------- accessors ----------
+  get tab(): Tab {
+    return this.tabs[this.active]
+  }
+  get view(): Entry[] {
+    if (this.viewCache) return this.viewCache
+    const t = this.tab
+    const source = t.search ? t.search.hits : t.entries
+    const q = t.filter.trim().toLowerCase()
+    let list = settings.showHidden ? source : source.filter((e) => !e.hidden)
+    if (q) list = list.filter((e) => e.name.toLowerCase().includes(q))
+    this.viewCache = sortEntries(list, t.sortKey, t.sortAsc)
+    return this.viewCache
+  }
+  get selectedEntries(): Entry[] {
+    const t = this.tab
+    if (t.selected.size === 0) return []
+    return this.view.filter((e) => t.selected.has(e.path))
+  }
+  get selectedPaths(): string[] {
+    return this.selectedEntries.map((e) => e.path)
+  }
+  /** The visible order changed (sort, filter, hidden toggle, more search hits): recompute, keep the row DOM. */
+  invalidateView(): void {
+    this.viewCache = null
+    this.clampIndices()
+  }
+  /** The entries themselves changed (load, refresh): rebuild the row DOM on the next render. */
+  invalidate(): void {
+    if (this.editing) this.cancelInlineRename()
+    this.viewCache = null
+    for (const el of this.rowEls.values()) el.remove()
+    this.rowEls.clear()
+    this.clampIndices()
+  }
+  /** cursor / anchor are indices into `view`; keep them valid whenever the list may have shrunk */
+  private clampIndices(): void {
+    const t = this.tab
+    if (!t) return
+    const n = this.view.length
+    if (t.cursor >= n) t.cursor = n - 1
+    if (t.anchor >= n) t.anchor = n - 1
+  }
+
+  // ---------- DOM ----------
+  private build(): void {
+    const mkBtn = (icon: string, title: string, fn: () => void): HTMLButtonElement => {
+      const b = h('button', 'tool', { title }, svg(icon))
+      b.addEventListener('click', fn)
+      return b
+    }
+    this.toolLeft.append(
+      mkBtn(ICON.back, '戻る  Alt+←', () => this.back()),
+      mkBtn(ICON.fwd, '進む  Alt+→', () => this.forward()),
+      mkBtn(ICON.up, '上へ  Backspace', () => this.up()),
+      mkBtn(ICON.refresh, '更新  Ctrl+R', () => this.refresh())
+    )
+    this.viewBtn.append(svg(ICON.details))
+    this.viewBtn.addEventListener('click', () => {
+      const r = this.viewBtn.getBoundingClientRect()
+      showMenu(r.right - 160, r.bottom + 2, this.viewMenuItems())
+    })
+    this.pathBar.append(this.toolLeft, this.crumbs, this.pathInput, this.viewBtn, this.suggest)
+    this.filterMode.append(svg(ICON.filter))
+    this.filterWrap.append(this.filterMode, this.filterInput)
+
+    this.buildHeader()
+    this.header.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      this.showColumnMenu(e.clientX, e.clientY)
+    })
+    this.scroller.append(this.spacer, this.rows, this.empty)
+    this.root.append(this.tabBar, this.pathBar, this.filterWrap, this.header, this.scroller, this.home.root, this.status)
+  }
+
+  // ---------- details columns ----------
+  /** (Re)build the column header for the current visible set; each optional column gets a resize grip. */
+  private buildHeader(): void {
+    this.header.replaceChildren()
+    for (const key of settings.columns.visible) {
+      const c = h('div', `col col-${key}`, { 'data-key': key }, h('span', 'col-label', {}, COLUMNS[key].label), h('span', 'sort-ind'))
+      c.addEventListener('click', (e) => {
+        if ((e.target as HTMLElement).classList.contains('col-grip')) return
+        this.setSort(key)
+      })
+      if (key !== 'name') {
+        const grip = h('div', 'col-grip', { title: 'ドラッグで幅を変更' })
+        grip.addEventListener('mousedown', (e) => this.beginColumnResize(e, key))
+        c.append(grip)
+      }
+      this.header.append(c)
+    }
+    this.header.dataset['sig'] = columnSig()
+    applyColumnStyles()
+  }
+  private beginColumnResize(down: MouseEvent, key: ColumnKey): void {
+    down.preventDefault()
+    down.stopPropagation()
+    const startX = down.clientX
+    const startW = columnWidth(key)
+    document.body.classList.add('resizing')
+    const move = (ev: MouseEvent): void => {
+      settings.columns.widths[key] = Math.max(40, Math.min(400, startW + ev.clientX - startX))
+      applyColumnStyles()
+    }
+    const up = (): void => {
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', up)
+      document.body.classList.remove('resizing')
+      this.host.columnsChanged()
+    }
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', up)
+  }
+  private showColumnMenu(x: number, y: number): void {
+    const vis = settings.columns.visible
+    const items: MenuItem[] = COLUMN_ORDER.filter((k) => COLUMNS[k].optional).map((k) => ({
+      label: (vis.includes(k) ? '● ' : '　 ') + COLUMNS[k].label,
+      action: () => {
+        const next = vis.includes(k) ? vis.filter((v) => v !== k) : COLUMN_ORDER.filter((v) => v === k || vis.includes(v))
+        settings.columns.visible = next.length ? next : [...DEFAULT_COLUMNS]
+        if (!settings.columns.visible.includes(this.tab.sortKey)) this.setSort('name')
+        this.host.columnsChanged()
+      }
+    }))
+    items.push(
+      { separator: true },
+      {
+        label: '列幅をリセット',
+        disabled: !Object.keys(settings.columns.widths).length,
+        action: () => {
+          settings.columns.widths = {}
+          this.host.columnsChanged()
+        }
+      }
+    )
+    showMenu(x, y, items)
+  }
+  private cellText(key: ColumnKey, e: Entry): string {
+    switch (key) {
+      case 'ext':
+        return typeLabel(e)
+      case 'size': {
+        if (!e.isDir) return formatSize(e.size)
+        const s = folderSize(e.path)
+        return s ? formatSize(s.bytes) + (s.done ? '' : '…') : ''
+      }
+      case 'mtime':
+        return formatDate(e.mtime)
+      case 'birthtime':
+        return formatDate(e.birthtime)
+      case 'attrs':
+        return e.attrs
+      default:
+        return e.name
+    }
+  }
+
+  private bind(): void {
+    this.root.addEventListener('mousedown', () => this.host.activate(this), true)
+    this.scroller.addEventListener('scroll', () => this.scheduleRows())
+    this.scroller.addEventListener('keydown', (e) => this.onListKey(e))
+    this.scroller.addEventListener('mousedown', (e) => {
+      if ((e.target as HTMLElement).closest('.rename-input')) return // typing in the in-place editor
+      this.onListMouseDown(e)
+    })
+    this.scroller.addEventListener('click', (e) => {
+      if (this.editing) return
+      // plain click (no drag, no modifier) on one of several selected rows → just that row, like Explorer
+      const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
+      const down = this.mouseDownRow
+      this.mouseDownRow = null
+      if (this.suppressClick || !row || row !== down || e.button !== 0 || e.shiftKey || e.ctrlKey) return
+      const ent = this.entryOf(row)
+      if (ent && this.tab.selected.size > 1 && this.tab.selected.has(ent.path)) this.selectOnly(this.view.indexOf(ent))
+    })
+    this.scroller.addEventListener('dblclick', (e) => {
+      if (this.editing) return
+      const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
+      if (row) this.openEntry(this.entryOf(row))
+    })
+    this.scroller.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
+      const ent = row ? this.entryOf(row) : undefined
+      if (ent) {
+        if (!this.tab.selected.has(ent.path)) this.selectOnly(this.view.indexOf(ent))
+        this.showEntryMenu(e.clientX, e.clientY)
+      } else {
+        this.showBackgroundMenu(e.clientX, e.clientY)
+      }
+    })
+    // drag & drop
+    this.scroller.addEventListener('dragstart', (e) => {
+      const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
+      if (!row) return
+      e.preventDefault()
+      if (this.editing) return
+      const ent = this.entryOf(row)
+      if (!ent) return
+      const paths = this.tab.selected.has(ent.path) ? this.selectedPaths : [ent.path]
+      api.shell.startDrag(paths)
+    })
+    this.scroller.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer?.types.includes('Files')) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = dropEffectFor(e)
+      const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
+      const ent = row ? this.entryOf(row) : undefined
+      this.rows.querySelectorAll('.drop-target').forEach((r) => r.classList.remove('drop-target'))
+      if (row && ent?.isDir) row.classList.add('drop-target')
+      this.scroller.classList.toggle('drop-here', !ent?.isDir)
+    })
+    this.scroller.addEventListener('dragleave', (e) => {
+      if (!this.scroller.contains(e.relatedTarget as Node)) this.clearDropHints()
+    })
+    this.scroller.addEventListener('drop', (e) => {
+      e.preventDefault()
+      const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
+      const ent = row ? this.entryOf(row) : undefined
+      const dest = ent?.isDir ? ent.path : this.tab.path
+      // a FileList does not survive the context bridge (arrives as an empty object); pass real File objects
+      const files = Array.from(e.dataTransfer?.files ?? [])
+      const paths = api.pathsFromFiles(files)
+      this.clearDropHints()
+      void this.dropPaths(paths, dest, e.ctrlKey ? 'copy' : e.shiftKey ? 'move' : null)
+    })
+
+    // path editing
+    this.crumbs.addEventListener('click', (e) => {
+      const c = (e.target as HTMLElement).closest<HTMLElement>('.crumb')
+      if (c) this.navigate(c.dataset['path']!)
+      else this.beginPathEdit()
+    })
+    this.crumbs.addEventListener('contextmenu', (e) => {
+      const c = (e.target as HTMLElement).closest<HTMLElement>('.crumb')
+      if (!c) return
+      e.preventDefault()
+      const p = c.dataset['path']!
+      showMenu(e.clientX, e.clientY, [
+        { label: '新しいタブで開く', action: () => this.openTab(p) },
+        { label: '反対側のペインで開く', action: () => this.host.other(this).navigate(p) },
+        { separator: true },
+        { label: 'パスをコピー', action: () => api.shell.copyText(p) }
+      ])
+    })
+    this.pathInput.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return // IME is still converting
+      // fast typing: the debounced fetch may lag behind the text — re-filter the cached names right now
+      if (e.key === 'Tab' || e.key === 'Enter') this.syncSuggest()
+      const open = this.suggestItems.length > 0
+      if (e.key === 'Enter') {
+        e.stopPropagation()
+        if (open && this.suggestIndex >= 0) this.acceptSuggestion(this.suggestIndex)
+        void this.endPathEdit(true)
+      } else if (e.key === 'Escape') {
+        e.stopPropagation()
+        if (open) this.closeSuggest() // first Esc: the list; second: the edit
+        else void this.endPathEdit(false)
+      } else if (e.key === 'Tab') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (open) this.acceptSuggestion(this.suggestIndex >= 0 ? this.suggestIndex : 0)
+        else {
+          // nothing listed yet (Tab right after typing): fetch now, then take the first match
+          if (this.suggestTimer) clearTimeout(this.suggestTimer)
+          void this.updateSuggest().then(() => {
+            if (this.suggestItems.length) this.acceptSuggestion(0)
+          })
+        }
+      } else if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault()
+        e.stopPropagation()
+        const n = this.suggestItems.length
+        this.suggestIndex = e.key === 'ArrowDown' ? (this.suggestIndex + 1) % n : (this.suggestIndex - 1 + n) % n
+        this.renderSuggest()
+      }
+      // everything else bubbles so window-level shortcuts (Ctrl+W, Ctrl+T, …) keep working
+    })
+    this.pathInput.addEventListener('input', () => this.scheduleSuggest())
+    this.pathInput.addEventListener('blur', () => void this.endPathEdit(false))
+    // clicking a suggestion must not blur the input first (blur cancels the edit)
+    this.suggest.addEventListener('mousedown', (e) => e.preventDefault())
+    this.suggest.addEventListener('click', (e) => {
+      const it = (e.target as HTMLElement).closest<HTMLElement>('.ps-item')
+      if (it) this.acceptSuggestion(Number(it.dataset['i']))
+    })
+
+    // filter / search box
+    this.filterInput.addEventListener('input', () => {
+      if (this.tab.searchMode) return
+      this.tab.filter = this.filterInput.value
+      this.invalidateView()
+      this.tab.cursor = this.view.length ? 0 : -1
+      this.tab.anchor = -1
+      this.tab.selected.clear()
+      this.renderList()
+    })
+    this.filterInput.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        if (this.tab.searchMode || this.filterInput.value) this.clearFilterAndSearch()
+        this.scroller.focus()
+      } else if (e.key === 'Enter') {
+        e.stopPropagation()
+        if (this.tab.searchMode) void this.startSearch(this.filterInput.value)
+        else if (this.view.length) {
+          this.scroller.focus()
+          if (e.ctrlKey) this.openEntry(this.view[Math.max(0, this.tab.cursor)])
+        }
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.stopPropagation()
+        this.scroller.focus()
+        this.onListKey(e)
+      } else if (e.key === 'f' && e.ctrlKey && e.shiftKey) {
+        e.preventDefault()
+        e.stopPropagation()
+        this.toggleSearchMode()
+      }
+    })
+    this.filterMode.addEventListener('click', () => this.toggleSearchMode())
+
+    // tab bar
+    this.tabBar.addEventListener('auxclick', (e) => {
+      const t = (e.target as HTMLElement).closest<HTMLElement>('.tab')
+      if (t && e.button === 1) this.closeTab(Number(t.dataset['i']))
+    })
+    this.tabBar.addEventListener('contextmenu', (e) => {
+      const t = (e.target as HTMLElement).closest<HTMLElement>('.tab')
+      if (!t) return
+      e.preventDefault()
+      const i = Number(t.dataset['i'])
+      showMenu(e.clientX, e.clientY, [
+        { label: 'タブを複製', action: () => this.openTab(this.tabs[i].path) },
+        { label: '反対側のペインで開く', action: () => this.host.other(this).openTab(this.tabs[i].path) },
+        { separator: true },
+        { label: 'タブを閉じる', shortcut: 'Ctrl+W', action: () => this.closeTab(i) },
+        { label: '他のタブを閉じる', disabled: this.tabs.length < 2, action: () => this.closeOthers(i) }
+      ])
+    })
+
+    api.search.onBatch((b) => {
+      const t = this.tabs.find((x) => x.search?.id === b.id)
+      if (!t) return
+      t.search!.hits.push(...b.hits)
+      if (t === this.tab) {
+        this.invalidateView() // rows already on screen stay put (no icon flicker, clicks keep working)
+        this.renderList()
+      }
+    })
+    api.search.onDone((d) => {
+      const t = this.tabs.find((x) => x.search?.id === d.id)
+      if (!t) return
+      t.search!.running = false
+      t.search!.scanned = d.scanned
+      t.search!.truncated = d.truncated
+      if (t === this.tab) this.renderStatus()
+    })
+    // folder totals arrive asynchronously: patch the size cell in place and refresh the status line
+    onSizeUpdate((p, s) => {
+      const row = this.rowEls.get(p)
+      if (row) {
+        const cell = row.querySelector<HTMLElement>('.col-size')
+        if (cell) {
+          cell.textContent = formatSize(s.bytes) + (s.done ? '' : '…')
+          cell.classList.add('dim')
+        }
+      }
+      if (this.tab.selected.has(p) || this.view.some((e) => e.path === p)) this.renderStatus()
+    })
+  }
+
+  /** Alt+S / menu: compute the total size of every selected folder (results stay cached for a minute). */
+  computeSelectedSizes(): void {
+    for (const e of this.selectedEntries) if (e.isDir) requestSize(e.path)
+    this.renderStatus()
+  }
+
+  private clearDropHints(): void {
+    this.rows.querySelectorAll('.drop-target').forEach((r) => r.classList.remove('drop-target'))
+    this.scroller.classList.remove('drop-here')
+  }
+
+  // ---------- tabs ----------
+  /** Open `path` in a new tab next to the current one. Resolves once its listing is loaded. */
+  openTab(path: string, activate = true): Promise<boolean> {
+    const t = newTab(path, this.tab?.view ?? 'details')
+    this.tabs.splice(this.active + 1, 0, t)
+    if (activate) this.switchTab(this.active + 1)
+    else this.renderTabs()
+    return this.load(t)
+  }
+  /** Remember the list's scroll position on the current tab (before the tab set is rearranged). */
+  saveScroll(): void {
+    const t = this.tabs[this.active]
+    if (t) t.scrollTop = this.scroller.scrollTop
+  }
+  /**
+   * Make tab `i` current. `prev` is the tab that was showing (defaults to the current index); pass it
+   * explicitly after splicing `tabs`, otherwise the scroll position lands on a neighbour.
+   */
+  switchTab(i: number, prev: Tab | null = this.tabs[this.active] ?? null): void {
+    if (i < 0 || i >= this.tabs.length) return
+    if (prev) prev.scrollTop = this.scroller.scrollTop
+    closeMenu()
+    this.active = i
+    this.invalidate()
+    this.applySearchMode(true)
+    this.render()
+    this.scroller.scrollTop = this.tab.scrollTop
+    this.watchCurrent()
+    this.host.persist()
+    // the folder may have changed while this tab was in the background
+    if (!this.tab.search && this.tab.loadSeq > 0) void this.refresh()
+  }
+  private closedPaths: string[] = []
+  closeTab(i: number): void {
+    if (this.tabs.length <= 1) return
+    const t = this.tabs[i]
+    const prev = this.tab
+    if (t.search?.running) void api.search.cancel(t.search.id)
+    this.closedPaths.push(t.path)
+    if (this.closedPaths.length > 20) this.closedPaths.shift()
+    this.tabs.splice(i, 1)
+    this.switchTab(Math.min(this.active > i ? this.active - 1 : this.active, this.tabs.length - 1), prev === t ? null : prev)
+  }
+  reopenClosedTab(): void {
+    const p = this.closedPaths.pop()
+    if (p) this.openTab(p)
+  }
+  invertSelection(): void {
+    const t = this.tab
+    const next = new Set<string>()
+    for (const e of this.view) if (!t.selected.has(e.path)) next.add(e.path)
+    t.selected = next
+    this.renderList()
+  }
+  deselectAll(): void {
+    this.tab.selected.clear()
+    this.renderList()
+  }
+  closeOthers(i: number): void {
+    const keep = this.tabs[i]
+    const prev = this.tab
+    for (const t of this.tabs) {
+      if (t !== keep && t.search?.running) void api.search.cancel(t.search.id)
+    }
+    this.tabs = [keep]
+    this.switchTab(0, prev === keep ? prev : null)
+  }
+  nextTab(delta: number): void {
+    this.switchTab((this.active + delta + this.tabs.length) % this.tabs.length)
+  }
+
+  // ---------- navigation ----------
+  async navigate(path: string, push = true): Promise<void> {
+    const t = this.tab
+    const p = normalizePath(path)
+    const from = t.path
+    if (t.search) this.exitSearch(false)
+    if (push && !isSamePath(t.path, p)) {
+      t.history = t.history.slice(0, t.historyIndex + 1)
+      t.history.push(p)
+      t.historyIndex = t.history.length - 1
+    }
+    for (const e of this.selectedEntries) if (e.isDir) cancelSize(e.path) // leaving: stop counting
+    t.path = p
+    t.filter = ''
+    t.selected.clear()
+    t.cursor = -1
+    t.anchor = -1
+    t.scrollTop = 0
+    closeMenu()
+    const ok = await this.load(t)
+    this.watchCurrent()
+    this.host.persist()
+    if (ok && !t.error && !isHomePath(p) && t === this.tab) {
+      this.host.visited(p)
+      if (push) this.host.navigated(this, from, p)
+    }
+    // leaving the home page (or a hidden list) can strand the keyboard focus on <body>
+    if (ok && t === this.tab && this.host.isActive(this) && !this.root.contains(document.activeElement)) this.focus()
+  }
+  back(): void {
+    const t = this.tab
+    if (t.historyIndex > 0) {
+      t.historyIndex--
+      void this.navigate(t.history[t.historyIndex], false)
+    }
+  }
+  forward(): void {
+    const t = this.tab
+    if (t.historyIndex < t.history.length - 1) {
+      t.historyIndex++
+      void this.navigate(t.history[t.historyIndex], false)
+    }
+  }
+  up(): void {
+    const from = this.tab.path
+    const p = parentOf(from)
+    if (p) void this.navigate(p).then(() => this.focusName(baseName(from)))
+  }
+  /** Re-list the current folder in place. Overlapping calls (watcher bursts) are coalesced into one more run. */
+  async refresh(keepSelection = true): Promise<void> {
+    if (this.isHome) {
+      void this.home.render()
+      return
+    }
+    if (this.editing) {
+      this.refreshAfterEdit = true // don't pull the row out from under the editor
+      return
+    }
+    if (this.refreshing) {
+      this.refreshDirty = true
+      return
+    }
+    this.refreshing = true
+    try {
+      const t = this.tab
+      const sel = keepSelection ? new Set(t.selected) : new Set<string>()
+      const cursorPath = this.view[t.cursor]?.path
+      const st = this.scroller.scrollTop
+      const ok = await this.load(t, true)
+      if (!ok || t !== this.tab) return // superseded, or the user switched tabs meanwhile
+      t.selected = new Set([...sel].filter((p) => t.entries.some((e) => e.path === p)))
+      if (cursorPath) t.cursor = this.view.findIndex((e) => e.path === cursorPath)
+      this.renderList()
+      this.scroller.scrollTop = st // after renderList: the spacer must have its new height first
+    } finally {
+      this.refreshing = false
+      if (this.refreshDirty) {
+        this.refreshDirty = false
+        void this.refresh(keepSelection)
+      }
+    }
+  }
+
+  /** Load `t.path` into `t`. Returns false when a newer load for the same tab was issued meanwhile. */
+  async load(t: Tab, silent = false): Promise<boolean> {
+    const seq = ++t.loadSeq
+    if (isHomePath(t.path)) {
+      // the start page has no listing: it draws itself from settings + IPC
+      t.entries = []
+      t.error = null
+      t.loading = false
+      if (t === this.tab) {
+        this.invalidate()
+        this.render()
+      }
+      return true
+    }
+    t.loading = true
+    if (!silent && t === this.tab) this.render()
+    const res = await api.fs.list(t.path)
+    if (seq !== t.loadSeq) return false // navigated / reloaded meanwhile: a newer response wins
+    if (silent && this.editing && t === this.tab) {
+      // a background re-list must not rebuild the row that is being renamed; redo it afterwards
+      this.refreshAfterEdit = true
+      t.loading = false
+      return false
+    }
+    t.entries = res.entries
+    t.error = res.error ?? null
+    t.loading = false
+    if (t === this.tab) {
+      this.invalidate()
+      if (t.cursor < 0 && this.view.length && !silent) t.cursor = 0
+      this.render()
+      if (!silent) {
+        this.scroller.scrollTop = t.scrollTop
+        // replay the "rise" animation for the new folder
+        this.scroller.classList.remove('enter')
+        void this.scroller.offsetWidth
+        this.scroller.classList.add('enter')
+      }
+    }
+    return true
+  }
+
+  private watchCurrent(): void {
+    this.unwatchChanged?.()
+    const p = this.tab.path
+    if (isHomePath(p)) {
+      this.unwatchChanged = null
+      return
+    }
+    void api.fs.watch(p)
+    const off = api.fs.onChanged((dir) => {
+      if (isSamePath(dir, this.tab.path) && !this.tab.search) void this.refresh()
+    })
+    this.unwatchChanged = () => {
+      off()
+      void api.fs.unwatch(p)
+    }
+  }
+
+  focusName(name: string): void {
+    const i = this.view.findIndex((e) => e.name.toLowerCase() === name.toLowerCase())
+    if (i >= 0) {
+      this.selectOnly(i)
+      this.scrollIntoView(i)
+    }
+  }
+
+  focus(): void {
+    if (this.isHome) this.home.focus()
+    else this.scroller.focus({ preventScroll: true })
+  }
+  /** Redraw the start page if this pane is showing it (favorites / recent / tray changed). */
+  refreshHome(): void {
+    if (this.isHome) void this.home.render()
+  }
+
+  // ---------- path edit ----------
+  beginPathEdit(): void {
+    this.pathInput.value = this.tab.path
+    this.pathBar.classList.add('editing')
+    this.pathInput.focus()
+    this.pathInput.select()
+  }
+  /**
+   * Commit: the text may be relative, contain %ENV% or ~, or point at a file (then the file opens and
+   * the pane stays where it is).
+   */
+  private async endPathEdit(commit: boolean): Promise<void> {
+    if (!this.pathBar.classList.contains('editing')) return
+    this.pathBar.classList.remove('editing')
+    this.closeSuggest()
+    const typed = this.pathInput.value
+    this.scroller.focus()
+    if (!commit || !typed.trim()) return
+    const r = await api.fs.resolve(typed, this.tab.path)
+    if (r.kind === 'dir') {
+      if (!isSamePath(r.path, this.tab.path)) void this.navigate(r.path)
+    } else if (r.kind === 'file') {
+      void api.shell.open(r.path).then((err) => {
+        if (err) void alert('開けませんでした', err)
+      })
+    } else {
+      await alert('パスが見つかりません', r.path)
+    }
+  }
+
+  // ---------- path completion ----------
+  private scheduleSuggest(): void {
+    if (this.suggestTimer) clearTimeout(this.suggestTimer)
+    this.suggestTimer = setTimeout(() => void this.updateSuggest(), 60)
+  }
+  private splitTyped(): { dirPart: string; prefix: string } {
+    const text = this.pathInput.value
+    const cut = Math.max(text.lastIndexOf('\\'), text.lastIndexOf('/'))
+    return { dirPart: cut >= 0 ? text.slice(0, cut + 1) : '', prefix: text.slice(cut + 1).toLowerCase() }
+  }
+  private filterSuggest(dirPart: string, prefix: string, names: Array<{ name: string; isDir: boolean }>): void {
+    let items = names
+      .filter((n) => n.name.toLowerCase().startsWith(prefix) && (settings.showHidden || !n.name.startsWith('.')))
+      .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name, 'ja'))
+      .slice(0, 12)
+      .map((n) => ({ ...n, full: dirPart + n.name }))
+    // the exact name alone is no suggestion
+    if (items.length === 1 && items[0].name.toLowerCase() === prefix) items = []
+    this.suggestItems = items
+    this.suggestIndex = -1
+    this.renderSuggest()
+  }
+  /** Re-filter from the cache without waiting for the debounced fetch (Tab / Enter right after typing). */
+  private syncSuggest(): void {
+    const { dirPart, prefix } = this.splitTyped()
+    if (this.suggestCache && this.suggestCache.dirPart.toLowerCase() === dirPart.toLowerCase()) {
+      this.filterSuggest(dirPart, prefix, this.suggestCache.names)
+    }
+  }
+  private async updateSuggest(): Promise<void> {
+    const seq = ++this.suggestSeq
+    const { dirPart, prefix } = this.splitTyped()
+    try {
+      const dir = await api.fs.resolve(dirPart || '.', this.tab.path)
+      if (seq !== this.suggestSeq) return
+      if (dir.kind !== 'dir') throw new Error('not a dir')
+      const names = await api.fs.listNames(dir.path)
+      if (seq !== this.suggestSeq) return
+      this.suggestCache = { dirPart, names }
+      this.filterSuggest(dirPart, prefix, names)
+    } catch {
+      this.suggestCache = null
+      this.suggestItems = []
+      this.suggestIndex = -1
+      this.renderSuggest()
+    }
+  }
+  private renderSuggest(): void {
+    this.suggest.replaceChildren()
+    this.suggest.classList.toggle('open', this.suggestItems.length > 0)
+    this.suggestItems.forEach((it, i) => {
+      const row = h('div', 'ps-item' + (i === this.suggestIndex ? ' hover' : ''), { 'data-i': String(i) })
+      const fake: Entry = { name: it.name, path: it.full, isDir: it.isDir, isLink: false, hidden: false, size: 0, mtime: 0, birthtime: 0, ext: it.isDir ? '' : it.name.slice(it.name.lastIndexOf('.')).toLowerCase(), attrs: '' }
+      row.append(iconEl(fake), h('span', 'ps-name', {}, it.name))
+      this.suggest.append(row)
+    })
+  }
+  private acceptSuggestion(i: number): void {
+    const it = this.suggestItems[i]
+    if (!it) return
+    this.pathInput.value = it.full + (it.isDir ? '\\' : '')
+    this.pathInput.setSelectionRange(this.pathInput.value.length, this.pathInput.value.length)
+    this.closeSuggest()
+    if (it.isDir) this.scheduleSuggest() // keep going into the folder
+  }
+  private closeSuggest(): void {
+    if (this.suggestTimer) clearTimeout(this.suggestTimer)
+    this.suggestTimer = null
+    this.suggestSeq++
+    this.suggestItems = []
+    this.suggestIndex = -1
+    this.suggest.replaceChildren()
+    this.suggest.classList.remove('open')
+  }
+
+  // ---------- filter & search ----------
+  focusFilter(): void {
+    if (this.isHome) return
+    this.filterInput.focus()
+    this.filterInput.select()
+  }
+  /** Reflect the current tab's filter / search mode in the box (class, placeholder, icon, value). */
+  private applySearchMode(force = false): void {
+    const t = this.tab
+    const on = !!t?.searchMode
+    this.filterWrap.classList.toggle('search', on)
+    this.filterInput.placeholder = on ? 'サブフォルダも含めて検索 — Enter で実行（* ? 使用可）' : '絞り込み（入力するだけで OK）'
+    this.filterMode.replaceChildren(svg(on ? ICON.search : ICON.filter))
+    // while the user is typing in the box, leave the text alone — unless the tab underneath changed
+    if (t && (force || document.activeElement !== this.filterInput)) this.filterInput.value = on ? (t.search?.query ?? '') : t.filter
+  }
+  toggleSearchMode(): void {
+    const t = this.tab
+    t.searchMode = !t.searchMode
+    if (!t.searchMode && t.search) this.exitSearch(true)
+    this.applySearchMode()
+    this.filterInput.value = t.searchMode ? (t.search?.query ?? '') : t.filter
+    this.focusFilter()
+  }
+  private async startSearch(query: string): Promise<void> {
+    const t = this.tab
+    if (!query.trim()) return
+    if (t.search?.running) await api.search.cancel(t.search.id)
+    t.search = { id: uid(), query, running: true, hits: [], scanned: 0, truncated: false }
+    t.filter = '' // a leftover filter must not silently narrow the search results
+    t.selected.clear()
+    t.cursor = -1
+    t.anchor = -1
+    this.invalidate()
+    this.render()
+    await api.search.start({ id: t.search.id, root: t.path, query, maxResults: 5000, includeHidden: settings.showHidden })
+  }
+  private exitSearch(rerender: boolean): void {
+    const t = this.tab
+    if (!t.search) return
+    if (t.search.running) void api.search.cancel(t.search.id)
+    t.search = null
+    t.selected.clear()
+    this.invalidate() // before reading `view`: the cache still holds the search hits
+    t.cursor = this.view.length ? 0 : -1
+    t.anchor = -1
+    if (rerender) this.render()
+  }
+  private clearFilterAndSearch(): void {
+    this.tab.searchMode = false
+    this.exitSearch(false)
+    this.tab.filter = ''
+    this.filterInput.value = ''
+    this.applySearchMode()
+    this.invalidateView()
+    this.render()
+  }
+
+  // ---------- view mode ----------
+  setView(mode: ViewMode): void {
+    const t = this.tab
+    if (t.view === mode) return
+    this.cancelInlineRename()
+    t.view = mode
+    this.render()
+    if (t.cursor >= 0) this.scrollIntoView(t.cursor)
+    this.host.persist()
+  }
+  private viewMenuItems(): MenuItem[] {
+    return VIEW_MODES.map((m, i) => ({
+      label: (m === this.tab.view ? '● ' : '　 ') + VIEW_LABEL[m],
+      shortcut: `Ctrl+Shift+${5 + i}`,
+      action: () => this.setView(m)
+    }))
+  }
+  /** Current cell grid: column count and cell size, from the scroller's inner width. */
+  private layout(): { cols: number; cellW: number; cellH: number } {
+    const m = this.tab.view
+    const w = Math.max(60, this.scroller.clientWidth - 12) // 6px margin each side
+    if (m === 'details') return { cols: 1, cellW: w, cellH: CELL.details.h }
+    const cols = Math.max(1, Math.floor(w / CELL[m].minW))
+    return { cols, cellW: w / cols, cellH: CELL[m].h }
+  }
+
+  // ---------- sort ----------
+  setSort(key: SortKey): void {
+    const t = this.tab
+    if (t.sortKey === key) t.sortAsc = !t.sortAsc
+    else {
+      t.sortKey = key
+      t.sortAsc = key !== 'mtime' && key !== 'birthtime' && key !== 'size'
+    }
+    const cur = this.view[t.cursor]?.path
+    this.invalidateView()
+    if (cur) t.cursor = this.view.findIndex((e) => e.path === cur)
+    this.render()
+  }
+
+  // ---------- selection ----------
+  selectOnly(i: number): void {
+    const t = this.tab
+    t.selected.clear()
+    if (i >= 0 && i < this.view.length) t.selected.add(this.view[i].path)
+    t.cursor = i
+    t.anchor = i
+    this.renderList()
+  }
+  private selectRange(to: number): void {
+    const t = this.tab
+    const n = this.view.length
+    if (!n) return
+    to = Math.max(0, Math.min(n - 1, to))
+    const from = t.anchor >= 0 ? Math.min(t.anchor, n - 1) : to
+    t.selected.clear()
+    const [a, b] = from < to ? [from, to] : [to, from]
+    for (let i = a; i <= b; i++) t.selected.add(this.view[i].path)
+    t.cursor = to
+    this.renderList()
+  }
+  private toggle(i: number): void {
+    const t = this.tab
+    const p = this.view[i].path
+    if (t.selected.has(p)) t.selected.delete(p)
+    else t.selected.add(p)
+    t.cursor = i
+    t.anchor = i
+    this.renderList()
+  }
+  selectAll(): void {
+    const t = this.tab
+    t.selected = new Set(this.view.map((e) => e.path)) // exactly what is visible, nothing hidden by the filter
+    this.renderList()
+  }
+  private moveCursor(to: number, shift: boolean): void {
+    const n = this.view.length
+    if (!n) return
+    const i = Math.max(0, Math.min(n - 1, to))
+    if (shift) this.selectRange(i)
+    else this.selectOnly(i)
+    this.scrollIntoView(i)
+  }
+  private scrollIntoView(i: number): void {
+    const { cols, cellH } = this.layout()
+    const top = Math.floor(i / cols) * cellH
+    const vh = this.scroller.clientHeight
+    if (top < this.scroller.scrollTop) this.scroller.scrollTop = top
+    else if (top + cellH > this.scroller.scrollTop + vh) this.scroller.scrollTop = top + cellH - vh
+  }
+
+  // ---------- actions ----------
+  openEntry(e: Entry | undefined): void {
+    if (!e) return
+    if (e.isDir) {
+      void this.navigate(e.path)
+      return
+    }
+    const openFile = (): void => {
+      void api.shell.open(e.path).then((err) => {
+        if (err) void alert('開けませんでした', err)
+      })
+    }
+    if (e.ext === '.lnk') {
+      // a shortcut to a folder navigates here instead of launching Explorer
+      void api.shell.readShortcut(e.path).then((s) => {
+        if (s?.isDir) void this.navigate(s.target)
+        else openFile()
+      })
+      return
+    }
+    openFile()
+  }
+  /** Enter on a multi-selection: every file opens, the first folder opens here and the rest in new tabs. */
+  openSelected(): void {
+    const sel = this.selectedEntries
+    const cur = this.view[this.tab.cursor]
+    if (sel.length <= 1) return this.openEntry(sel[0] ?? cur)
+    const files = sel.filter((e) => !e.isDir)
+    const dirs = sel.filter((e) => e.isDir)
+    const go = (): void => {
+      for (const f of files) this.openEntry(f)
+      dirs.slice(1).forEach((d) => this.openTab(d.path, false))
+      if (dirs[0]) void this.navigate(dirs[0].path)
+    }
+    if (files.length > 10) {
+      void confirmMany(files.length).then((ok) => ok && go())
+    } else go()
+  }
+  async createFolder(): Promise<void> {
+    if (this.isHome) return
+    const dir = this.tab.path
+    const name = await prompt('新しいフォルダー', '新しいフォルダー', undefined, validateName)
+    if (!name) return
+    try {
+      await api.fs.mkdir(joinPath(dir, name))
+      pushUndo({ kind: 'create', path: joinPath(dir, name), isDir: true, label: '新しいフォルダー: ' + name })
+      if (this.tab.path === dir) {
+        await this.refresh(false)
+        this.focusName(name)
+      }
+    } catch (e) {
+      await alert('作成できませんでした', (e as Error).message)
+    }
+  }
+  async createFile(): Promise<void> {
+    if (this.isHome) return
+    const dir = this.tab.path
+    const name = await prompt('新しいファイル', '新しいテキスト.txt', [0, '新しいテキスト'.length], validateName)
+    if (!name) return
+    try {
+      await api.fs.createFile(joinPath(dir, name))
+      pushUndo({ kind: 'create', path: joinPath(dir, name), isDir: false, label: '新しいファイル: ' + name })
+      if (this.tab.path === dir) {
+        await this.refresh(false)
+        this.focusName(name)
+      }
+    } catch (e) {
+      await alert('作成できませんでした', (e as Error).message)
+    }
+  }
+  /** F2: one item edits its name in place; several open the batch dialog. */
+  async rename(): Promise<void> {
+    const sel = this.selectedEntries
+    if (sel.length > 1) return this.batchRename(sel)
+    // the single selected item, else the cursor item (menu and F2 agree this way)
+    const e = sel[0] ?? this.view[this.tab.cursor]
+    if (!e) return
+    this.beginInlineRename(this.view.indexOf(e))
+  }
+
+  // ---------- in-place rename ----------
+  private beginInlineRename(i: number, initial?: string): void {
+    this.cancelInlineRename()
+    const e = this.view[i]
+    if (!e) return
+    this.scrollIntoView(i)
+    this.renderRows()
+    const row = this.rowEls.get(e.path)
+    if (!row) return
+    const input = h('input', 'rename-input', { spellcheck: 'false' })
+    input.value = initial ?? e.name
+    row.classList.add('editing')
+    row.draggable = false
+    const nameEl = row.querySelector('.name')
+    if (this.tab.view === 'icons') row.append(input)
+    else (nameEl?.parentElement ?? row).append(input)
+    const ed = { path: e.path, row, input, done: false }
+    this.editing = ed
+    input.addEventListener('keydown', (ev) => {
+      ev.stopPropagation() // neither the list nor the window may react to these keys
+      if (ev.isComposing || ev.keyCode === 229) return
+      if (ev.key === 'Enter') {
+        ev.preventDefault()
+        void this.commitInlineRename()
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault()
+        this.cancelInlineRename()
+        this.scroller.focus({ preventScroll: true })
+      } else if (ev.key === 'Tab') {
+        // commit and continue with the neighbour, like a spreadsheet
+        ev.preventDefault()
+        const next = ev.shiftKey ? i - 1 : i + 1
+        void this.commitInlineRename().then((ok) => {
+          if (ok && next >= 0 && next < this.view.length) this.beginInlineRename(next)
+        })
+      }
+    })
+    input.addEventListener('blur', () => void this.commitInlineRename())
+    input.focus()
+    const dot = e.isDir ? -1 : input.value.lastIndexOf('.')
+    input.setSelectionRange(0, dot > 0 ? dot : input.value.length)
+  }
+  private cancelInlineRename(): void {
+    const ed = this.editing
+    if (!ed) return
+    ed.done = true
+    this.editing = null
+    ed.input.remove()
+    ed.row.classList.remove('editing')
+    ed.row.draggable = true
+    if (this.refreshAfterEdit) {
+      this.refreshAfterEdit = false
+      void this.refresh()
+    }
+  }
+  private async commitInlineRename(): Promise<boolean> {
+    const ed = this.editing
+    if (!ed || ed.done) return false
+    const oldName = baseName(ed.path)
+    const name = ed.input.value.replace(/[. ]+$/, '')
+    if (!name || name === oldName) {
+      this.cancelInlineRename()
+      this.scroller.focus({ preventScroll: true })
+      return false
+    }
+    const why = validateName(name)
+    if (why) {
+      ed.done = true // the alert steals focus → blur → must not commit again
+      await alert('その名前は使えません', why)
+      const i = this.view.findIndex((x) => x.path === ed.path)
+      this.editing = null
+      ed.input.remove()
+      ed.row.classList.remove('editing')
+      if (i >= 0) this.beginInlineRename(i, ed.input.value)
+      return false
+    }
+    ed.done = true
+    this.editing = null
+    ed.input.remove()
+    ed.row.classList.remove('editing')
+    ed.row.draggable = true
+    this.refreshAfterEdit = false
+    this.scroller.focus({ preventScroll: true })
+    try {
+      this.host.releasePreview()
+      const to = joinPath(parentOf(ed.path) ?? this.tab.path, name)
+      await api.fs.rename(ed.path, to)
+      pushUndo({ kind: 'rename', items: [{ from: ed.path, to }], label: '名前の変更: ' + oldName })
+      this.host.pathRenamed(ed.path, to)
+      await this.refresh(false)
+      this.focusName(name)
+      return true
+    } catch (err) {
+      await alert('名前を変更できませんでした', (err as Error).message)
+      await this.refresh(false)
+      return false
+    }
+  }
+
+  /** まとめて名前を変更: dialog → sequential renames (two-phase when names rotate) → one undo entry. */
+  private async batchRename(entries: Entry[]): Promise<void> {
+    const dir = this.tab.path
+    const pairs = await batchRenameDialog(entries, this.tab.entries)
+    if (!pairs?.length || this.tab.path !== dir) return
+    this.host.releasePreview()
+    const froms = new Set(pairs.map((p) => p.from.toLowerCase()))
+    const rotates = pairs.some((p) => froms.has(p.to.toLowerCase()))
+    const done: RenamePair[] = []
+    try {
+      if (rotates) {
+        // a → b while b → a: park everything under temporary names first
+        const tmp = pairs.map((p) => ({ ...p, via: `${p.from}.__tmp_${uid()}` }))
+        for (const p of tmp) await api.fs.rename(p.from, p.via)
+        for (const p of tmp) {
+          await api.fs.rename(p.via, p.to)
+          done.push(p)
+        }
+      } else {
+        for (const p of pairs) {
+          await api.fs.rename(p.from, p.to)
+          done.push(p)
+        }
+      }
+    } catch (err) {
+      await alert('名前を変更できませんでした', `${done.length} / ${pairs.length} 件まで完了\n${(err as Error).message}`)
+    }
+    if (done.length) pushUndo({ kind: 'rename', items: done.map((p) => ({ from: p.from, to: p.to })), label: `名前の変更 ${done.length} 件` })
+    for (const p of done) this.host.pathRenamed(p.from, p.to)
+    await this.refresh(false)
+    const t = this.tab
+    t.selected = new Set(done.map((p) => p.to).filter((p) => t.entries.some((e) => e.path === p)))
+    this.renderList()
+  }
+  async deleteSelected(permanent: boolean): Promise<void> {
+    const paths = this.selectedPaths
+    if (!paths.length) return
+    this.host.releasePreview()
+    const ok = permanent ? await removePermanent(paths) : await trash(paths)
+    if (ok) {
+      const i = this.tab.cursor
+      await this.refresh(false)
+      this.selectOnly(Math.min(i, this.view.length - 1))
+      this.focus()
+    }
+  }
+  async transferToOther(kind: 'copy' | 'move'): Promise<void> {
+    const paths = this.selectedPaths
+    if (!paths.length) return
+    if (!this.host.otherVisible()) {
+      await alert('2画面モードで使えます', '右上のレイアウトボタン（Ctrl+Shift+D）で2画面にすると、反対側へのコピー／移動ができます。')
+      return
+    }
+    const other = this.host.other(this)
+    if (other.isHome) {
+      await alert('反対側はホーム画面です', '反対側のペインでフォルダーを開いてから実行してください。')
+      return
+    }
+    if (isSamePath(other.tab.path, this.tab.path)) {
+      await alert('同じフォルダーです', '反対側のペインが同じフォルダーを表示しています。')
+      return
+    }
+    if (kind === 'move') this.host.releasePreview()
+    if (await copyOrMove(kind, paths, other.tab.path)) {
+      await other.refresh()
+      if (kind === 'move') await this.refresh(false)
+    }
+  }
+  async paste(): Promise<void> {
+    if (this.isHome) return
+    if (await pasteInto(this.tab.path)) await this.refresh()
+  }
+  /** 圧縮して zip にする: the archive lands next to the selection and gets selected. */
+  async zipSelected(): Promise<void> {
+    const paths = this.selectedPaths
+    if (!paths.length || this.isHome) return
+    const out = await zipPaths(paths, this.tab.path)
+    if (!out) return
+    pushUndo({ kind: 'create', path: out, isDir: false, label: '圧縮: ' + baseName(out) })
+    await this.refresh(false)
+    this.focusName(baseName(out))
+  }
+  /** ここに展開 / 反対側のペインに展開 */
+  async unzipSelected(toOther: boolean): Promise<void> {
+    const e = this.selectedEntries[0] ?? this.view[this.tab.cursor]
+    if (!e || e.ext !== '.zip') return
+    const target = toOther ? this.host.other(this) : this
+    if (toOther && (!this.host.otherVisible() || target.isHome)) {
+      await alert('反対側のペインにフォルダーがありません', '2 画面にして反対側でフォルダーを開いてから実行してください。')
+      return
+    }
+    const folder = await unzipInto(e.path, target.tab.path)
+    if (!folder) return
+    pushUndo({ kind: 'create', path: folder, isDir: true, label: '展開: ' + baseName(e.path) })
+    await target.refresh(false)
+    target.focusName(baseName(folder))
+  }
+  private async dropPaths(paths: string[], dest: string, force: 'copy' | 'move' | null): Promise<void> {
+    if (!paths.length || isHomePath(dest)) return
+    if (transferProblem(paths, dest)) return // same folder / into itself: silently a no-op, like Explorer
+    const srcDir = parentOf(paths[0]) ?? ''
+    const sameDrive = srcDir.slice(0, 2).toLowerCase() === dest.slice(0, 2).toLowerCase()
+    const kind = force ?? (sameDrive ? 'move' : 'copy')
+    if (await copyOrMove(kind, paths, dest)) {
+      await this.refresh()
+      await this.host.other(this).refresh()
+    }
+  }
+
+  // ---------- keyboard ----------
+  private onListKey(e: KeyboardEvent): void {
+    if (isDialogOpen()) return
+    const t = this.tab
+    const n = this.view.length
+    const { cols, cellH } = this.layout()
+    const page = Math.max(1, Math.floor(this.scroller.clientHeight / cellH) - 1) * cols
+    const k = e.key
+    const ctrl = e.ctrlKey
+    const handled = (): void => {
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    if (k === 'ArrowDown') return handled(), this.moveCursor(t.cursor + cols, e.shiftKey)
+    if (k === 'ArrowUp') return handled(), this.moveCursor(t.cursor - cols, e.shiftKey)
+    if (cols > 1 && !e.altKey && k === 'ArrowRight') return handled(), this.moveCursor(t.cursor + 1, e.shiftKey)
+    if (cols > 1 && !e.altKey && k === 'ArrowLeft') return handled(), this.moveCursor(t.cursor - 1, e.shiftKey)
+    if (k === 'Home') return handled(), this.moveCursor(0, e.shiftKey)
+    if (k === 'End') return handled(), this.moveCursor(n - 1, e.shiftKey)
+    if (k === 'PageDown') return handled(), this.moveCursor(t.cursor + page, e.shiftKey)
+    if (k === 'PageUp') return handled(), this.moveCursor(t.cursor - page, e.shiftKey)
+    if (k === ' ') return handled(), t.cursor >= 0 ? this.toggle(t.cursor) : undefined
+    if (k === 'Enter') {
+      handled()
+      const cur = this.view[t.cursor]
+      if (e.altKey) return this.showProperties()
+      if (!cur) return
+      if (ctrl && e.shiftKey) return cur.isDir ? void this.openTab(cur.path, false) : void api.shell.openWith(cur.path)
+      if (ctrl) {
+        if (!cur.isDir) return void api.shell.openWith(cur.path)
+        return this.host.otherVisible() ? void this.host.other(this).navigate(cur.path) : void this.openTab(cur.path)
+      }
+      return this.openSelected()
+    }
+    if (k === 'Process') {
+      // the IME is composing with no editable element focused: hand the composition to the filter box
+      this.filterInput.focus()
+      return
+    }
+    if (k === 'Backspace' && !ctrl) return handled(), this.up()
+    if (k === 'F3') return handled(), this.host.togglePreview()
+    if (k === 'F4') {
+      handled()
+      const cur = this.view[t.cursor]
+      if (cur && !cur.isDir) void api.shell.openWith(cur.path)
+      return
+    }
+    if (k === 'Escape') {
+      handled()
+      if (t.search || t.filter) this.clearFilterAndSearch()
+      else {
+        t.selected.clear()
+        this.renderList()
+      }
+      return
+    }
+    if (k === 'ContextMenu' || (k === 'F10' && e.shiftKey)) {
+      handled()
+      const row = this.rows.querySelector<HTMLElement>(`.row[data-i="${t.cursor}"]`)
+      const r = (row ?? this.scroller).getBoundingClientRect()
+      if (row && t.cursor >= 0) {
+        if (!t.selected.has(this.view[t.cursor].path)) this.selectOnly(t.cursor)
+        this.showEntryMenu(r.left + 40, r.bottom)
+      } else this.showBackgroundMenu(r.left + 40, r.top + 40)
+      return
+    }
+    if (k === 'F2') return handled(), void this.rename()
+    if (k === 'F5') return handled(), void this.transferToOther('copy')
+    if (k === 'F6') return handled(), void this.transferToOther('move')
+    if (k === 'F7') return handled(), void this.createFolder()
+    if (k === 'Delete') return handled(), void this.deleteSelected(e.shiftKey)
+    if (ctrl && e.altKey && k === 'Enter') return handled(), this.showProperties()
+    if (ctrl) {
+      const lk = k.toLowerCase()
+      if (e.shiftKey && ['!', '"', '#', '$', '1', '2', '3', '4'].includes(k)) {
+        // Ctrl+Shift+1..4 — JIS keyboards report the shifted symbol instead of the digit
+        const idx = { '!': 0, '"': 1, '#': 2, $: 3, '1': 0, '2': 1, '3': 2, '4': 3 }[k] ?? 0
+        return handled(), this.setSort((['name', 'ext', 'size', 'mtime'] as SortKey[])[idx])
+      }
+      if (e.shiftKey && ['%', '&', "'", '5', '6', '7'].includes(k)) {
+        // Ctrl+Shift+5..7 — view mode (details / list / icons)
+        const idx = { '%': 0, '&': 1, "'": 2, '5': 0, '6': 1, '7': 2 }[k] ?? 0
+        return handled(), this.setView(VIEW_MODES[idx])
+      }
+      if (lk === 'a' && e.shiftKey) return handled(), this.deselectAll()
+      if (lk === 'a') return handled(), this.selectAll()
+      if (lk === 'i') return handled(), this.invertSelection()
+      if (lk === 'e' && e.shiftKey) {
+        handled()
+        const cur = this.view[t.cursor]
+        return void (cur ? api.shell.showInExplorer(cur.path) : api.shell.open(t.path))
+      }
+      if (k === '`' || k === '@') return handled(), void api.shell.openTerminal(t.path)
+      if (lk === 'n' && !e.shiftKey) return handled(), void this.createFile()
+      if (lk === 'c' && e.shiftKey) return handled(), void api.shell.copyText(this.selectedPaths.join('\r\n') || t.path)
+      if (lk === 'c') return handled(), void copyToClipboard(this.selectedPaths, false)
+      if (lk === 'x') return handled(), void copyToClipboard(this.selectedPaths, true)
+      if (lk === 'v') return handled(), void this.paste()
+      if (lk === 'r') return handled(), void this.refresh()
+      if (lk === 'f' && e.shiftKey) return handled(), this.toggleSearchMode()
+      if (lk === 'f') return handled(), this.focusFilter()
+      if (lk === 'l' && e.shiftKey) return // Ctrl+Shift+L: theme toggle (handled globally)
+      if (lk === 'l') return handled(), this.beginPathEdit()
+      if (lk === 'n' && e.shiftKey) return handled(), void this.createFolder()
+      return
+    }
+    if (e.altKey) {
+      if (k.toLowerCase() === 's') return handled(), this.computeSelectedSizes()
+      if (k === 'ArrowLeft') return handled(), this.back()
+      if (k === 'ArrowRight') return handled(), this.forward()
+      if (k === 'ArrowUp') return handled(), this.up()
+      if (k === 'Home') return handled(), void this.navigate(this.host.homePath())
+      return
+    }
+    // type-to-filter
+    if (k.length === 1 && !e.altKey && !e.metaKey) {
+      handled()
+      if (t.searchMode) {
+        t.searchMode = false
+        this.applySearchMode()
+      }
+      this.filterInput.value = t.filter + k
+      this.filterInput.focus()
+      this.filterInput.dispatchEvent(new Event('input'))
+    }
+  }
+
+  private onListMouseDown(e: MouseEvent): void {
+    this.scroller.focus({ preventScroll: true })
+    const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
+    this.mouseDownRow = row
+    if (e.button !== 0) return
+    const ent = row ? this.entryOf(row) : undefined
+    if (!ent) {
+      // the scrollbar lives inside the scroller's box: a press on it must not start a rubber band
+      const r = this.scroller.getBoundingClientRect()
+      if (e.clientX >= r.left + this.scroller.clientWidth) return
+      if (!e.ctrlKey) {
+        this.tab.selected.clear()
+        this.renderList()
+      }
+      this.beginMarquee(e)
+      return
+    }
+    const i = this.view.indexOf(ent)
+    if (e.shiftKey) this.selectRange(i)
+    else if (e.ctrlKey) this.toggle(i)
+    else if (!this.tab.selected.has(ent.path)) this.selectOnly(i)
+    else {
+      // keep a multi-selection on mousedown (a drag may follow); `click` narrows it if nothing was dragged
+      this.tab.cursor = i
+      this.tab.anchor = i
+      this.renderList()
+    }
+  }
+
+  /** Entry behind a row element; undefined when the row is stale (list changed under the pointer). */
+  private entryOf(row: HTMLElement): Entry | undefined {
+    return this.view[Number(row.dataset['i'])]
+  }
+
+  // ---------- rubber-band (marquee) selection ----------
+  /** Drag on empty space selects every cell the rectangle touches; Ctrl keeps the previous selection. */
+  private beginMarquee(down: MouseEvent): void {
+    const scroller = this.scroller
+    const base = down.ctrlKey ? new Set(this.tab.selected) : new Set<string>()
+    const toContent = (ev: MouseEvent): { x: number; y: number } => {
+      const r = scroller.getBoundingClientRect()
+      return { x: ev.clientX - r.left, y: ev.clientY - r.top + scroller.scrollTop - ROWS_TOP }
+    }
+    const start = toContent(down)
+    let box: HTMLElement | null = null
+    let last = down
+    let raf = 0
+    const apply = (ev: MouseEvent): void => {
+      const cur = toContent(ev)
+      const x0 = Math.min(start.x, cur.x)
+      const y0 = Math.min(start.y, cur.y)
+      const x1 = Math.max(start.x, cur.x)
+      const y1 = Math.max(start.y, cur.y)
+      if (!box) {
+        if (Math.abs(cur.x - start.x) < 4 && Math.abs(cur.y - start.y) < 4) return // not a drag yet
+        box = h('div', 'marquee')
+        scroller.append(box)
+      }
+      box.style.left = x0 + 'px'
+      box.style.top = y0 + ROWS_TOP + 'px'
+      box.style.width = x1 - x0 + 'px'
+      box.style.height = y1 - y0 + 'px'
+      // hit-test the cell grid instead of the DOM: rows outside the virtual window have no element
+      const { cols, cellW, cellH } = this.layout()
+      const v = this.view
+      const next = new Set(base)
+      const r0 = Math.max(0, Math.floor(y0 / cellH))
+      const r1 = Math.floor(y1 / cellH)
+      for (let r = r0; r <= r1; r++) {
+        for (let c = 0; c < cols; c++) {
+          const i = r * cols + c
+          if (i >= v.length) break
+          const cx0 = 6 + c * cellW
+          if (cx0 <= x1 && cx0 + cellW >= x0) {
+            const p = v[i].path
+            if (base.has(p) && down.ctrlKey) next.delete(p)
+            else next.add(p)
+          }
+        }
+      }
+      this.tab.selected = next
+      this.renderList()
+    }
+    const autoscroll = (): void => {
+      const r = scroller.getBoundingClientRect()
+      const dy = last.clientY < r.top + 24 ? -12 : last.clientY > r.bottom - 24 ? 12 : 0
+      if (dy) {
+        scroller.scrollTop += dy
+        apply(last)
+      }
+      raf = requestAnimationFrame(autoscroll)
+    }
+    const move = (ev: MouseEvent): void => {
+      last = ev
+      apply(ev)
+    }
+    const finish = (): void => {
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', finish)
+      window.removeEventListener('keydown', onKey, true)
+      cancelAnimationFrame(raf)
+      if (box) {
+        box.remove()
+        this.mouseDownRow = null
+        // the drag ended on empty space: the following `click` must not clear what was just selected
+        this.suppressClick = true
+        setTimeout(() => (this.suppressClick = false), 0)
+      }
+    }
+    const onKey = (ev: KeyboardEvent): void => {
+      if (ev.key === 'Escape') {
+        this.tab.selected = base
+        this.renderList()
+        finish()
+      }
+    }
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', finish)
+    window.addEventListener('keydown', onKey, true)
+    raf = requestAnimationFrame(autoscroll)
+  }
+  private suppressClick = false
+
+  // ---------- menus ----------
+  private showProperties(): void {
+    const e = this.view[this.tab.cursor]
+    void api.shell.properties(e ? e.path : this.tab.path)
+  }
+  private showEntryMenu(x: number, y: number): void {
+    const sel = this.selectedEntries
+    const one = sel.length === 1 ? sel[0] : null
+    const cur = this.view[this.tab.cursor] ?? sel[0]
+    if (!cur) return this.showBackgroundMenu(x, y)
+    const items: MenuItem[] = [
+      { label: '開く', shortcut: 'Enter', action: () => this.openSelected() },
+      ...(one && !one.isDir ? [{ label: 'プログラムから開く…', shortcut: 'F4', action: () => void api.shell.openWith(one.path) }] : []),
+      ...(one && one.isDir
+        ? [
+            { label: '新しいタブで開く', shortcut: 'Ctrl+Shift+Enter', action: () => this.openTab(one.path) },
+            { label: '反対側のペインで開く', shortcut: 'Ctrl+Enter', action: () => this.host.other(this).navigate(one.path) }
+          ]
+        : []),
+      { separator: true },
+      {
+        label: sel.every((e) => inTray(e.path)) ? '仮置きから外す' : '仮置きに入れる',
+        shortcut: 'Ctrl+S',
+        action: () => this.host.trayToggle(this.selectedPaths)
+      },
+      ...(one && one.isDir ? [{ label: isFavorite(one.path) ? 'お気に入りから削除' : 'お気に入りに追加', action: () => this.host.toggleFavorite(one.path) }] : []),
+      { separator: true },
+      { label: 'コピー', shortcut: 'Ctrl+C', action: () => void copyToClipboard(this.selectedPaths, false) },
+      { label: '切り取り', shortcut: 'Ctrl+X', action: () => void copyToClipboard(this.selectedPaths, true) },
+      ...(one && one.isDir
+        ? [
+            {
+              label: 'このフォルダーに貼り付け',
+              action: () =>
+                void pasteInto(one.path).then((ok) => {
+                  if (ok) void this.refresh()
+                })
+            }
+          ]
+        : []),
+      ...(sel.some((e) => e.isDir)
+        ? [{ label: 'フォルダーサイズを計算', shortcut: 'Alt+S', action: () => this.computeSelectedSizes() }]
+        : []),
+      { label: '反対側へコピー', shortcut: 'F5', action: () => void this.transferToOther('copy') },
+      { label: '反対側へ移動', shortcut: 'F6', action: () => void this.transferToOther('move') },
+      { separator: true },
+      { label: '圧縮して zip にする', action: () => void this.zipSelected() },
+      ...(one && one.ext === '.zip'
+        ? [
+            { label: 'ここに展開', action: () => void this.unzipSelected(false) },
+            { label: '反対側のペインに展開', action: () => void this.unzipSelected(true) }
+          ]
+        : []),
+      { separator: true },
+      { label: sel.length > 1 ? 'まとめて名前を変更…' : '名前の変更', shortcut: 'F2', disabled: !sel.length, action: () => void this.rename() },
+      { label: 'ごみ箱へ移動', shortcut: 'Del', action: () => void this.deleteSelected(false) },
+      { label: '完全に削除', shortcut: 'Shift+Del', danger: true, action: () => void this.deleteSelected(true) },
+      { separator: true },
+      { label: 'パスをコピー', shortcut: 'Ctrl+Shift+C', action: () => void api.shell.copyText(this.selectedPaths.join('\r\n')) },
+      { label: 'エクスプローラーで表示', shortcut: 'Ctrl+Shift+E', action: () => void api.shell.showInExplorer(cur.path) },
+      ...(one && one.isDir ? [{ label: 'ここでターミナルを開く', action: () => void api.shell.openTerminal(one.path) }] : []),
+      { label: 'プロパティ', shortcut: 'Alt+Enter', action: () => void api.shell.properties(cur.path) }
+    ]
+    showMenu(x, y, items)
+  }
+  private showBackgroundMenu(x: number, y: number): void {
+    const p = this.tab.path
+    const u = undoLabel()
+    const r = redoLabel()
+    showMenu(x, y, [
+      { label: u ? `元に戻す: ${u}` : '元に戻す', shortcut: 'Ctrl+Z', disabled: !u, action: () => this.host.undo() },
+      { label: r ? `やり直す: ${r}` : 'やり直す', shortcut: 'Ctrl+Y', disabled: !r, action: () => this.host.redo() },
+      { separator: true },
+      { label: '貼り付け', shortcut: 'Ctrl+V', action: () => void this.paste() },
+      { separator: true },
+      { label: '新しいフォルダー', shortcut: 'F7', action: () => void this.createFolder() },
+      { label: '新しいファイル', shortcut: 'Ctrl+N', action: () => void this.createFile() },
+      { separator: true },
+      ...this.viewMenuItems(),
+      { separator: true },
+      { label: '更新', shortcut: 'Ctrl+R', action: () => void this.refresh() },
+      {
+        label: settings.showHidden ? '隠しファイルを隠す' : '隠しファイルを表示',
+        shortcut: 'Ctrl+H',
+        action: () => this.host.setShowHidden(!settings.showHidden)
+      },
+      { separator: true },
+      { label: isFavorite(p) ? 'お気に入りから削除' : 'お気に入りに追加', shortcut: 'Ctrl+D', action: () => this.host.toggleFavorite(p) },
+      {
+        label: (settings.syncNav ? '● ' : '　 ') + 'ペインの同期ナビゲーション',
+        shortcut: 'Ctrl+Shift+S',
+        action: () => this.host.setSyncNav(!settings.syncNav)
+      },
+      { label: 'パスをコピー', action: () => void api.shell.copyText(p) },
+      { label: 'エクスプローラーで開く', action: () => void api.shell.open(p) },
+      { label: 'ここでターミナルを開く', shortcut: 'Ctrl+`', action: () => void api.shell.openTerminal(p) },
+      { label: 'プロパティ', shortcut: 'Alt+Enter', action: () => void api.shell.properties(p) }
+    ])
+  }
+
+  // ---------- rendering ----------
+  render(): void {
+    this.root.classList.toggle('active', this.host.isActive(this))
+    this.root.classList.toggle('home', this.isHome)
+    this.renderTabs()
+    this.renderPath()
+    if (this.isHome) {
+      void this.home.render()
+      this.host.cursorChanged(this)
+      return
+    }
+    this.renderHeader()
+    this.renderList()
+  }
+  /** Re-measure after the pane's width changed (window resize, splitter drag, layout toggle). */
+  relayout(): void {
+    this.renderPath()
+    this.renderList()
+  }
+  renderTabs(): void {
+    this.tabBar.replaceChildren()
+    this.tabs.forEach((t, i) => {
+      const label = t.path.length <= 3 ? t.path.slice(0, 2) : baseName(t.path)
+      const tab = h('div', 'tab' + (i === this.active ? ' current' : ''), { 'data-i': String(i), title: t.path })
+      tab.append(h('span', 'tab-label', {}, label))
+      const x = h('button', 'tab-close', { title: '閉じる' }, svg(ICON.close, 12))
+      x.addEventListener('click', (e) => {
+        e.stopPropagation()
+        this.closeTab(i)
+      })
+      tab.append(x)
+      tab.addEventListener('click', () => this.switchTab(i))
+      this.tabBar.append(tab)
+    })
+    const add = h('button', 'tab-add', { title: '新しいタブ（ホーム）  Ctrl+T' }, svg(ICON.plus, 12))
+    add.addEventListener('click', () => void this.openTab(HOME_PATH))
+    this.tabBar.append(add)
+  }
+  private renderPath(): void {
+    const t = this.tab
+    this.crumbs.replaceChildren()
+    const parts = breadcrumbs(t.path)
+    const crumbEl = (c: { label: string; path: string }, last: boolean): HTMLElement =>
+      h('span', 'crumb' + (last ? ' last' : ''), { 'data-path': c.path, title: c.path }, c.label)
+    const sep = (): HTMLElement => h('span', 'crumb-sep', {}, '›')
+    // "C: › … › parent › current": the root stays, middle levels collapse into "…"
+    const build = (hide: number): void => {
+      this.crumbs.replaceChildren()
+      const root = parts[0]
+      const hidden = parts.slice(1, 1 + hide)
+      const tail = parts.slice(1 + hide)
+      this.crumbs.append(crumbEl(root, parts.length === 1))
+      if (hidden.length) {
+        const more = h('span', 'crumb more', { title: hidden.map((p) => p.label).join(' › ') }, '…')
+        more.addEventListener('click', (e) => {
+          e.stopPropagation()
+          const r = more.getBoundingClientRect()
+          showMenu(
+            r.left,
+            r.bottom + 2,
+            hidden.map((p) => ({ label: p.label, action: () => this.navigate(p.path) }))
+          )
+        })
+        this.crumbs.append(sep(), more)
+      }
+      tail.forEach((c, i) => this.crumbs.append(sep(), crumbEl(c, i === tail.length - 1)))
+    }
+    let hide = 0
+    build(hide)
+    while (this.crumbs.scrollWidth > this.crumbs.clientWidth && hide < parts.length - 2) build(++hide)
+    const btns = this.toolLeft.querySelectorAll<HTMLButtonElement>('button')
+    btns[0].disabled = t.historyIndex <= 0
+    btns[1].disabled = t.historyIndex >= t.history.length - 1
+    btns[2].disabled = !parentOf(t.path)
+    this.applySearchMode()
+  }
+  private renderHeader(): void {
+    const t = this.tab
+    // view mode: column header only in details; the scroller carries a mode class for CSS
+    this.header.hidden = t.view !== 'details'
+    if (this.header.dataset['sig'] !== columnSig()) this.buildHeader()
+    for (const m of VIEW_MODES) this.scroller.classList.toggle('mode-' + m, t.view === m)
+    this.viewBtn.replaceChildren(svg(ICON[t.view]))
+    for (const c of this.header.querySelectorAll<HTMLElement>('.col')) {
+      const on = c.dataset['key'] === t.sortKey
+      c.classList.toggle('sorted', on)
+      c.querySelector('.sort-ind')!.textContent = on ? (t.sortAsc ? '▲' : '▼') : ''
+    }
+  }
+  private scheduleRows(): void {
+    if (this.rafPending) return
+    this.rafPending = true
+    requestAnimationFrame(() => {
+      this.rafPending = false
+      this.renderRows()
+    })
+  }
+  renderList(): void {
+    const t = this.tab
+    const v = this.view
+    const { cols, cellH } = this.layout()
+    this.spacer.style.height = Math.ceil(v.length / cols) * cellH + 'px'
+    this.empty.textContent = t.error
+      ? t.error
+      : t.loading
+        ? '読み込み中…'
+        : v.length
+          ? ''
+          : t.search
+            ? t.search.running
+              ? '検索中…'
+              : '見つかりませんでした'
+            : t.filter
+              ? '一致する項目がありません'
+              : 'このフォルダーは空です'
+    this.empty.classList.toggle('error', !!t.error)
+    this.empty.style.display = v.length ? 'none' : ''
+    this.renderRows()
+    this.renderStatus()
+    this.host.cursorChanged(this)
+  }
+  /** Entry under the cursor (for the preview panel). */
+  get cursorEntry(): Entry | null {
+    return this.view[this.tab.cursor] ?? null
+  }
+  /** Live row elements keyed by entry path. Rows are reused across selection / cursor / scroll updates so
+   *  a mousedown that re-renders doesn't swap the element under the pointer (which would break click → dblclick). */
+  private rowEls = new Map<string, HTMLElement>()
+
+  private buildRow(e: Entry, t: Tab): HTMLElement {
+    const row = h('div', 'row', { draggable: 'true' })
+    row.dataset['mode'] = t.view
+    row.dataset['sig'] = t.view === 'details' ? columnSig() : t.view
+    // tooltips where the name may be clipped or the folder matters (grid modes, search hits)
+    if (t.search) row.title = e.path
+    else if (t.view !== 'details') row.title = e.name
+    if (t.view === 'icons') {
+      // thumbnail grid: images show themselves, everything else its large shell icon
+      const thumb = h('div', 'thumb')
+      if (!e.isDir && IMAGE_EXT.has(e.ext)) {
+        const img = h('img', 'thumb-img', { alt: '', draggable: 'false', loading: 'lazy', decoding: 'async' })
+        img.src = fileUrl(e.path)
+        img.addEventListener('error', () => img.replaceWith(iconEl(e, true)))
+        thumb.append(img)
+      } else if (!e.isDir && VIDEO_EXT.has(e.ext)) {
+        // large icon first; a captured frame replaces it once the (throttled) grab finishes
+        const icon = iconEl(e, true)
+        thumb.append(icon)
+        const show = (url: string): void => {
+          if (this.rowEls.get(e.path) !== row) return // row was rebuilt meanwhile
+          const img = h('img', 'thumb-img', { alt: '', draggable: 'false' })
+          img.src = url
+          icon.replaceWith(img)
+        }
+        const cached = videoThumb(e.path, e.mtime, e.size, show)
+        if (cached) show(cached)
+      } else thumb.append(iconEl(e, true))
+      row.append(thumb, h('div', 'name', {}, e.name))
+      return row
+    }
+    const nameCell = h('div', 'col col-name', {}, iconEl(e), h('span', 'name', {}, e.name))
+    if (t.search && t.view === 'details') {
+      const rel = parentOf(e.path)?.slice(t.path.length).replace(/^\\/, '') ?? ''
+      if (rel) nameCell.append(h('span', 'sub', {}, rel))
+    }
+    row.append(nameCell)
+    if (t.view === 'details') {
+      for (const key of settings.columns.visible) {
+        if (key === 'name') continue
+        const cell = h('div', `col col-${key}`, {}, this.cellText(key, e))
+        if (key === 'size' && e.isDir && folderSize(e.path)) cell.classList.add('dim')
+        row.append(cell)
+      }
+    }
+    return row
+  }
+
+  private renderRows(): void {
+    const t = this.tab
+    const v = this.view
+    const { cols, cellW, cellH } = this.layout()
+    const firstRow = Math.max(0, Math.floor(this.scroller.scrollTop / cellH) - OVERSCAN_ROWS)
+    const lastRow = Math.ceil((this.scroller.scrollTop + this.scroller.clientHeight) / cellH) + OVERSCAN_ROWS
+    const start = firstRow * cols
+    const end = Math.min(v.length, lastRow * cols)
+    const keep = new Set<string>()
+    if (this.editing) keep.add(this.editing.path) // the editor's row stays even when scrolled out
+    const sig = t.view === 'details' ? columnSig() : t.view
+    for (let i = start; i < end; i++) {
+      const e = v[i]
+      let row = this.rowEls.get(e.path)
+      if (row && row.dataset['sig'] !== sig && this.editing?.path !== e.path) {
+        row.remove()
+        row = undefined
+      }
+      if (!row) {
+        row = this.buildRow(e, t)
+        this.rowEls.set(e.path, row)
+        this.rows.append(row)
+      }
+      row.dataset['i'] = String(i)
+      row.classList.toggle('selected', t.selected.has(e.path))
+      row.classList.toggle('cursor', i === t.cursor)
+      row.classList.toggle('hidden', e.hidden)
+      const r = Math.floor(i / cols)
+      const c = i % cols
+      row.style.transform = cols === 1 ? `translateY(${r * cellH}px)` : `translate(${c * cellW}px, ${r * cellH}px)`
+      row.style.width = cols > 1 ? cellW + 'px' : ''
+      keep.add(e.path)
+    }
+    for (const [p, el] of this.rowEls) {
+      if (!keep.has(p)) {
+        el.remove()
+        this.rowEls.delete(p)
+      }
+    }
+  }
+  renderStatus(): void {
+    const t = this.tab
+    const v = this.view
+    const sel = this.selectedEntries
+    let text: string
+    if (t.search) {
+      text = `検索 "${t.search.query}": ${v.length} 件` + (t.search.running ? ' …' : t.search.truncated ? '（上限で打ち切り）' : ` / ${t.search.scanned.toLocaleString()} 項目を走査`)
+    } else {
+      const dirs = v.filter((e) => e.isDir).length
+      text = `${v.length} 項目（フォルダー ${dirs}）`
+      if (t.filter) text += `  絞り込み: ${t.entries.length} 中`
+    }
+    this.status.replaceChildren(h('span', '', {}, text))
+    if (sel.length) {
+      // files count as they are; folders count once their total is known (Alt+S), "…" while computing
+      let size = 0
+      let pending = false
+      let unknown = 0
+      for (const e of sel) {
+        if (!e.isDir) {
+          size += e.size
+          continue
+        }
+        const s = folderSize(e.path)
+        if (!s) unknown++
+        else {
+          size += s.bytes
+          if (!s.done) pending = true
+        }
+      }
+      let label = `${sel.length} 選択`
+      if (size || pending) label += `  ${formatSize(size)}${pending ? '…' : ''}${unknown ? '+' : ''}`
+      this.status.append(h('span', 'sel', {}, label))
+    }
+  }
+
+  destroyMenus(): void {
+    closeMenu()
+  }
+}

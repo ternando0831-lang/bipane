@@ -1,0 +1,579 @@
+import '@fontsource-variable/inter'
+import './styles.css'
+import { api } from './api'
+import { isDialogOpen } from './dialog'
+import { copyOrMove } from './ops'
+import { applyColumnStyles, PaneView, type PaneHost } from './pane'
+import { Preview } from './preview'
+import { Sidebar } from './sidebar'
+import { baseName, HOME_PATH, isHomePath, isInsideOf, isSamePath, joinPath, parentOf, transferProblem } from './format'
+import { isFavorite, loadPersisted, newTab, noteRecent, remapPath, savePersisted, settings, toggleFavorite } from './state'
+import { alert, infoToast } from './dialog'
+import { redo, undo } from './undo'
+import { TrayPanel } from './tray'
+
+const app = document.getElementById('app')!
+const panesEl = document.getElementById('panes')!
+const sideEl = document.getElementById('sidebar')!
+const splitter = document.getElementById('splitter')!
+const titleEl = document.getElementById('title')!
+
+let activeIndex: 0 | 1 = 0
+let splitRatio = 0.5
+let single = false
+
+// A file dropped outside a drop zone would otherwise navigate the whole window to that file.
+window.addEventListener('dragover', (e) => e.preventDefault())
+window.addEventListener('drop', (e) => e.preventDefault())
+
+// ---- theme (system / light / dark) ----
+// restore the saved preference synchronously so the first paint already has the right colors
+settings.theme = loadPersisted()?.theme ?? 'system'
+let systemDark = matchMedia('(prefers-color-scheme: dark)').matches
+function applyTheme(): void {
+  const dark = settings.theme === 'dark' || (settings.theme === 'system' && systemDark)
+  document.documentElement.dataset['theme'] = dark ? 'dark' : 'light'
+  api.win.setTheme(dark)
+}
+applyTheme()
+api.win.onSystemTheme((d) => {
+  systemDark = d
+  applyTheme()
+})
+function cycleTheme(): void {
+  const order = ['system', 'light', 'dark'] as const
+  settings.theme = order[(order.indexOf(settings.theme) + 1) % order.length]
+  applyTheme()
+  persist()
+}
+
+const host: PaneHost = {
+  isActive: (p) => p.index === activeIndex,
+  activate: (p) => {
+    if (activeIndex === p.index) return
+    activeIndex = p.index
+    for (const x of panes) x.root.classList.toggle('active', x.index === activeIndex)
+    updateTitle()
+    void preview.show(p.cursorEntry) // the preview follows the active pane, not just its cursor moves
+    persist()
+  },
+  other: (p) => panes[p.index === 0 ? 1 : 0],
+  otherVisible: () => !single,
+  cursorChanged: (p) => {
+    if (p.index === activeIndex) void preview.show(p.cursorEntry)
+  },
+  togglePreview: () => setPreview(!preview.visible),
+  homePath: () => homePath,
+  persist,
+  setShowHidden,
+  releasePreview: () => preview.releaseMedia(),
+  undo: () => void doUndo(false),
+  redo: () => void doUndo(true),
+  columnsChanged: () => {
+    applyColumnStyles()
+    for (const p of panes) {
+      p.invalidateView()
+      p.render()
+    }
+    persist()
+  },
+  visited: (p) => {
+    noteRecent(p)
+    listsChanged()
+  },
+  pathRenamed: (from, to) => {
+    remapPath(from, to)
+    listsChanged()
+    void tray.validate()
+  },
+  toggleFavorite: (p) => doToggleFavorite(p),
+  removeRecent: (p) => {
+    settings.recent = settings.recent.filter((x) => x !== p)
+    listsChanged()
+  },
+  trayToggle: (paths) => {
+    const r = tray.toggle(paths)
+    if (r === 'added') infoToast(`仮置きに入れました: ${paths.length} 件`)
+    else if (r === 'removed') infoToast(`仮置きから外しました: ${paths.length} 件`)
+  },
+  places: () => sidebar.placesList,
+  navigated: (p, from, to) => void syncOther(p, from, to),
+  setSyncNav
+}
+
+// ---- ペインの同期ナビゲーション ----
+let syncing = false
+function setSyncNav(on: boolean): void {
+  settings.syncNav = on
+  document.getElementById('btn-sync')!.classList.toggle('on', on)
+  infoToast(on ? '同期ナビゲーション: オン（片方のフォルダー移動に反対側が追従）' : '同期ナビゲーション: オフ')
+  persist()
+}
+/** Mirror a step into a subfolder / up to the parent onto the other pane when it has the same structure. */
+async function syncOther(p: PaneView, from: string, to: string): Promise<void> {
+  if (!settings.syncNav || single || syncing || isHomePath(from) || isHomePath(to)) return
+  const other = host.other(p)
+  if (other.isHome) return
+  const base = other.tab.path
+  let target: string | null = null
+  const parent = parentOf(from)
+  if (isInsideOf(to, from) && !isSamePath(to, from)) {
+    const rel = to.slice(from.length).replace(/^\\/, '')
+    target = joinPath(base, rel)
+  } else if (parent && isSamePath(to, parent)) {
+    target = parentOf(base)
+  }
+  if (!target || isSamePath(target, base)) return
+  if (!(await api.fs.exists(target))) {
+    infoToast(`反対側に同じフォルダーがありません: ${baseName(to)}`)
+    return
+  }
+  syncing = true
+  try {
+    await other.navigate(target)
+  } finally {
+    syncing = false
+  }
+}
+
+function doToggleFavorite(p: string): void {
+  if (isHomePath(p)) return
+  const on = toggleFavorite(p, baseName(p) || p)
+  infoToast(on ? `お気に入りに追加: ${baseName(p) || p}` : `お気に入りから削除: ${baseName(p) || p}`)
+  listsChanged()
+}
+
+/** favorites / recent / tray changed: persist and redraw every place that shows them */
+function listsChanged(): void {
+  persist()
+  sidebar.renderFavorites()
+  sidebar.renderRecent()
+  for (const p of panes) p.refreshHome()
+}
+
+/** Ctrl+Z / Ctrl+Y: run the journal, then re-list both panes (the change may touch either side). */
+async function doUndo(isRedo: boolean): Promise<void> {
+  preview.releaseMedia()
+  const label = isRedo ? await redo() : await undo()
+  if (label) infoToast((isRedo ? 'やり直しました: ' : '元に戻しました: ') + label)
+  for (const p of panes) void p.refresh()
+}
+let homePath = 'C:\\'
+
+/** The one place the hidden-files setting changes: keeps the title-bar button, both panes and storage in step. */
+function setShowHidden(on: boolean): void {
+  settings.showHidden = on
+  document.getElementById('btn-hidden')!.classList.toggle('on', on)
+  for (const p of panes) {
+    p.invalidateView()
+    p.render()
+  }
+  persist()
+}
+
+/** Swap the two panes' tab sets (Ctrl+U). */
+function swapPanes(): void {
+  const [a, b] = panes
+  a.saveScroll()
+  b.saveScroll()
+  const tabsA = a.tabs
+  const actA = a.active
+  a.tabs = b.tabs
+  a.active = b.active
+  b.tabs = tabsA
+  b.active = actA
+  a.switchTab(a.active, null)
+  b.switchTab(b.active, null)
+  active().focus()
+}
+
+const preview = new Preview(document.getElementById('preview')!)
+
+function setPreview(on: boolean): void {
+  preview.setVisible(on)
+  document.getElementById('btn-preview')!.classList.toggle('on', on)
+  if (on) void preview.show(active().cursorEntry, true)
+  for (const p of panes) p.relayout()
+  persist()
+}
+
+function setSingle(on: boolean): void {
+  const wasSingle = single
+  single = on
+  panesEl.classList.toggle('single', on)
+  document.getElementById('btn-layout')!.classList.toggle('on', !on)
+  if (on && activeIndex === 1) host.activate(panes[0])
+  // going from one pane to two: the freshly revealed pane starts on the home page
+  if (!on && wasSingle && booted && !panes[1].isHome) void panes[1].openTab(HOME_PATH)
+  for (const p of panes) p.relayout()
+  active().focus()
+  persist()
+}
+let booted = false
+
+const panes: [PaneView, PaneView] = [new PaneView(host, 0), new PaneView(host, 1)]
+panesEl.append(panes[0].root, splitter, panes[1].root)
+
+function active(): PaneView {
+  return panes[activeIndex]
+}
+
+function persist(): void {
+  savePersisted({
+    panes: panes.map((p) => ({ tabs: p.tabs.map((t) => ({ path: t.path, view: t.view })), active: p.active })),
+    activePane: activeIndex,
+    showHidden: settings.showHidden,
+    splitRatio,
+    single,
+    preview: preview.visible,
+    theme: settings.theme,
+    columns: settings.columns,
+    favorites: settings.favorites,
+    recent: settings.recent,
+    tray: settings.tray,
+    syncNav: settings.syncNav
+  })
+}
+
+function updateTitle(): void {
+  const p = active().tab.path
+  const name = p.length <= 3 ? p.slice(0, 2) : baseName(p)
+  const parent = p.length <= 3 ? '' : (parentOf(p) ?? '')
+  titleEl.replaceChildren()
+  const n = document.createElement('span')
+  n.className = 't-name'
+  n.textContent = name
+  n.title = p
+  titleEl.append(n)
+  if (parent) {
+    // only the immediate parent, dimmed — the breadcrumb bar carries the full path
+    const pr = document.createElement('span')
+    pr.className = 't-parent'
+    pr.textContent = baseName(parent) || parent
+    pr.title = p
+    titleEl.append(pr)
+  }
+  document.title = `${name} — Explore Me`
+  sidebar.setCurrent(p)
+}
+
+function applySplit(): void {
+  panes[0].root.style.flex = `${splitRatio} 1 0`
+  panes[1].root.style.flex = `${1 - splitRatio} 1 0`
+}
+
+// ---- restore ----
+async function boot(): Promise<void> {
+  const saved = loadPersisted()
+  settings.showHidden = saved?.showHidden ?? false
+  settings.theme = saved?.theme ?? 'system'
+  if (saved?.columns) settings.columns = saved.columns
+  settings.favorites = saved?.favorites ?? []
+  settings.recent = saved?.recent ?? []
+  settings.tray = saved?.tray ?? []
+  settings.syncNav = saved?.syncNav ?? false
+  document.getElementById('btn-sync')!.classList.toggle('on', settings.syncNav)
+  applyColumnStyles()
+  sidebar.renderFavorites()
+  sidebar.renderRecent()
+  void tray.validate()
+  systemDark = await api.win.systemDark()
+  applyTheme()
+  splitRatio = Math.min(0.8, Math.max(0.2, saved?.splitRatio ?? 0.5))
+  applySplit()
+  const places = await api.fs.places()
+  const home = places.find((p) => p.kind === 'home')?.path ?? 'C:\\'
+  homePath = home
+  for (const i of [0, 1] as const) {
+    const s = saved?.panes[i]
+    const saved_tabs = s?.tabs.filter((t) => t.path) ?? []
+    const valid: typeof saved_tabs = []
+    for (const t of saved_tabs) if (isHomePath(t.path) || (await api.fs.exists(t.path))) valid.push(t)
+    if (!valid.length) valid.push({ path: i === 0 ? home : 'C:\\' })
+    let activeTab = Math.min(s?.active ?? 0, valid.length - 1)
+    if (i === 0) {
+      // the left pane always starts on the home page (its previous tabs stay behind it)
+      const idx = valid.findIndex((t) => isHomePath(t.path))
+      if (idx >= 0) activeTab = idx
+      else {
+        valid.unshift({ path: HOME_PATH })
+        activeTab = 0
+      }
+    }
+    panes[i].tabs = valid.map((t) => newTab(t.path, t.view ?? 'details'))
+    panes[i].switchTab(activeTab)
+    for (const t of panes[i].tabs) void panes[i].load(t, t !== panes[i].tab)
+  }
+  activeIndex = saved?.activePane === 1 ? 1 : 0
+  for (const x of panes) x.root.classList.toggle('active', x.index === activeIndex)
+  updateTitle()
+  setSingle(saved?.single ?? false)
+  setPreview(saved?.preview ?? false)
+  host.activate(panes[activeIndex])
+  updateTitle()
+  booted = true
+  const launch = await api.app.launchPath()
+  if (launch) await openExternalPath(launch)
+}
+
+/** `explore-me <path>` from a shell or a second launch: a folder opens in a new tab, a file is revealed. */
+async function openExternalPath(p: string): Promise<void> {
+  const st = await api.fs.stat(p)
+  if (!st) return
+  const pane = active()
+  if (st.isDir) {
+    await pane.openTab(p)
+  } else {
+    const parent = parentOf(p)
+    if (!parent) return
+    await pane.openTab(parent)
+    pane.focusName(baseName(p))
+  }
+  pane.focus()
+}
+api.app.onOpenPath((p) => void openExternalPath(p))
+
+// ---- sidebar: 仮置き tray + sections ----
+const tray = new TrayPanel({
+  transfer: (kind, paths) => {
+    const dest = active().tab.path
+    if (!paths.length) return
+    if (isHomePath(dest)) {
+      void alert('移動先がありません', 'アクティブなペインでフォルダーを開いてから、仮置きの「移動」「コピー」を押してください。')
+      return
+    }
+    const problem = transferProblem(paths, dest)
+    if (problem) {
+      void alert('ここには入れられません', problem)
+      return
+    }
+    void copyOrMove(kind, paths, dest).then((ok) => {
+      if (ok) for (const p of panes) void p.refresh()
+    })
+  },
+  reveal: (p) => {
+    const parent = parentOf(p)
+    if (!parent) return
+    void active()
+      .navigate(parent)
+      .then(() => active().focusName(baseName(p)))
+    active().focus()
+  },
+  changed: () => {
+    persist()
+    for (const p of panes) p.refreshHome()
+  }
+})
+const sidebar = new Sidebar(sideEl, {
+  navigate: (path, where) => {
+    if (where === 'tab') void active().openTab(path)
+    else if (where === 'other') void host.other(active()).navigate(path)
+    else void active().navigate(path)
+    active().focus() // keyboard navigation continues in the list, not on the (unfocusable) sidebar
+  },
+  drop: (paths, dest, forceCopy) => {
+    const problem = transferProblem(paths, dest)
+    if (problem) {
+      if (problem !== '同じフォルダーです') void alert('ここには入れられません', problem)
+      return
+    }
+    const sameDrive = paths[0].slice(0, 2).toLowerCase() === dest.slice(0, 2).toLowerCase()
+    void copyOrMove(forceCopy ? 'copy' : sameDrive ? 'move' : 'copy', paths, dest).then((ok) => {
+      if (ok) for (const p of panes) void p.refresh()
+    })
+  },
+  pin: (paths) => {
+    void Promise.all(paths.map((p) => api.fs.stat(p))).then((stats) => {
+      let n = 0
+      stats.forEach((st, i) => {
+        if (st?.isDir && !isFavorite(paths[i])) {
+          toggleFavorite(paths[i], baseName(paths[i]))
+          n++
+        }
+      })
+      if (n) infoToast(`お気に入りに追加: ${n} 件`)
+      listsChanged()
+    })
+  },
+  listsChanged,
+  tray
+})
+
+// ---- splitter drag ----
+splitter.addEventListener('mousedown', (e) => {
+  e.preventDefault()
+  const rect = panesEl.getBoundingClientRect()
+  const move = (ev: MouseEvent): void => {
+    splitRatio = Math.min(0.8, Math.max(0.2, (ev.clientX - rect.left) / rect.width))
+    applySplit()
+    for (const p of panes) p.relayout()
+  }
+  const upH = (): void => {
+    window.removeEventListener('mousemove', move)
+    window.removeEventListener('mouseup', upH)
+    document.body.classList.remove('resizing')
+    persist()
+  }
+  document.body.classList.add('resizing')
+  window.addEventListener('mousemove', move)
+  window.addEventListener('mouseup', upH)
+})
+splitter.addEventListener('dblclick', () => {
+  splitRatio = 0.5
+  applySplit()
+  persist()
+})
+
+// ---- global keys ----
+// Help overlay: catch Escape in the capture phase so the list's own Escape handler can't swallow it
+window.addEventListener(
+  'keydown',
+  (e) => {
+    const help = document.getElementById('help')!
+    if (e.key === 'Escape' && help.classList.contains('open') && !isDialogOpen()) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      help.classList.remove('open')
+    }
+  },
+  true
+)
+window.addEventListener('keydown', (e) => {
+  if (isDialogOpen()) return
+  const tag = (e.target as HTMLElement).tagName
+  const inInput = tag === 'INPUT' || tag === 'TEXTAREA'
+  const k = e.key.toLowerCase()
+  if (e.key === 'Tab' && !inInput && !e.ctrlKey && !e.shiftKey) {
+    e.preventDefault()
+    if (!single) host.activate(host.other(active()))
+    active().focus()
+    return
+  }
+  if (e.ctrlKey && e.shiftKey && k === 'd') {
+    e.preventDefault()
+    setSingle(!single)
+    return
+  }
+  if (e.ctrlKey && !e.altKey && !inInput && (k === 'z' || k === 'y')) {
+    e.preventDefault()
+    void doUndo(k === 'y' || e.shiftKey)
+    return
+  }
+  if (e.ctrlKey && e.shiftKey && !e.altKey && k === 's') {
+    e.preventDefault()
+    setSyncNav(!settings.syncNav)
+    return
+  }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && !inInput && k === 's') {
+    e.preventDefault()
+    host.trayToggle(active().selectedPaths)
+    return
+  }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && !inInput && k === 'd') {
+    e.preventDefault()
+    doToggleFavorite(active().tab.path)
+    return
+  }
+  if (e.ctrlKey && e.shiftKey && k === 'l') {
+    e.preventDefault()
+    cycleTheme()
+    return
+  }
+  if (e.altKey && k === 'p') {
+    e.preventDefault()
+    setPreview(!preview.visible)
+    return
+  }
+  if (e.altKey && (k === '1' || k === '2')) {
+    e.preventDefault()
+    if (k === '2' && single) return
+    host.activate(panes[k === '1' ? 0 : 1])
+    active().focus()
+    return
+  }
+  if (e.altKey && k === 'o' && !single) {
+    e.preventDefault()
+    void host.other(active()).navigate(active().tab.path)
+    return
+  }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && k >= '1' && k <= '9' && !inInput) {
+    e.preventDefault()
+    const p = active()
+    // Ctrl+9 = last tab; Ctrl+N beyond the tab count does nothing (switchTab ignores out-of-range indices)
+    p.switchTab(k === '9' ? p.tabs.length - 1 : Number(k) - 1)
+    p.focus()
+    return
+  }
+  if (e.ctrlKey && (e.key === 'PageDown' || e.key === 'PageUp')) {
+    e.preventDefault()
+    active().nextTab(e.key === 'PageDown' ? 1 : -1)
+    return
+  }
+  if (e.ctrlKey && e.shiftKey && k === 't') {
+    e.preventDefault()
+    active().reopenClosedTab()
+    return
+  }
+  if (e.ctrlKey && k === 'u' && !single) {
+    e.preventDefault()
+    swapPanes()
+    return
+  }
+  if (e.ctrlKey && k === 't') {
+    e.preventDefault()
+    void active().openTab(HOME_PATH)
+  } else if (e.ctrlKey && k === 'w') {
+    e.preventDefault()
+    active().closeTab(active().active)
+  } else if (e.ctrlKey && e.key === 'Tab') {
+    e.preventDefault()
+    active().nextTab(e.shiftKey ? -1 : 1)
+  } else if (e.ctrlKey && k === 'h') {
+    e.preventDefault()
+    setShowHidden(!settings.showHidden)
+  } else if (e.key === 'F1') {
+    e.preventDefault()
+    document.getElementById('help')!.classList.toggle('open')
+  } else if (e.key === 'Escape' && document.getElementById('help')!.classList.contains('open')) {
+    document.getElementById('help')!.classList.remove('open')
+  } else if (e.ctrlKey && !e.shiftKey && (k === 'l' || k === 'f') && !inInput) {
+    // the list did not have focus (sidebar / header / dialog just closed): act on the active pane anyway
+    e.preventDefault()
+    if (k === 'l') active().beginPathEdit()
+    else active().focusFilter()
+  }
+})
+
+window.addEventListener('resize', () => {
+  for (const p of panes) p.relayout()
+})
+
+// ---- title bar buttons ----
+document.getElementById('btn-layout')!.addEventListener('click', () => setSingle(!single))
+document.getElementById('btn-sync')!.addEventListener('click', () => setSyncNav(!settings.syncNav))
+document.getElementById('btn-preview')!.addEventListener('click', () => setPreview(!preview.visible))
+document.getElementById('btn-help')!.addEventListener('click', () => document.getElementById('help')!.classList.toggle('open'))
+document.getElementById('help')!.addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) (e.currentTarget as HTMLElement).classList.remove('open')
+})
+document.getElementById('btn-hidden')!.addEventListener('click', () => setShowHidden(!settings.showHidden))
+
+// re-apply active title after navigation
+const obs = new MutationObserver(() => updateTitle())
+for (const p of panes) obs.observe(p.root.querySelector('.crumbs')!, { childList: true })
+
+app.classList.add('ready')
+void boot()
+  .catch((err) => {
+    // never leave a blank window: fall back to a clean two-pane layout
+    console.error('[boot]', err)
+    for (const i of [0, 1] as const) {
+      if (!panes[i].tabs.length) {
+        panes[i].tabs = [newTab(i === 0 ? homePath : 'C:\\')]
+        panes[i].switchTab(0, null)
+        void panes[i].load(panes[i].tab)
+      }
+    }
+    updateTitle()
+  })
+  .then(() => document.getElementById('btn-hidden')!.classList.toggle('on', settings.showHidden))

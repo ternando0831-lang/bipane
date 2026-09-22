@@ -1,0 +1,186 @@
+import type { Entry } from '@shared/types'
+
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let v = bytes / 1024
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i++
+  }
+  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`
+}
+
+const dateFmt = new Intl.DateTimeFormat('ja-JP', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false
+})
+
+export function formatDate(ms: number): string {
+  if (!ms) return ''
+  return dateFmt.format(new Date(ms)).replace(/\//g, '-')
+}
+
+export function typeLabel(e: Entry): string {
+  if (e.isDir) return e.isLink ? 'リンク' : 'フォルダー'
+  if (!e.ext) return 'ファイル'
+  return e.ext.slice(1).toUpperCase()
+}
+
+const collator = new Intl.Collator(['ja', 'en'], { numeric: true, sensitivity: 'base' })
+
+/** Sortable columns of the details view (also the column identifiers for the header). */
+export type SortKey = 'name' | 'ext' | 'size' | 'mtime' | 'birthtime' | 'attrs'
+
+export function sortEntries(entries: Entry[], key: SortKey, asc: boolean): Entry[] {
+  const dir = asc ? 1 : -1
+  const cmp = (a: Entry, b: Entry): number => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1 // folders always first
+    let r = 0
+    switch (key) {
+      case 'size':
+        r = a.size - b.size
+        break
+      case 'mtime':
+        r = a.mtime - b.mtime
+        break
+      case 'birthtime':
+        r = a.birthtime - b.birthtime
+        break
+      case 'ext':
+        r = collator.compare(a.ext, b.ext)
+        break
+      case 'attrs':
+        r = collator.compare(a.attrs, b.attrs)
+        break
+    }
+    if (r === 0) r = collator.compare(a.name, b.name) * (key === 'name' ? 1 : dir)
+    return r * dir
+  }
+  return [...entries].sort(cmp)
+}
+
+export function parentOf(p: string): string | null {
+  if (isHomePath(p)) return null
+  const m = p.match(/^([A-Za-z]:\\)(.*)$/)
+  if (!m) {
+    // UNC: \\server\share\dir
+    const u = p.match(/^(\\\\[^\\]+\\[^\\]+\\)(.*)$/)
+    if (!u || !u[2]) return null
+    const parts = u[2].replace(/\\$/, '').split('\\')
+    parts.pop()
+    return u[1] + parts.join('\\')
+  }
+  if (!m[2]) return null
+  const parts = m[2].replace(/\\$/, '').split('\\')
+  parts.pop()
+  return m[1] + parts.join('\\')
+}
+
+export function joinPath(dir: string, name: string): string {
+  return dir.endsWith('\\') ? dir + name : dir + '\\' + name
+}
+
+export function normalizePath(p: string): string {
+  let s = p.trim().replace(/\//g, '\\').replace(/"/g, '')
+  if (/^[A-Za-z]:$/.test(s)) s += '\\'
+  if (s.length > 3 && s.endsWith('\\') && !s.startsWith('\\\\')) s = s.slice(0, -1)
+  return s
+}
+
+/** Virtual path of the start page (a tab whose "folder" is the dashboard). */
+export const HOME_PATH = 'home:'
+export function isHomePath(p: string): boolean {
+  return p === HOME_PATH
+}
+
+export function breadcrumbs(p: string): Array<{ label: string; path: string }> {
+  const out: Array<{ label: string; path: string }> = []
+  if (isHomePath(p)) return [{ label: 'ホーム', path: HOME_PATH }]
+  const m = p.match(/^([A-Za-z]:\\)(.*)$/)
+  if (m) {
+    out.push({ label: m[1].slice(0, 2), path: m[1] })
+    let cur = m[1]
+    for (const part of m[2].split('\\').filter(Boolean)) {
+      cur = joinPath(cur, part)
+      out.push({ label: part, path: cur })
+    }
+    return out
+  }
+  const u = p.match(/^(\\\\[^\\]+\\[^\\]+)\\?(.*)$/)
+  if (u) {
+    out.push({ label: u[1], path: u[1] + '\\' })
+    let cur = u[1]
+    for (const part of u[2].split('\\').filter(Boolean)) {
+      cur = joinPath(cur, part)
+      out.push({ label: part, path: cur })
+    }
+    return out
+  }
+  return [{ label: p, path: p }]
+}
+
+export function baseName(p: string): string {
+  if (isHomePath(p)) return 'ホーム'
+  const s = p.replace(/\\$/, '')
+  const i = s.lastIndexOf('\\')
+  return i >= 0 ? s.slice(i + 1) || s : s
+}
+
+export function isSamePath(a: string, b: string): boolean {
+  return normalizePath(a).toLowerCase() === normalizePath(b).toLowerCase()
+}
+
+/** True when `child` is `parent` itself or somewhere below it. */
+export function isInsideOf(child: string, parent: string): boolean {
+  const c = normalizePath(child).toLowerCase()
+  const p = normalizePath(parent).toLowerCase()
+  if (c === p) return true
+  const root = p.endsWith('\\') ? p : p + '\\'
+  return c.startsWith(root)
+}
+
+/**
+ * Why a copy / move of `paths` into `dest` makes no sense, or null when it is fine.
+ * Shared by list drops, sidebar drops and the tray so every entry point rejects the same cases.
+ */
+export function transferProblem(paths: string[], dest: string): string | null {
+  if (!paths.length) return '項目がありません'
+  if (paths.every((p) => isSamePath(parentOf(p) ?? '', dest))) return '同じフォルダーです'
+  const self = paths.find((p) => isInsideOf(dest, p))
+  if (self) return `フォルダーを自分自身の中には入れられません: ${baseName(self)}`
+  return null
+}
+
+const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
+
+/** Windows file-name rules. Returns a Japanese reason, or null when the name is acceptable. */
+export function validateName(name: string): string | null {
+  if (!name) return '名前を入力してください'
+  if (name === '.' || name === '..') return 'その名前は使えません'
+  const bad = name.match(/[\\/:*?"<>|]/)
+  if (bad) return `使えない文字が含まれています: ${bad[0]}`
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f]/.test(name)) return '制御文字は使えません'
+  if (/[. ]$/.test(name)) return '末尾のピリオドや空白は使えません'
+  if (RESERVED_NAMES.test(name)) return `${name.split('.')[0].toUpperCase()} は Windows の予約名です`
+  if (name.length > 255) return '名前が長すぎます'
+  return null
+}
+
+/** file:// URL for a Windows path (for <img>/<video> sources). */
+export function fileUrl(p: string): string {
+  return 'file:///' + encodeURI(p.replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F')
+}
+
+export const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico', '.avif', '.jfif'])
+export const VIDEO_EXT = new Set(['.mp4', '.webm', '.mkv', '.mov', '.m4v'])
+
+export function uid(): string {
+  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36)
+}

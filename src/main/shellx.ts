@@ -1,0 +1,147 @@
+import { shell, clipboard } from 'electron'
+import { spawn, ChildProcess } from 'node:child_process'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { ClipboardFiles } from '@shared/types'
+import { runPowerShell } from './listing'
+
+function psQuote(s: string): string {
+  return "'" + s.replace(/'/g, "''") + "'"
+}
+
+/** Fire-and-forget child: an unhandled 'error' event would crash the main process. */
+function detach(child: ChildProcess, what: string): void {
+  child.on('error', (err) => console.error(`[${what}]`, err.message))
+  child.unref()
+}
+
+export async function openPath(p: string): Promise<string> {
+  return shell.openPath(p)
+}
+
+/** Windows "Open with..." dialog. OpenAs_RunDLL takes the raw command-line tail, so no quoting. */
+export async function openWith(p: string): Promise<void> {
+  detach(
+    spawn('rundll32.exe', ['shell32.dll,OpenAs_RunDLL ' + p], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      windowsVerbatimArguments: true
+    }),
+    'openWith'
+  )
+}
+
+export async function showInExplorer(p: string): Promise<void> {
+  shell.showItemInFolder(p)
+}
+
+// user32 helpers compiled inside the PowerShell child: "does this process still own a visible window?".
+// Built without any double quotes so the script survives the command-line round trip untouched.
+const PS_WINDOW_COUNT = [
+  '$q = [char]34',
+  "$def = '[DllImport(' + $q + 'user32.dll' + $q + ')] public static extern bool IsWindowVisible(IntPtr h); " +
+    "[DllImport(' + $q + 'user32.dll' + $q + ')] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid); " +
+    "[DllImport(' + $q + 'user32.dll' + $q + ')] public static extern bool EnumWindows(EnumProc cb, IntPtr l); " +
+    'public delegate bool EnumProc(IntPtr h, IntPtr l); ' +
+    "public static int Count(uint pid) { int n = 0; EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) n++; return true; }, IntPtr.Zero); return n; }'",
+  'Add-Type -Namespace W -Name U -MemberDefinition $def'
+].join('; ')
+
+/** Native Properties sheet via Shell.Application. The dialog belongs to the PowerShell process, so we keep
+ *  that process alive while it still owns a visible window — polling with EnumWindows, which never
+ *  activates anything (AppActivate used to yank the focus back every half second). */
+export async function showProperties(p: string): Promise<void> {
+  const dir = path.dirname(p)
+  const name = path.basename(p)
+  const isRoot = /^[A-Za-z]:\\?$/.test(p)
+  const getItem = isRoot
+    ? `$item = $sh.NameSpace(${psQuote(p)}).Self`
+    : `$item = $sh.NameSpace(${psQuote(dir)}).ParseName(${psQuote(name)})`
+  const script = `${PS_WINDOW_COUNT}; $sh = New-Object -ComObject Shell.Application; ${getItem}; if ($item -eq $null) { exit 1 }; $item.InvokeVerb('Properties'); Start-Sleep -Milliseconds 1500; $deadline = (Get-Date).AddMinutes(30); while ([W.U]::Count($PID) -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }`
+  // NOT `detached`: a console app started with DETACHED_PROCESS has no console and PowerShell exits at once
+  detach(
+    spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script], {
+      stdio: 'ignore',
+      windowsHide: true
+    }),
+    'properties'
+  )
+}
+
+export async function openTerminal(dir: string): Promise<void> {
+  // Prefer Windows Terminal, fall back to a PowerShell console. The directory travels in an environment
+  // variable so it never passes through cmd.exe's parser.
+  const wt = spawn('wt.exe', ['-d', dir], { detached: true, stdio: 'ignore', windowsHide: true })
+  wt.on('error', () => {
+    // console apps must not be `detached` (see showProperties); `start` gives PowerShell its own window
+    detach(
+      spawn('cmd.exe', ['/d', '/c', 'start', '""', 'powershell.exe', '-NoExit', '-Command', 'Set-Location -LiteralPath $env:EXPLORE_DIR'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        env: { ...process.env, EXPLORE_DIR: dir }
+      }),
+      'terminal'
+    )
+  })
+  wt.unref()
+}
+
+/** Write a UTF-8 (BOM) list file so long selections never hit the command-line limit. */
+async function withPathFile<T>(paths: string[], fn: (file: string) => Promise<T>): Promise<T> {
+  const file = path.join(os.tmpdir(), `explore-me-${process.pid}-${Date.now()}.txt`)
+  const BOM = String.fromCharCode(0xfeff)
+  await fs.writeFile(file, BOM + paths.join('\r\n') + '\r\n', 'utf8')
+  try {
+    return await fn(file)
+  } finally {
+    await fs.unlink(file).catch(() => undefined)
+  }
+}
+
+/** Put real file objects on the clipboard so Explorer / other apps can paste them. */
+export async function copyFilesToClipboard(paths: string[], cut: boolean): Promise<void> {
+  if (!paths.length) return
+  await withPathFile(paths, async (file) => {
+    const load = `$paths = @(Get-Content -LiteralPath ${psQuote(file)} -Encoding UTF8 | Where-Object { $_ -ne '' })`
+    // Preferred DropEffect = 2 -> move, 5 -> copy. Set-Clipboard alone always means copy.
+    const script = cut
+      ? `${load}; Add-Type -AssemblyName System.Windows.Forms; $col = New-Object System.Collections.Specialized.StringCollection; foreach ($p in $paths) { [void]$col.Add($p) }; $data = New-Object System.Windows.Forms.DataObject; $data.SetFileDropList($col); $ms = New-Object System.IO.MemoryStream; $ms.Write([byte[]](2,0,0,0),0,4); $data.SetData('Preferred DropEffect', $ms); [System.Windows.Forms.Clipboard]::SetDataObject($data, $true)`
+      : `${load}; Set-Clipboard -LiteralPath $paths`
+    await runPowerShell(script)
+  })
+}
+
+export async function readFilesFromClipboard(): Promise<ClipboardFiles> {
+  const script = `Add-Type -AssemblyName System.Windows.Forms; $d = [System.Windows.Forms.Clipboard]::GetDataObject(); if ($d -eq $null -or -not $d.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) { '{"paths":[],"cut":false}'; exit }; $files = @($d.GetData([System.Windows.Forms.DataFormats]::FileDrop)); $cut = $false; if ($d.GetDataPresent('Preferred DropEffect')) { $ms = $d.GetData('Preferred DropEffect'); if ($ms -ne $null) { $b = New-Object byte[] 4; [void]$ms.Read($b,0,4); $cut = ($b[0] -band 2) -ne 0 } }; @{ paths = $files; cut = $cut } | ConvertTo-Json -Compress`
+  try {
+    const out = await runPowerShell(script)
+    const parsed = JSON.parse(out || '{"paths":[],"cut":false}')
+    const paths = Array.isArray(parsed.paths) ? parsed.paths : parsed.paths ? [parsed.paths] : []
+    return { paths, cut: !!parsed.cut }
+  } catch {
+    return { paths: [], cut: false }
+  }
+}
+
+export function clearClipboard(): void {
+  clipboard.clear()
+}
+
+export function copyText(text: string): void {
+  clipboard.writeText(text)
+}
+
+/** Resolve a `.lnk` shortcut (Windows only). */
+export async function readShortcut(p: string): Promise<{ target: string; isDir: boolean } | null> {
+  if (path.extname(p).toLowerCase() !== '.lnk') return null
+  try {
+    const link = shell.readShortcutLink(p)
+    if (!link.target) return null
+    const st = await fs.stat(link.target)
+    return { target: link.target, isDir: st.isDirectory() }
+  } catch {
+    return null
+  }
+}

@@ -1,0 +1,171 @@
+import type { DriveInfo, Entry, QuickPlace, RecentFile } from '@shared/types'
+import { api } from './api'
+import { baseName, formatDate, formatSize, parentOf } from './format'
+import { iconEl } from './icons'
+import { showMenu, type MenuItem } from './menu'
+import { ICON_CLOCK, ICON_DRIVE, ICON_FOLDER, ICON_STAR, icon, PLACE_ICONS, type NavWhere } from './sidebar'
+import { isFavorite, settings } from './state'
+
+export interface HomeHost {
+  /** open a folder in this pane / a new tab / the other pane */
+  open(path: string, where: NavWhere): void
+  openFile(path: string): void
+  toggleFavorite(path: string): void
+  removeRecent(path: string): void
+  /** the pane wants keyboard focus back on a card */
+  places(): QuickPlace[]
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag)
+  e.className = cls
+  if (text !== undefined) e.textContent = text
+  return e
+}
+
+/**
+ * The start page shown in a tab whose path is `home:`: quick access, favorites, recent folders, drives and
+ * recently opened files as cards. Rebuilt from `settings` on every show, so it always matches the sidebar.
+ */
+export class HomeView {
+  readonly root = el('div', 'home')
+  private seq = 0
+
+  constructor(private host: HomeHost) {
+    this.root.tabIndex = 0
+    this.root.addEventListener('keydown', (e) => this.onKey(e))
+  }
+
+  focus(): void {
+    const first = this.root.querySelector<HTMLElement>('.hcard')
+    ;(first ?? this.root).focus({ preventScroll: true })
+  }
+
+  private cards(): HTMLElement[] {
+    return Array.from(this.root.querySelectorAll<HTMLElement>('.hcard'))
+  }
+  private onKey(e: KeyboardEvent): void {
+    const cards = this.cards()
+    if (!cards.length) return
+    const cur = cards.indexOf(document.activeElement as HTMLElement)
+    const go = (i: number): void => {
+      e.preventDefault()
+      cards[Math.max(0, Math.min(cards.length - 1, i))].focus()
+    }
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') return go(cur + 1)
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') return go(cur - 1)
+    if (e.key === 'Home') return go(0)
+    if (e.key === 'End') return go(cards.length - 1)
+    if (e.key === 'Enter' && cur >= 0) {
+      e.preventDefault()
+      cards[cur].click()
+    }
+  }
+
+  private card(opts: { label: string; sub?: string; path: string; isDir: boolean; icon: Node; menu?: MenuItem[]; fill?: number }): HTMLElement {
+    const c = el('div', 'hcard')
+    c.tabIndex = 0
+    c.title = opts.path
+    c.dataset['path'] = opts.path
+    const ic = el('div', 'hcard-icon')
+    ic.append(opts.icon)
+    const text = el('div', 'hcard-text')
+    text.append(el('div', 'hcard-name', opts.label))
+    if (opts.fill !== undefined) {
+      const bar = el('div', 'hbar' + (opts.fill > 0.9 ? ' warn' : ''))
+      const inner = document.createElement('div')
+      inner.style.width = Math.round(opts.fill * 100) + '%'
+      bar.append(inner)
+      text.append(bar)
+    }
+    if (opts.sub) text.append(el('div', 'hcard-sub', opts.sub))
+    c.append(ic, text)
+    const open = (where: NavWhere): void => (opts.isDir ? this.host.open(opts.path, where) : this.host.openFile(opts.path))
+    c.addEventListener('click', (e) => open(e.ctrlKey ? 'tab' : 'active'))
+    c.addEventListener('auxclick', (e) => e.button === 1 && open('tab'))
+    c.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      const items: MenuItem[] = opts.isDir
+        ? [
+            { label: '開く', action: () => open('active') },
+            { label: '新しいタブで開く', action: () => open('tab') },
+            { label: '反対側のペインで開く', action: () => open('other') },
+            { separator: true },
+            { label: isFavorite(opts.path) ? 'お気に入りから削除' : 'お気に入りに追加', action: () => this.host.toggleFavorite(opts.path) }
+          ]
+        : [
+            { label: '開く', action: () => open('active') },
+            { label: 'フォルダーを開く', action: () => this.host.open(parentOf(opts.path) ?? opts.path, 'active') }
+          ]
+      if (opts.menu) items.push({ separator: true }, ...opts.menu)
+      items.push({ separator: true }, { label: 'プロパティ', action: () => void api.shell.properties(opts.path) })
+      showMenu(e.clientX, e.clientY, items)
+    })
+    void api.fs.exists(opts.path).then((ok) => c.classList.toggle('missing', !ok))
+    return c
+  }
+
+  private section(title: string, iconPath: string, cards: HTMLElement[], cls = ''): HTMLElement | null {
+    if (!cards.length) return null
+    const s = el('section', 'hsec ' + cls)
+    const h = el('div', 'hsec-head')
+    h.append(icon(iconPath), el('span', '', title))
+    const grid = el('div', 'hgrid')
+    grid.append(...cards)
+    s.append(h, grid)
+    return s
+  }
+
+  /** Rebuild everything. Drives and recent files come from IPC; the rest from `settings`. */
+  async render(): Promise<void> {
+    const my = ++this.seq
+    const places = this.host.places()
+    const quick = places.map((p) =>
+      this.card({
+        label: p.kind === 'home' ? 'ユーザー フォルダー' : p.name,
+        sub: p.path,
+        path: p.path,
+        isDir: true,
+        icon: icon(PLACE_ICONS[p.kind])
+      })
+    )
+    const favs = settings.favorites.map((f) => this.card({ label: f.name, sub: f.path, path: f.path, isDir: true, icon: icon(ICON_FOLDER) }))
+    const recent = settings.recent.map((p) =>
+      this.card({
+        label: baseName(p) || p,
+        sub: parentOf(p) ?? '',
+        path: p,
+        isDir: true,
+        icon: icon(ICON_FOLDER),
+        menu: [{ label: '最近から削除', action: () => this.host.removeRecent(p) }]
+      })
+    )
+    const greeting = el('div', 'hgreet')
+    greeting.append(el('div', 'hgreet-title', 'ホーム'), el('div', 'hgreet-sub', 'よく使う場所と最近の項目'))
+    const sections = [
+      this.section('クイックアクセス', PLACE_ICONS.home, quick),
+      this.section('お気に入り', ICON_STAR, favs),
+      this.section('最近のフォルダー', ICON_CLOCK, recent)
+    ]
+    this.root.replaceChildren(greeting, ...sections.filter((s): s is HTMLElement => !!s))
+    // slower sources arrive later; ignore them if the page was rebuilt meanwhile
+    const [drives, files] = await Promise.all([api.fs.drives().catch((): DriveInfo[] => []), api.fs.recentFiles(12).catch((): RecentFile[] => [])])
+    if (my !== this.seq) return
+    const driveCards = drives.map((d) =>
+      this.card({
+        label: `${d.label} (${d.path.slice(0, 2)})`,
+        sub: d.total ? `空き ${formatSize(d.free)} / ${formatSize(d.total)}` : undefined,
+        path: d.path,
+        isDir: true,
+        icon: icon(ICON_DRIVE),
+        fill: d.total ? (d.total - d.free) / d.total : undefined
+      })
+    )
+    const fileCards = files.map((f) => {
+      const fake: Entry = { name: f.name, path: f.path, isDir: f.isDir, isLink: false, hidden: false, size: 0, mtime: f.at, birthtime: 0, ext: f.ext, attrs: '' }
+      return this.card({ label: f.name, sub: `${parentOf(f.path) ?? ''}  ·  ${formatDate(f.at)}`, path: f.path, isDir: f.isDir, icon: iconEl(fake) })
+    })
+    const more = [this.section('ドライブ', ICON_DRIVE, driveCards), this.section('最近使ったファイル', ICON_CLOCK, fileCards, 'hsec-files')]
+    this.root.append(...more.filter((s): s is HTMLElement => !!s))
+  }
+}

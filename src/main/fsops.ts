@@ -1,0 +1,313 @@
+import { promises as fs, watch as fsWatch, FSWatcher } from 'node:fs'
+import path from 'node:path'
+import { shell, WebContents } from 'electron'
+import type { ConflictPolicy, OpProgress, OpRequest, OpResultItem } from '@shared/types'
+import { describeError } from './listing'
+
+// ---- cancellable jobs (copy / move now; archives and folder sizes reuse this) ----
+const jobs = new Map<string, () => void>()
+
+/** Register a cancel hook for `id`; returns the unregister function. */
+export function registerJob(id: string, onCancel: () => void): () => void {
+  jobs.set(id, onCancel)
+  return () => {
+    if (jobs.get(id) === onCancel) jobs.delete(id)
+  }
+}
+
+export function cancelOp(id: string): void {
+  jobs.get(id)?.()
+}
+
+/** Drive roots and UNC share roots: never a valid target for delete. */
+export function isRootPath(p: string): boolean {
+  return /^[A-Za-z]:\\?$/.test(p) || /^\\\\[^\\]+\\[^\\]+\\?$/.test(p)
+}
+
+function samePath(a: string, b: string): boolean {
+  return path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
+}
+
+async function pathExists(p: string): Promise<boolean> {
+  try {
+    await fs.lstat(p)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function checkConflicts(sources: string[], destDir: string): Promise<string[]> {
+  const hits = await Promise.all(
+    sources.map(async (src) => ((await pathExists(path.join(destDir, path.basename(src)))) ? path.basename(src) : null))
+  )
+  return hits.filter((n): n is string => n !== null)
+}
+
+/** `name (2)`, `name (3)`, … — extension kept for files, untouched for folders. */
+export async function uniqueName(target: string, isDir = false): Promise<string> {
+  const dir = path.dirname(target)
+  const ext = isDir ? '' : path.extname(target)
+  const base = path.basename(target, ext)
+  for (let i = 2; i < 10_000; i++) {
+    const cand = path.join(dir, `${base} (${i})${ext}`)
+    if (!(await pathExists(cand))) return cand
+  }
+  throw new Error('一意な名前を作れませんでした')
+}
+
+async function countFiles(p: string): Promise<number> {
+  try {
+    const st = await fs.lstat(p)
+    if (!st.isDirectory()) return 1
+    const kids = await fs.readdir(p)
+    let n = 1
+    for (const k of kids) n += await countFiles(path.join(p, k))
+    return n
+  } catch {
+    return 1
+  }
+}
+
+function isInside(child: string, parent: string): boolean {
+  const rel = path.relative(parent, child)
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
+interface Ctx {
+  state: { cancelled: boolean }
+  policy: ConflictPolicy
+  tick: (n?: number) => void
+}
+
+export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
+  const state = { cancelled: false }
+  const unregister = registerJob(req.id, () => {
+    state.cancelled = true
+  })
+  const send = (p: Partial<OpProgress>): void => {
+    if (!wc.isDestroyed()) wc.send('fs:progress', { id: req.id, done: 0, total: 0, current: '', finished: false, ...p })
+  }
+  const results: OpResultItem[] = []
+  const errors: string[] = []
+  try {
+    send({ current: '項目を数えています…' })
+    const counts: number[] = []
+    for (const s of req.sources) counts.push(await countFiles(s))
+    const total = counts.reduce((a, b) => a + b, 0)
+    let done = 0
+    let lastSent = 0
+    const tick = (n = 1): void => {
+      done += n
+      if (done - lastSent >= 8 || done >= total) {
+        lastSent = done
+        send({ done, total, current: '' })
+      }
+    }
+    send({ done: 0, total, current: '' })
+
+    for (let i = 0; i < req.sources.length; i++) {
+      if (state.cancelled) break
+      const src = req.sources[i]
+      const name = path.basename(src)
+      const base = done
+      try {
+        let target = req.targets?.[i] ?? path.join(req.destDir, name)
+        const st = await fs.lstat(src)
+        const srcIsDir = st.isDirectory()
+        if (req.kind === 'move' && samePath(target, src)) {
+          results.push({ src, dest: target, overwrote: false, skipped: true })
+          continue
+        }
+        if (srcIsDir && isInside(path.dirname(target), src)) {
+          throw new Error(`フォルダを自分自身の中には${req.kind === 'copy' ? 'コピー' : '移動'}できません`)
+        }
+        let overwrote = false
+        if (await pathExists(target)) {
+          if (req.kind === 'copy' && samePath(target, src)) {
+            // copying into its own folder: always make a sibling copy (Explorer's "- コピー")
+            target = await uniqueName(target, srcIsDir)
+          } else if (req.policy === 'skip') {
+            results.push({ src, dest: target, overwrote: false, skipped: true })
+            continue
+          } else if (req.policy === 'rename') {
+            target = await uniqueName(target, srcIsDir)
+          } else {
+            // overwrite: a file may replace a file and a folder may merge into a folder, nothing else
+            const tst = await fs.lstat(target)
+            if (tst.isDirectory() !== srcIsDir) throw new Error('種類が異なる同名の項目があります')
+            overwrote = true
+          }
+        }
+        const ctx: Ctx = { state, policy: req.policy, tick }
+        if (req.kind === 'move') await moveOne(src, target, ctx, counts[i])
+        else await copyOne(src, target, ctx, false)
+        results.push({ src, dest: target, overwrote, skipped: false })
+      } catch (err) {
+        errors.push(`${name}: ${describeError(err)}`)
+      } finally {
+        // keep the bar honest even when a source failed half-way
+        if (done < base + counts[i]) {
+          done = base + counts[i]
+          lastSent = done
+          send({ done, total, current: '' })
+        }
+      }
+    }
+    send({ done, total, current: '', finished: true, cancelled: state.cancelled, results, errors })
+  } catch (err) {
+    send({ finished: true, error: describeError(err), results, errors })
+  } finally {
+    unregister()
+  }
+}
+
+/**
+ * Copy `src` → `target`. With `deleteAfter` (cross-device or merge move) each file is removed as soon as
+ * its copy succeeded and directories are removed only when they end up empty, so a skipped or failed file
+ * always survives at its origin. Symlinks / junctions are skipped (never followed).
+ */
+async function copyOne(src: string, target: string, ctx: Ctx, deleteAfter: boolean): Promise<void> {
+  const st = await fs.lstat(src)
+  if (st.isSymbolicLink()) {
+    ctx.tick()
+    return
+  }
+  if (st.isDirectory()) {
+    await fs.mkdir(target, { recursive: true })
+    ctx.tick()
+    for (const k of await fs.readdir(src)) {
+      if (ctx.state.cancelled) return
+      await copyOne(path.join(src, k), path.join(target, k), ctx, deleteAfter)
+    }
+    if (deleteAfter) await fs.rmdir(src).catch(() => undefined) // stays if anything was skipped
+    return
+  }
+  const existed = await pathExists(target)
+  if (ctx.policy === 'skip' && existed) {
+    ctx.tick()
+    return
+  }
+  if (deleteAfter) {
+    // same device: a rename is instant and atomic
+    try {
+      await fs.rename(src, target)
+      ctx.tick()
+      return
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
+    }
+  }
+  try {
+    await fs.copyFile(src, target)
+  } catch (err) {
+    if (!existed) await fs.unlink(target).catch(() => undefined) // no half-written leftovers
+    throw err
+  }
+  if (deleteAfter) await fs.unlink(src)
+  ctx.tick()
+}
+
+async function moveOne(src: string, target: string, ctx: Ctx, count: number): Promise<void> {
+  const st = await fs.lstat(src)
+  const exists = await pathExists(target)
+  if (!exists || !st.isDirectory()) {
+    // new name, or file over file (rename replaces the target atomically on Windows)
+    try {
+      await fs.rename(src, target)
+      ctx.tick(count)
+      return
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
+    }
+  }
+  // directory merge, or cross-device: copy + delete-as-you-go
+  await copyOne(src, target, ctx, true)
+}
+
+function assertDeletable(p: string): void {
+  if (isRootPath(p)) throw new Error('ドライブのルートは削除できません')
+}
+
+async function eachPath(paths: string[], fn: (p: string) => Promise<void>): Promise<void> {
+  const errors: string[] = []
+  for (const p of paths) {
+    try {
+      assertDeletable(p)
+      await fn(p)
+    } catch (err) {
+      errors.push(`${path.basename(p)}: ${describeError(err)}`)
+    }
+  }
+  if (errors.length) throw new Error(`${errors.length} 件を削除できませんでした\n${errors.slice(0, 8).join('\n')}`)
+}
+
+export function trashPaths(paths: string[]): Promise<void> {
+  return eachPath(paths, (p) => shell.trashItem(p))
+}
+
+export function removePaths(paths: string[]): Promise<void> {
+  return eachPath(paths, (p) => fs.rm(p, { recursive: true, force: true, maxRetries: 2 }))
+}
+
+// ---- directory watching (one watcher per path, refcounted) ----
+interface WatchRec {
+  w: FSWatcher
+  refs: number
+  timer: NodeJS.Timeout | null
+  wc: WebContents
+}
+const watchers = new Map<string, WatchRec>()
+const changeListeners = new Set<(dir: string) => void>()
+
+/** Main-side subscribers (e.g. folder-size cache invalidation). */
+export function onDirChanged(fn: (dir: string) => void): void {
+  changeListeners.add(fn)
+}
+
+export function watchDir(dir: string, wc: WebContents): void {
+  const key = dir.toLowerCase()
+  const cur = watchers.get(key)
+  if (cur) {
+    cur.refs++
+    cur.wc = wc // a reloaded renderer must keep receiving events
+    return
+  }
+  try {
+    const w = fsWatch(dir, { persistent: false }, () => {
+      const rec = watchers.get(key)
+      if (!rec) return
+      if (rec.timer) clearTimeout(rec.timer)
+      rec.timer = setTimeout(() => {
+        rec.timer = null
+        for (const fn of changeListeners) fn(dir)
+        if (!rec.wc.isDestroyed()) rec.wc.send('fs:changed', dir)
+      }, 250)
+    })
+    w.on('error', () => unwatchDir(dir, true))
+    watchers.set(key, { w, refs: 1, timer: null, wc })
+  } catch {
+    /* unwatchable (e.g. drive root without permission) */
+  }
+}
+
+export function unwatchDir(dir: string, force = false): void {
+  const key = dir.toLowerCase()
+  const cur = watchers.get(key)
+  if (!cur) return
+  cur.refs--
+  if (cur.refs <= 0 || force) {
+    if (cur.timer) clearTimeout(cur.timer)
+    cur.w.close()
+    watchers.delete(key)
+  }
+}
+
+/** Drop every watcher (renderer reloaded: its refcounts are gone). */
+export function closeAllWatchers(): void {
+  for (const rec of watchers.values()) {
+    if (rec.timer) clearTimeout(rec.timer)
+    rec.w.close()
+  }
+  watchers.clear()
+}

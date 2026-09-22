@@ -1,0 +1,206 @@
+import type { ConflictPolicy, OpProgress, OpRequest } from '@shared/types'
+import { api } from './api'
+import { alert, confirm, conflict, ProgressToast } from './dialog'
+import { baseName, isSamePath, parentOf, uid } from './format'
+
+const toasts = new Map<string, ProgressToast>()
+const waiters = new Map<string, (p: OpProgress) => void>()
+
+/** Completed copy / move operations (successful or partial) — for undo and the tray. */
+export interface OpCompleted {
+  kind: 'copy' | 'move'
+  destDir: string
+  progress: OpProgress
+  /** false for operations that are themselves an undo / redo (must not be journaled again) */
+  journal: boolean
+}
+const completedListeners = new Set<(r: OpCompleted) => void>()
+export function onOpCompleted(cb: (r: OpCompleted) => void): () => void {
+  completedListeners.add(cb)
+  return () => completedListeners.delete(cb)
+}
+
+api.fs.onProgress((p) => {
+  toasts.get(p.id)?.update(p.done, p.total, p.current.includes('\\') ? baseName(p.current) : p.current)
+  if (p.finished) {
+    const t = toasts.get(p.id)
+    if (t) {
+      const failed = p.errors?.length ?? 0
+      if (p.error) t.finish('エラー: ' + p.error, true)
+      else if (p.cancelled) t.finish(failed ? `中止しました（${failed} 件失敗）` : '中止しました')
+      else if (failed) t.finish(`完了（${failed} 件失敗）`, true)
+      else t.finish('完了')
+    }
+    toasts.delete(p.id)
+    waiters.get(p.id)?.(p)
+    waiters.delete(p.id)
+  }
+})
+
+/** Run a copy / move request with a progress toast; resolves with the final progress message. */
+export async function runRequest(req: OpRequest, title: string, journal = true): Promise<OpProgress> {
+  const toast = new ProgressToast(title, () => api.fs.cancel(req.id))
+  toasts.set(req.id, toast)
+  const done = new Promise<OpProgress>((res) => waiters.set(req.id, res))
+  let result: OpProgress
+  try {
+    await api.fs.run(req)
+    result = await done
+  } catch (e) {
+    // the IPC itself failed: nothing will ever arrive on fs:progress for this id
+    toasts.delete(req.id)
+    waiters.delete(req.id)
+    toast.finish('エラー: ' + (e as Error).message, true)
+    throw e
+  }
+  if (result.errors?.length) {
+    void alert('一部の項目を処理できませんでした', result.errors.slice(0, 12).join('\n') + (result.errors.length > 12 ? `\n…他 ${result.errors.length - 12} 件` : ''))
+  }
+  for (const cb of completedListeners) cb({ kind: req.kind, destDir: req.destDir, progress: result, journal })
+  return result
+}
+
+/** Wait for a main-side job that reports on `fs:progress` (archives) with a toast. */
+async function runJob(id: string, title: string, start: () => Promise<void>): Promise<OpProgress> {
+  const toast = new ProgressToast(title, () => api.fs.cancel(id))
+  toasts.set(id, toast)
+  const done = new Promise<OpProgress>((res) => waiters.set(id, res))
+  try {
+    await start()
+    return await done
+  } catch (e) {
+    toasts.delete(id)
+    waiters.delete(id)
+    toast.finish('エラー: ' + (e as Error).message, true)
+    throw e
+  }
+}
+
+const stripExt = (name: string): string => {
+  const i = name.lastIndexOf('.')
+  return i > 0 ? name.slice(0, i) : name
+}
+
+async function uniquePath(dir: string, base: string, ext: string): Promise<string> {
+  let cand = `${dir}\\${base}${ext}`
+  for (let i = 2; await api.fs.exists(cand); i++) cand = `${dir}\\${base} (${i})${ext}`
+  return cand
+}
+
+/** 圧縮: one item → `<name>.zip`, several → `<folder>.zip`, never overwriting. Resolves with the archive path. */
+export async function zipPaths(sources: string[], dir: string): Promise<string | null> {
+  if (!sources.length) return null
+  const base = sources.length === 1 ? stripExt(baseName(sources[0])) : baseName(dir) || 'archive'
+  const out = await uniquePath(dir, base, '.zip')
+  const id = uid()
+  try {
+    const r = await runJob(id, `圧縮: ${sources.length} 項目 → ${baseName(out)}`, () => api.archive.zip({ id, sources, out }))
+    return !r.error && !r.cancelled ? out : null
+  } catch {
+    return null
+  }
+}
+
+/** 展開: into `destDir\<zip name>\`; an existing folder asks overwrite / keep both / skip. Resolves with the folder. */
+export async function unzipInto(zip: string, destDir: string): Promise<string | null> {
+  let folder = `${destDir}\\${stripExt(baseName(zip))}`
+  let overwrite = false
+  if (await api.fs.exists(folder)) {
+    const c = await conflict([baseName(folder)], destDir)
+    if (!c || c === 'skip') return null
+    if (c === 'rename') folder = await uniquePath(destDir, stripExt(baseName(zip)), '')
+    else overwrite = true
+  }
+  const id = uid()
+  try {
+    const r = await runJob(id, `展開: ${baseName(zip)}`, () => api.archive.unzip({ id, zip, destDir: folder, overwrite }))
+    return !r.error && !r.cancelled ? folder : null
+  } catch {
+    return null
+  }
+}
+
+/** Move to the recycle bin without asking (undo of a copy / creation: the bin keeps it recoverable). */
+export async function trashSilently(paths: string[]): Promise<boolean> {
+  if (!paths.length) return true
+  try {
+    await api.fs.trash(paths)
+    return true
+  } catch (e) {
+    await alert('削除できませんでした', (e as Error).message)
+    return false
+  }
+}
+
+/** Copy or move `sources` into `destDir`, asking about conflicts. Resolves when the operation finished. */
+export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destDir: string): Promise<boolean> {
+  if (!sources.length) return false
+  let policy: ConflictPolicy = 'overwrite'
+  // copying into the folder the items already live in: make "name (2)" copies, don't ask about overwriting itself
+  const intoOwnDir = kind === 'copy' && sources.every((s) => isSamePath(parentOf(s) ?? '', destDir))
+  if (intoOwnDir) policy = 'rename'
+  else {
+    let conflicts: string[]
+    try {
+      conflicts = await api.fs.checkConflicts(sources, destDir)
+    } catch (e) {
+      await alert('確認できませんでした', (e as Error).message)
+      return false
+    }
+    if (conflicts.length) {
+      const c = await conflict(conflicts, destDir)
+      if (!c) return false
+      policy = c
+    }
+  }
+  const title = `${kind === 'copy' ? 'コピー' : '移動'}: ${sources.length} 項目 → ${baseName(destDir) || destDir}`
+  try {
+    const result = await runRequest({ id: uid(), kind, sources, destDir, policy }, title)
+    return !result.error && !result.cancelled
+  } catch {
+    return false
+  }
+}
+
+export async function trash(paths: string[]): Promise<boolean> {
+  if (!paths.length) return false
+  const label = paths.length === 1 ? `"${baseName(paths[0])}"` : `${paths.length} 項目`
+  if (!(await confirm('ごみ箱に移動', `${label} をごみ箱に移動しますか？`, 'ごみ箱へ'))) return false
+  try {
+    await api.fs.trash(paths)
+    return true
+  } catch (e) {
+    await alert('削除できませんでした', (e as Error).message)
+    return false
+  }
+}
+
+export async function removePermanent(paths: string[]): Promise<boolean> {
+  if (!paths.length) return false
+  const label = paths.length === 1 ? `"${baseName(paths[0])}"` : `${paths.length} 項目`
+  if (!(await confirm('完全に削除', `${label} を完全に削除します。この操作は元に戻せません。`, '完全に削除', true))) return false
+  try {
+    await api.fs.remove(paths)
+    return true
+  } catch (e) {
+    await alert('削除できませんでした', (e as Error).message)
+    return false
+  }
+}
+
+export async function copyToClipboard(paths: string[], cut: boolean): Promise<void> {
+  try {
+    await api.shell.copyFiles(paths, cut)
+  } catch (e) {
+    await alert('クリップボードに入れられませんでした', (e as Error).message)
+  }
+}
+
+export async function pasteInto(destDir: string): Promise<boolean> {
+  const clip = await api.shell.readFiles()
+  if (!clip.paths.length) return false
+  const ok = await copyOrMove(clip.cut ? 'move' : 'copy', clip.paths, destDir)
+  // a cut is one-shot: the moved files must not be pasted (and fail) a second time
+  if (ok && clip.cut) await api.shell.clearClipboard().catch(() => undefined)
+  return ok
+}

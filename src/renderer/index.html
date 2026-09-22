@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: file:; media-src file:; frame-src file: chrome-extension:; object-src 'none'" />
+    <title>Explore Me</title>
+  </head>
+  <body>
+    <div id="app">
+      <header id="titlebar">
+        <div class="brand"><span class="brand-mark"></span>Explore Me</div>
+        <div id="title" class="title-path"></div>
+        <div class="title-actions">
+          <button id="btn-preview" class="tbtn" title="プレビューパネル  Alt+P">
+            <svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M9.5 2.5v11"/><path d="M11 6.5h1.5M11 9h1.5"/></svg>
+          </button>
+          <button id="btn-layout" class="tbtn" title="1画面 / 2画面の切替  Ctrl+Shift+D">
+            <svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path class="divider" d="M8 2.5v11"/></svg>
+          </button>
+          <button id="btn-sync" class="tbtn" title="ペインの同期ナビゲーション  Ctrl+Shift+S">
+            <svg viewBox="0 0 16 16"><path d="M6.5 9.5 9.5 6.5"/><path d="M7 4.5 8.5 3a2.5 2.5 0 0 1 3.5 3.5L10.5 8"/><path d="M9 11.5 7.5 13A2.5 2.5 0 0 1 4 9.5L5.5 8"/></svg>
+          </button>
+          <button id="btn-hidden" class="tbtn" title="隠しファイルを表示 / 隠す  Ctrl+H">
+            <svg viewBox="0 0 16 16"><path d="M1 8s2.5-4.5 7-4.5S15 8 15 8s-2.5 4.5-7 4.5S1 8 1 8Z"/><circle cx="8" cy="8" r="2"/><path class="slash" d="M3 13 13 3"/></svg>
+          </button>
+          <button id="btn-help" class="tbtn" title="キーボードショートカット  F1">
+            <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M6 6.5a2 2 0 1 1 3 1.7c-.7.4-1 .8-1 1.6M8 12h.01"/></svg>
+          </button>
+        </div>
+      </header>
+      <div id="body">
+        <aside id="sidebar"></aside>
+        <main id="panes"><div id="splitter"></div></main>
+        <aside id="preview" hidden></aside>
+      </div>
+    </div>
+    <div id="toasts"></div>
+    <div id="help">
+      <div class="help-box">
+        <h2>キーボードショートカット</h2>
+        <div class="help-grid">
+        <h3>移動</h3>
+          <b>Enter / Backspace</b><span>開く / 上のフォルダーへ</span>
+          <b>Alt+← / Alt+→ / Alt+↑</b><span>戻る / 進む / 上へ</span>
+          <b>Alt+Home</b><span>ホームへ</span>
+          <b>Ctrl+L</b><span>パスを直接入力（Tab / ↑↓ で候補を補完。%ENV% や ~、相対パス可。ファイルならそれを開く）</span>
+          <b>Ctrl+Enter</b><span>フォルダーを反対側で開く / ファイルをプログラムから開く</span>
+          <b>Ctrl+Shift+Enter</b><span>フォルダーを新しいタブで開く</span>
+          <b>Ctrl+R</b><span>更新</span>
+        <h3>ペインとタブ</h3>
+          <b>Tab / Alt+1 / Alt+2</b><span>ペインの切替 / 左 / 右</span>
+          <b>Ctrl+U</b><span>左右のペインを入れ替え</span>
+          <b>Alt+O</b><span>反対側を同じフォルダーにする</span>
+          <b>Ctrl+Shift+D</b><span>1画面 / 2画面の切替</span>
+          <b>Ctrl+Shift+S</b><span>ペインの同期ナビゲーション（サブフォルダーへ入る / 上へ戻る操作に反対側が追従。同名がなければ通知）</span>
+          <b>Ctrl+T / Ctrl+W</b><span>新しいタブ（ホーム画面）を開く / 閉じる</span>
+          <b>Ctrl+D</b><span>今のフォルダーをお気に入りに追加 / 削除（サイドバーへのドロップでも）</span>
+          <b>Ctrl+S</b><span>選択項目を仮置きに入れる / 外す（サイドバーの「仮置き」からまとめて移動・コピー、ドラッグでも出せる）</span>
+          <b>Ctrl+Shift+T</b><span>閉じたタブを復元</span>
+          <b>Ctrl+Tab / Ctrl+PgDn / PgUp</b><span>次 / 前のタブ</span>
+          <b>Ctrl+1 〜 8 / Ctrl+9</b><span>N 番目のタブ / 最後のタブ</span>
+        <h3>絞り込みと検索</h3>
+          <b>文字キー</b><span>そのまま絞り込み（Esc で解除）</span>
+          <b>Ctrl+F</b><span>絞り込み欄へ</span>
+          <b>Ctrl+Shift+F</b><span>サブフォルダも含めた検索（Enter で実行、* ? 使用可）</span>
+          <b>Ctrl+Shift+1 〜 4</b><span>名前 / 種類 / サイズ / 更新日時で並べ替え（同じキーで昇降切替）</span>
+          <b>Ctrl+Shift+5 / 6 / 7</b><span>表示方法: 詳細 / 一覧 / アイコン（タブごとに保存）</span>
+          <b>列見出しを右クリック / 境界をドラッグ</b><span>列の表示切替（種類・サイズ・更新日時・作成日時・属性）/ 列幅の変更</span>
+          <b>Ctrl+H</b><span>隠しファイルの表示切替</span>
+        <h3>選択</h3>
+          <b>Shift+↑↓ / Shift+クリック</b><span>範囲選択</span>
+          <b>空白からドラッグ</b><span>四角で囲んで範囲選択（Ctrl で追加・解除、Esc で取消）</span>
+          <b>Ctrl+クリック / Space</b><span>選択の切替</span>
+          <b>Ctrl+A / Ctrl+Shift+A</b><span>全選択 / 選択解除</span>
+          <b>Ctrl+I</b><span>選択の反転</span>
+          <b>Alt+S</b><span>選択したフォルダーのサイズを集計（ステータスバーとサイズ列に表示）</span>
+        <h3>ファイル操作</h3>
+          <b>F5 / F6</b><span>選択項目を反対側へコピー / 移動</span>
+          <b>Ctrl+C / X / V</b><span>コピー / 切り取り / 貼り付け（エクスプローラーと共有）</span>
+          <b>F2</b><span>名前の変更（その場で編集、Tab で次へ）。複数選択なら連番・置換・前後追加のまとめて変更</span>
+          <b>F7 / Ctrl+Shift+N</b><span>新しいフォルダー</span>
+          <b>Ctrl+N</b><span>新しいファイル</span>
+          <b>Del / Shift+Del</b><span>ごみ箱へ / 完全に削除</span>
+          <b>Ctrl+Z / Ctrl+Y</b><span>元に戻す / やり直す（移動・コピー・名前変更・新規作成・圧縮・展開。ごみ箱は対象外）</span>
+          <b>右クリック</b><span>圧縮して zip にする / ここに展開 / 反対側のペインに展開（Windows 標準の tar.exe を使用）</span>
+          <b>ドラッグ</b><span>同じドライブ内は移動、別ドライブはコピー（Ctrl でコピー、Shift で移動）</span>
+        <h3>表示・連携</h3>
+          <b>F3 / Alt+P</b><span>プレビューパネル（画像・動画・音声・テキスト・PDF・Markdown。アイコン表示では動画のサムネイルも）</span>
+          <b>Ctrl+Shift+L</b><span>テーマの切替（システム → ライト → ダーク）</span>
+          <b>F4</b><span>プログラムから開く</span>
+          <b>Alt+Enter</b><span>プロパティ</span>
+          <b>Ctrl+Shift+C</b><span>パスをコピー</span>
+          <b>Ctrl+Shift+E</b><span>エクスプローラーで表示</span>
+          <b>Ctrl+`</b><span>ここでターミナルを開く</span>
+          <b>Shift+F10 / メニューキー</b><span>右クリックメニュー</span>
+          <b>F1</b><span>この一覧</span>
+        </div>
+        <p class="muted">F1 または Esc で閉じる</p>
+      </div>
+    </div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

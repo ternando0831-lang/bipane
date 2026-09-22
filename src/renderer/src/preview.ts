@@ -1,0 +1,183 @@
+import type { Entry } from '@shared/types'
+import { api } from './api'
+import { fileUrl, formatDate, formatSize, IMAGE_EXT, parentOf, VIDEO_EXT } from './format'
+import { iconEl } from './icons'
+import { folderSize, onSizeUpdate, requestSize } from './dirsize'
+import { renderMarkdown } from './markdown'
+
+const MARKDOWN_EXT = new Set(['.md', '.markdown'])
+const AUDIO_EXT = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac'])
+const TEXT_EXT = new Set([
+  '.txt', '.md', '.markdown', '.json', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.css', '.scss', '.html', '.htm',
+  '.xml', '.yml', '.yaml', '.toml', '.ini', '.cfg', '.conf', '.log', '.csv', '.tsv', '.bat', '.cmd', '.ps1', '.sh',
+  '.py', '.rb', '.php', '.java', '.kt', '.c', '.h', '.cpp', '.hpp', '.cs', '.go', '.rs', '.sql', '.env', '.gitignore',
+  '.editorconfig', '.svg', '.vue', '.svelte', '.lua', '.r', '.pl', '.swift', '.gradle', '.properties'
+])
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag)
+  if (cls) e.className = cls
+  if (text !== undefined) e.textContent = text
+  return e
+}
+
+export class Preview {
+  private head = el('div', 'pv-head')
+  private stage = el('div', 'pv-stage')
+  private meta = el('div', 'pv-meta')
+  private current: Entry | null = null
+  private seq = 0
+
+  constructor(private root: HTMLElement) {
+    root.append(this.head, this.stage, this.meta)
+    onSizeUpdate((p, s) => {
+      if (this.current?.isDir && this.current.path.toLowerCase() === p.toLowerCase()) {
+        this.sizeCell.textContent = `${formatSize(s.bytes)}${s.done ? '' : '…'}（ファイル ${s.files.toLocaleString()}、フォルダー ${s.dirs.toLocaleString()}）`
+      }
+    })
+  }
+  private sizeCell = el('div', 'pv-v')
+
+  get visible(): boolean {
+    return !this.root.hidden
+  }
+  setVisible(on: boolean): void {
+    this.root.hidden = !on
+    if (on) void this.show(this.current, true)
+    else this.releaseMedia()
+  }
+
+  /** Stop playback and drop the file handle before a media element leaves the DOM; otherwise the file
+   *  stays locked (delete / move fail with "使用中") and audio keeps playing invisibly. */
+  releaseMedia(): void {
+    for (const m of this.stage.querySelectorAll<HTMLMediaElement>('video, audio')) {
+      m.pause()
+      m.removeAttribute('src')
+      m.load()
+    }
+  }
+
+  async show(e: Entry | null, force = false): Promise<void> {
+    const same = !!e && !!this.current && e.path === this.current.path && e.mtime === this.current.mtime && e.size === this.current.size
+    if (!force && (same || (!e && !this.current))) return
+    this.current = e
+    if (!this.visible) return
+    const my = ++this.seq
+    this.releaseMedia()
+    this.head.replaceChildren()
+    this.stage.replaceChildren()
+    this.meta.replaceChildren()
+    if (!e) {
+      this.head.append(el('div', 'pv-name muted', 'プレビュー'))
+      this.stage.append(el('div', 'pv-empty', 'ファイルを選ぶとここにプレビューが出ます'))
+      return
+    }
+    // header: icon, name, size
+    this.head.append(iconEl(e), el('div', 'pv-name', e.name))
+    if (!e.isDir) this.head.append(el('span', 'pv-size', formatSize(e.size)))
+    const rows = el('div', 'pv-rows')
+    const addRow = (k: string, v: string): void => {
+      rows.append(el('div', 'pv-k', k), el('div', 'pv-v', v))
+    }
+    addRow('種類', e.isDir ? 'フォルダー' : e.ext ? e.ext.slice(1).toUpperCase() : 'ファイル')
+    addRow('更新', formatDate(e.mtime))
+    addRow('場所', e.path)
+    this.meta.append(rows)
+
+    if (e.isDir) {
+      this.stage.append(el('div', 'pv-empty', 'フォルダー'))
+      // size on demand: counting a big tree costs time, so it is a button until asked
+      const s = folderSize(e.path)
+      this.sizeCell = el('div', 'pv-v')
+      if (s) this.sizeCell.textContent = `${formatSize(s.bytes)}${s.done ? '' : '…'}（ファイル ${s.files.toLocaleString()}、フォルダー ${s.dirs.toLocaleString()}）`
+      else {
+        const btn = el('button', 'pv-btn', '計算する')
+        btn.addEventListener('click', () => {
+          requestSize(e.path)
+          this.sizeCell.textContent = '計算中…'
+        })
+        this.sizeCell.append(btn)
+      }
+      rows.append(el('div', 'pv-k', 'サイズ'), this.sizeCell)
+      return
+    }
+    if (IMAGE_EXT.has(e.ext)) {
+      const img = el('img', 'pv-image')
+      img.alt = e.name
+      img.src = fileUrl(e.path)
+      img.addEventListener('load', () => {
+        if (my === this.seq) addRow('寸法', `${img.naturalWidth} × ${img.naturalHeight}`)
+      })
+      img.addEventListener('error', () => {
+        if (my === this.seq) this.stage.replaceChildren(el('div', 'pv-empty', '画像を読み込めませんでした'))
+      })
+      img.addEventListener('dblclick', () => void api.shell.open(e.path))
+      this.stage.append(img)
+      return
+    }
+    if (VIDEO_EXT.has(e.ext) || AUDIO_EXT.has(e.ext)) {
+      const m = el(VIDEO_EXT.has(e.ext) ? 'video' : 'audio', 'pv-media') as HTMLMediaElement
+      m.controls = true
+      m.preload = 'metadata'
+      m.src = fileUrl(e.path)
+      this.stage.append(m)
+      return
+    }
+    if (e.ext === '.pdf') {
+      // Chromium's built-in viewer (webPreferences.plugins); the frame owns the keyboard while focused
+      const f = el('iframe', 'pv-pdf')
+      f.src = fileUrl(e.path) + '#toolbar=0'
+      f.tabIndex = -1
+      this.stage.append(f)
+      return
+    }
+    if (MARKDOWN_EXT.has(e.ext)) {
+      try {
+        const r = await api.fs.readHead(e.path, 256 * 1024)
+        if (my !== this.seq) return
+        const dir = parentOf(e.path) ?? ''
+        const rendered = renderMarkdown(r.text, {
+          resolve: (href) => fileUrl(dir + '\\' + href.replace(/\//g, '\\')),
+          onLink: (href) => {
+            if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) window.open(href) // main opens it in the browser
+            else void api.shell.open(dir + '\\' + href.replace(/\//g, '\\').replace(/#.*$/, ''))
+          }
+        })
+        const source = el('pre', 'pv-text', r.text)
+        source.hidden = true
+        this.stage.append(rendered, source)
+        if (r.truncated) this.stage.append(el('div', 'pv-more', '… 先頭 256 KB のみ表示'))
+        // ソース / 整形 toggle in the header
+        const toggle = el('button', 'pv-btn pv-toggle', 'ソース')
+        toggle.addEventListener('click', () => {
+          const raw = !source.hidden
+          source.hidden = raw
+          rendered.hidden = !raw
+          toggle.textContent = raw ? 'ソース' : '整形'
+        })
+        this.head.append(toggle)
+      } catch {
+        if (my === this.seq) this.stage.append(el('div', 'pv-empty', '読み込めませんでした'))
+      }
+      return
+    }
+    if (TEXT_EXT.has(e.ext) || !e.ext || e.size < 256 * 1024) {
+      try {
+        const r = await api.fs.readHead(e.path, 64 * 1024)
+        if (my !== this.seq) return
+        if (r.binary) {
+          this.stage.append(el('div', 'pv-empty', 'バイナリファイル'))
+          return
+        }
+        const pre = el('pre', 'pv-text', r.text)
+        this.stage.append(pre)
+        if (r.encoding && r.encoding !== 'UTF-8') addRow('文字コード', r.encoding)
+        if (r.truncated) this.stage.append(el('div', 'pv-more', '… 先頭 64 KB のみ表示'))
+      } catch {
+        if (my === this.seq) this.stage.append(el('div', 'pv-empty', '読み込めませんでした'))
+      }
+      return
+    }
+    this.stage.append(el('div', 'pv-empty', 'プレビューに対応していない形式です'))
+  }
+}

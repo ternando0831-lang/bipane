@@ -1,0 +1,206 @@
+export interface Entry {
+  name: string
+  path: string
+  isDir: boolean
+  isLink: boolean
+  hidden: boolean
+  size: number
+  mtime: number
+  /** creation time (ms); 0 when unknown */
+  birthtime: number
+  ext: string
+  /** Windows attribute letters present (subset of "RHSA"), from `attrib`. Empty for search hits. */
+  attrs: string
+}
+
+/** Result of `fs.stat` for a single path (null when missing). */
+export interface StatInfo {
+  isDir: boolean
+  size: number
+  mtime: number
+  birthtime: number
+}
+
+export interface DirListing {
+  path: string
+  entries: Entry[]
+  error?: string
+}
+
+export interface DriveInfo {
+  path: string
+  label: string
+  total: number
+  free: number
+}
+
+export interface QuickPlace {
+  name: string
+  path: string
+  kind: 'home' | 'desktop' | 'documents' | 'downloads' | 'pictures' | 'music' | 'videos'
+}
+
+/** A file the user opened recently (from the shell's Recent folder), for the home page. */
+export interface RecentFile {
+  name: string
+  path: string
+  isDir: boolean
+  /** when it was last opened (ms) */
+  at: number
+  ext: string
+}
+
+export type ConflictPolicy = 'overwrite' | 'skip' | 'rename'
+
+export interface OpRequest {
+  id: string
+  kind: 'copy' | 'move'
+  sources: string[]
+  destDir: string
+  policy: ConflictPolicy
+  /** Explicit target per source (parallel to `sources`); overrides `destDir` + basename. Used by undo/redo. */
+  targets?: string[]
+}
+
+/** What actually happened to one source. `dest` is the final path (after rename-on-conflict). */
+export interface OpResultItem {
+  src: string
+  dest: string
+  overwrote: boolean
+  skipped: boolean
+}
+
+export interface OpProgress {
+  id: string
+  done: number
+  total: number
+  current: string
+  finished: boolean
+  /** Fatal error: nothing (more) was attempted. */
+  error?: string
+  /** Per-item failures; the rest of the operation continued. */
+  errors?: string[]
+  cancelled?: boolean
+  results?: OpResultItem[]
+}
+
+export interface SearchRequest {
+  id: string
+  root: string
+  query: string
+  maxResults: number
+  /** Descend into hidden / dot-directories too. */
+  includeHidden: boolean
+}
+
+export interface SearchBatch {
+  id: string
+  hits: Entry[]
+}
+
+export interface SearchDone {
+  id: string
+  scanned: number
+  truncated: boolean
+  error?: string
+}
+
+/** Progress / result of a folder-size computation (`fs.dirSize`). */
+export interface DirSizeProgress {
+  id: string
+  path: string
+  bytes: number
+  files: number
+  dirs: number
+  done: boolean
+  error?: string
+}
+
+export interface ClipboardFiles {
+  paths: string[]
+  cut: boolean
+}
+
+export interface ExploreApi {
+  fs: {
+    list(path: string): Promise<DirListing>
+    drives(): Promise<DriveInfo[]>
+    places(): Promise<QuickPlace[]>
+    /** Recently opened files (Windows Recent shortcuts), newest first. */
+    recentFiles(limit: number): Promise<RecentFile[]>
+    exists(path: string): Promise<boolean>
+    stat(path: string): Promise<StatInfo | null>
+    /** Names only (no stat / attrib): for path completion. Capped at 3000. */
+    listNames(dir: string): Promise<Array<{ name: string; isDir: boolean }>>
+    /** Expand %ENV%, ~, relative segments against `base`; say what the result is. */
+    resolve(input: string, base: string): Promise<{ path: string; kind: 'dir' | 'file' | 'missing' }>
+    /** First `maxBytes` of a file as text (UTF-8 / UTF-16 BOM / Shift_JIS auto-detected). */
+    readHead(path: string, maxBytes: number): Promise<{ text: string; truncated: boolean; binary: boolean; encoding: string }>
+    mkdir(path: string): Promise<void>
+    createFile(path: string): Promise<void>
+    rename(from: string, to: string): Promise<void>
+    trash(paths: string[]): Promise<void>
+    remove(paths: string[]): Promise<void>
+    checkConflicts(sources: string[], destDir: string): Promise<string[]>
+    run(req: OpRequest): Promise<void>
+    cancel(id: string): Promise<void>
+    watch(path: string): Promise<void>
+    unwatch(path: string): Promise<void>
+    onProgress(cb: (p: OpProgress) => void): () => void
+    onChanged(cb: (dir: string) => void): () => void
+    /** Total size of a folder tree, reported incrementally; cancel with `fs.cancel(id)`. */
+    dirSize(req: { id: string; path: string }): Promise<void>
+    onDirSize(cb: (p: DirSizeProgress) => void): () => void
+  }
+  search: {
+    start(req: SearchRequest): Promise<void>
+    cancel(id: string): Promise<void>
+    onBatch(cb: (b: SearchBatch) => void): () => void
+    onDone(cb: (d: SearchDone) => void): () => void
+  }
+  icon: {
+    /** Shell icon as a data URL. `large` = 48px (icon view), otherwise 32px. */
+    get(path: string, isDir?: boolean, large?: boolean): Promise<string>
+  }
+  shell: {
+    open(path: string): Promise<string>
+    openWith(path: string): Promise<void>
+    showInExplorer(path: string): Promise<void>
+    properties(path: string): Promise<void>
+    openTerminal(dir: string): Promise<void>
+    copyFiles(paths: string[], cut: boolean): Promise<void>
+    readFiles(): Promise<ClipboardFiles>
+    clearClipboard(): Promise<void>
+    copyText(text: string): Promise<void>
+    /** Resolve a `.lnk`; null when it is not a shortcut or cannot be read. */
+    readShortcut(path: string): Promise<{ target: string; isDir: boolean } | null>
+    startDrag(paths: string[]): void
+  }
+  win: {
+    minimize(): void
+    toggleMaximize(): void
+    close(): void
+    isMaximized(): Promise<boolean>
+    onMaximized(cb: (max: boolean) => void): () => void
+    /** Recolor the native caption buttons and window background to match the renderer theme. */
+    setTheme(dark: boolean): void
+    /** Whether the OS currently prefers dark colors. */
+    systemDark(): Promise<boolean>
+    onSystemTheme(cb: (dark: boolean) => void): () => void
+  }
+  /** Absolute paths of dropped files. Pass an array of File — a FileList turns into `{}` across the bridge. */
+  archive: {
+    /** Create `out` (a .zip) from `sources` with Windows' bsdtar; progress on `fs:progress`, cancel via `fs.cancel`. */
+    zip(req: { id: string; sources: string[]; out: string }): Promise<void>
+    /** Top-level entry names and total entry count of a zip. */
+    list(zip: string): Promise<{ names: string[]; count: number }>
+    unzip(req: { id: string; zip: string; destDir: string; overwrite: boolean }): Promise<void>
+  }
+  app: {
+    /** Path passed on the command line of this launch (consumed once), or null. */
+    launchPath(): Promise<string | null>
+    /** A second launch of the app asked us to open this path. */
+    onOpenPath(cb: (p: string) => void): () => void
+  }
+  pathsFromFiles(files: File[]): string[]
+}

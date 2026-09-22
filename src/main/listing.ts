@@ -1,0 +1,264 @@
+import { promises as fs, Dirent } from 'node:fs'
+import path from 'node:path'
+import { app, shell } from 'electron'
+import { execFile } from 'node:child_process'
+import type { DirListing, DriveInfo, Entry, QuickPlace, RecentFile } from '@shared/types'
+
+const HIDDEN_NAMES = new Set([
+  '$recycle.bin',
+  'system volume information',
+  'desktop.ini',
+  'thumbs.db',
+  '$windows.~bt',
+  '$windows.~ws',
+  'recovery',
+  'config.msi',
+  'dumpstack.log.tmp',
+  'pagefile.sys',
+  'hiberfil.sys',
+  'swapfile.sys'
+])
+
+export function isHiddenName(name: string): boolean {
+  return name.startsWith('.') || HIDDEN_NAMES.has(name.toLowerCase())
+}
+
+export async function entryFromDirent(dir: string, d: Dirent): Promise<Entry | null> {
+  const full = path.join(dir, d.name)
+  let isDir = d.isDirectory()
+  const isLink = d.isSymbolicLink()
+  let size = 0
+  let mtime = 0
+  let birthtime = 0
+  try {
+    const st = await fs.stat(full)
+    isDir = st.isDirectory()
+    size = isDir ? 0 : st.size
+    mtime = st.mtimeMs
+    birthtime = st.birthtimeMs
+  } catch {
+    // broken links, locked / over-long paths: keep what the dirent told us rather than hiding the entry
+  }
+  const ext = isDir ? '' : path.extname(d.name).toLowerCase()
+  return { name: d.name, path: full, isDir, isLink, hidden: isHiddenName(d.name), size, mtime, birthtime, ext, attrs: '' }
+}
+
+const ATTRIB_EXE = path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'attrib.exe')
+// "A  SH        C:\dir\name": flag letters, whitespace, then a path starting with a drive or UNC prefix.
+// The flag field's width differs between Windows versions, so anchor on the path instead of a column.
+const ATTRIB_LINE = /^([A-Z ]*?)\s+((?:[A-Za-z]:\\|\\\\).*)$/
+
+/** Windows attribute letters per name (lower-cased), via attrib.exe — invoked directly, never through cmd.exe,
+ *  so folder names containing `&` `%` `^` can't be parsed as commands. */
+function attrFlags(dir: string): Promise<Map<string, string>> {
+  return new Promise((resolve) => {
+    const pattern = dir.endsWith('\\') ? dir + '*' : dir + '\\*'
+    execFile(
+      ATTRIB_EXE,
+      ['/D', pattern],
+      { timeout: 4000, windowsHide: true, maxBuffer: 32 * 1024 * 1024 },
+      (err, stdout) => {
+        const out = new Map<string, string>()
+        if (!err && stdout) {
+          for (const line of stdout.split(/\r?\n/)) {
+            const m = ATTRIB_LINE.exec(line)
+            if (!m) continue
+            const flags = m[1].replace(/\s+/g, '')
+            const full = m[2].replace(/\s+$/, '')
+            if (flags) out.set(path.basename(full).toLowerCase(), flags)
+          }
+        }
+        resolve(out)
+      }
+    )
+  })
+}
+
+export async function listDir(dir: string): Promise<DirListing> {
+  try {
+    const flagsP = attrFlags(dir)
+    const dirents = await fs.readdir(dir, { withFileTypes: true })
+    const entries: Entry[] = []
+    // stat in chunks so huge folders don't spawn tens of thousands of concurrent handles
+    const CHUNK = 256
+    for (let i = 0; i < dirents.length; i += CHUNK) {
+      const part = await Promise.all(dirents.slice(i, i + CHUNK).map((d) => entryFromDirent(dir, d)))
+      for (const e of part) if (e) entries.push(e)
+    }
+    const flags = await flagsP
+    if (flags.size) {
+      for (const e of entries) {
+        const f = flags.get(e.name.toLowerCase())
+        if (!f) continue
+        e.attrs = ['R', 'H', 'S', 'A'].filter((c) => f.includes(c)).join('')
+        if (f.includes('H')) e.hidden = true
+      }
+    }
+    return { path: dir, entries }
+  } catch (err) {
+    return { path: dir, entries: [], error: describeError(err) }
+  }
+}
+
+export function describeError(err: unknown): string {
+  const e = err as NodeJS.ErrnoException
+  switch (e?.code) {
+    case 'ENOENT':
+      return 'パスが見つかりません'
+    case 'EACCES':
+    case 'EPERM':
+      return 'アクセスが拒否されました'
+    case 'EBUSY':
+      return 'ファイルが使用中です'
+    case 'EEXIST':
+      return '同じ名前が既に存在します'
+    case 'ENOTEMPTY':
+      return 'フォルダが空ではありません'
+    case 'EINVAL':
+      return '名前または引数が正しくありません'
+    case 'ENOTDIR':
+      return 'フォルダではありません'
+    case 'EISDIR':
+      return 'フォルダです'
+    case 'ENOSPC':
+      return '空き容量が足りません'
+    case 'EXDEV':
+      return 'ドライブをまたぐ操作に失敗しました'
+    default:
+      return e?.message ?? String(err)
+  }
+}
+
+const DRIVE_TYPE_LABEL: Record<number, string> = {
+  2: 'リムーバブル ディスク',
+  3: 'ローカル ディスク',
+  4: 'ネットワーク ドライブ',
+  5: 'CD ドライブ',
+  6: 'RAM ディスク'
+}
+
+let driveCache: { at: number; drives: DriveInfo[] } | null = null
+
+export async function listDrives(): Promise<DriveInfo[]> {
+  if (driveCache && Date.now() - driveCache.at < 15_000) return driveCache.drives
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
+  const present = (
+    await Promise.all(
+      letters.map(async (l) => {
+        const p = `${l}:\\`
+        try {
+          await fs.access(p)
+          return p
+        } catch {
+          return null
+        }
+      })
+    )
+  ).filter((p): p is string => !!p)
+
+  const info = new Map<string, { label: string; total: number; free: number }>()
+  try {
+    const json = await runPowerShell(
+      "Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID,VolumeName,Size,FreeSpace,DriveType | ConvertTo-Json -Compress"
+    )
+    const parsed = JSON.parse(json || '[]')
+    const arr = Array.isArray(parsed) ? parsed : [parsed]
+    for (const d of arr) {
+      info.set(`${d.DeviceID}\\`, {
+        label: d.VolumeName || DRIVE_TYPE_LABEL[Number(d.DriveType)] || 'ローカル ディスク',
+        total: Number(d.Size) || 0,
+        free: Number(d.FreeSpace) || 0
+      })
+    }
+  } catch {
+    // labels are optional
+  }
+  const drives = present.map((p) => {
+    const i = info.get(p)
+    return { path: p, label: i?.label || 'ローカル ディスク', total: i?.total ?? 0, free: i?.free ?? 0 }
+  })
+  driveCache = { at: Date.now(), drives }
+  return drives
+}
+
+/** Run a PowerShell snippet. Any error record (not only a non-zero exit) rejects with its message. */
+export function runPowerShell(script: string, timeout = 10_000): Promise<string> {
+  // PowerShell 5.1 writes stdout in the OEM code page (cp932 here); force UTF-8 so Japanese names survive
+  const wrapped = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; try { ${script} } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }`
+  return new Promise((resolve, reject) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', wrapped],
+      { timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (err) reject(new Error(String(stderr).trim() || err.message))
+        else resolve(stdout.trim())
+      }
+    )
+  })
+}
+
+/**
+ * Files opened recently, from the shell's Recent folder (`%APPDATA%\Microsoft\Windows\Recent\*.lnk`).
+ * Shortcut targets that no longer exist are dropped; sorted by the shortcut's time, newest first.
+ */
+export async function recentFiles(limit: number): Promise<RecentFile[]> {
+  const dir = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Recent')
+  let names: string[]
+  try {
+    names = (await fs.readdir(dir)).filter((n) => n.toLowerCase().endsWith('.lnk'))
+  } catch {
+    return []
+  }
+  const stamped = await Promise.all(
+    names.map(async (n) => {
+      try {
+        return { name: n, at: (await fs.stat(path.join(dir, n))).mtimeMs }
+      } catch {
+        return null
+      }
+    })
+  )
+  const ordered = stamped.filter((x): x is { name: string; at: number } => !!x).sort((a, b) => b.at - a.at)
+  const out: RecentFile[] = []
+  const seen = new Set<string>()
+  for (const s of ordered) {
+    if (out.length >= limit) break
+    let target: string
+    try {
+      target = shell.readShortcutLink(path.join(dir, s.name)).target
+    } catch {
+      continue
+    }
+    if (!target || !/^[A-Za-z]:\\/.test(target) || seen.has(target.toLowerCase())) continue
+    try {
+      const st = await fs.stat(target)
+      seen.add(target.toLowerCase())
+      const isDir = st.isDirectory()
+      out.push({ name: path.basename(target), path: target, isDir, at: s.at, ext: isDir ? '' : path.extname(target).toLowerCase() })
+    } catch {
+      /* target gone */
+    }
+  }
+  return out
+}
+
+export function quickPlaces(): QuickPlace[] {
+  const get = (k: Parameters<typeof app.getPath>[0]): string | null => {
+    try {
+      return app.getPath(k)
+    } catch {
+      return null
+    }
+  }
+  const items: Array<[QuickPlace['kind'], string, string | null]> = [
+    ['home', 'ホーム', get('home')],
+    ['desktop', 'デスクトップ', get('desktop')],
+    ['documents', 'ドキュメント', get('documents')],
+    ['downloads', 'ダウンロード', get('downloads')],
+    ['pictures', 'ピクチャ', get('pictures')],
+    ['music', 'ミュージック', get('music')],
+    ['videos', 'ビデオ', get('videos')]
+  ]
+  return items.filter(([, , p]) => !!p).map(([kind, name, p]) => ({ kind, name, path: p! }))
+}
