@@ -3,6 +3,8 @@ import type { Entry } from '@shared/types'
 import type { SortKey } from './format'
 import { uid } from './format'
 import { langSetting } from './lang'
+import { remapLabels } from './labels'
+import { remapWorkspaces } from './workspaces'
 
 /** How a folder is laid out: detail rows, compact multi-column list, or a thumbnail grid (medium / large). */
 export type ViewMode = 'details' | 'list' | 'icons' | 'large'
@@ -33,7 +35,17 @@ export interface Tab {
   /** the filter box is in "search subfolders" mode for this tab */
   searchMode: boolean
   /** search mode: results shown instead of the directory listing */
-  search: { id: string; query: string; running: boolean; hits: Entry[]; scanned: number; truncated: boolean; error?: string } | null
+  search: {
+    id: string
+    query: string
+    running: boolean
+    hits: Entry[]
+    scanned: number
+    truncated: boolean
+    error?: string
+    /** 'list': not a search but a gathered list in the same place (カラーラベル); the status line says so */
+    kind?: 'search' | 'list'
+  } | null
   /** bumps on every load request; a response for an older request is dropped */
   loadSeq: number
   /** the next load picks the folder's own view (remembered, else guessed from its contents) */
@@ -220,6 +232,8 @@ export function remapPath(from: string, to: string): void {
   settings.tray = settings.tray.map(fix)
   settings.recent = settings.recent.map(fix)
   settings.favorites = settings.favorites.map((f) => ({ ...f, path: fix(f.path) }))
+  remapLabels(from, to)
+  remapWorkspaces(from, to)
 }
 
 export interface PersistedTab {
@@ -242,6 +256,10 @@ export interface PersistedState {
   folderViews?: Record<string, ViewMode>
   startup?: StartupMode
   lang?: LangSetting
+  /** カラーラベル: [path, color] pairs (labels.ts sanitizes) */
+  labels?: unknown
+  /** ワークスペース (workspaces.ts sanitizes) */
+  workspaces?: unknown
 }
 
 function sanitizeFolderViews(v: unknown): Record<string, ViewMode> {
@@ -312,7 +330,9 @@ export function loadPersisted(): PersistedState | null {
       syncNav: !!s.syncNav,
       folderViews: sanitizeFolderViews(s.folderViews),
       startup: s.startup === 'restore' ? 'restore' : 'home',
-      lang: s.lang === 'ja' || s.lang === 'en' ? s.lang : 'auto'
+      lang: s.lang === 'ja' || s.lang === 'en' ? s.lang : 'auto',
+      labels: s.labels,
+      workspaces: s.workspaces
     }
   } catch {
     return null

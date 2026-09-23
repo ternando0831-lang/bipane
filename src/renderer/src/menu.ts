@@ -9,6 +9,8 @@ export interface MenuItem {
   /** 16px line icon (SVG path in a 16×16 box) in the icon column */
   icon?: string
   action?: () => void
+  /** a row of color dots instead of a command (カラーラベル); `on` marks the current one */
+  swatches?: Array<{ color: string; title: string; on?: boolean; action: () => void }>
 }
 
 /** A row of icon-only commands across the top of the menu (Windows 11: 切り取り / コピー / 名前の変更 / 削除). */
@@ -39,7 +41,7 @@ function onDocDown(ev: MouseEvent): void {
 
 function onDocKey(ev: KeyboardEvent): void {
   if (!current) return
-  const items = Array.from(current.querySelectorAll<HTMLElement>('.menu-item:not(.disabled), .menu-iconbtn:not(:disabled)'))
+  const items = Array.from(current.querySelectorAll<HTMLElement>('.menu-item:not(.disabled), .menu-iconbtn:not(:disabled), .menu-swatch'))
   const idx = items.findIndex((i) => i.classList.contains('hover'))
   if (ev.key === 'Escape') {
     closeMenu()
@@ -105,6 +107,30 @@ export function showMenu(x: number, y: number, items: MenuItem[], iconRow?: Menu
   for (const it of items) {
     if (it.separator) {
       m.append(Object.assign(document.createElement('div'), { className: 'menu-sep' }))
+      continue
+    }
+    if (it.swatches) {
+      // a row of color dots (カラーラベル): the label on the left, one round button per color
+      const row = document.createElement('div')
+      row.className = 'menu-swatches'
+      if (hasIcons) row.append(Object.assign(document.createElement('span'), { className: 'menu-icon' }))
+      row.append(Object.assign(document.createElement('span'), { className: 'menu-label', textContent: it.label ?? '' }))
+      for (const s of it.swatches) {
+        const b = document.createElement('button')
+        b.className = 'menu-swatch' + (s.on ? ' on' : '')
+        b.title = s.title
+        b.style.setProperty('--sw', s.color)
+        b.addEventListener('click', () => {
+          closeMenu()
+          s.action()
+        })
+        b.addEventListener('mouseenter', () => {
+          m.querySelectorAll('.hover').forEach((e) => e.classList.remove('hover'))
+          b.classList.add('hover')
+        })
+        row.append(b)
+      }
+      m.append(row)
       continue
     }
     const row = document.createElement('div')

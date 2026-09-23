@@ -5,9 +5,13 @@ import { HOME_PATH, isInsideOf, isSamePath, joinPath, stubEntry } from './format
 import { iconEl } from './icons'
 import { showMenu, type MenuItem } from './menu'
 import { dropEffectFor } from './pane'
-import { prompt } from './dialog'
+import { confirm, prompt } from './dialog'
 import { settings } from './state'
 import type { TrayPanel } from './tray'
+import { LABEL_COLORS, LABEL_HEX, LABEL_NAME, labelCounts, onLabelsChanged, type LabelColor } from './labels'
+import { deleteWorkspace, onWorkspacesChanged, renameWorkspace, workspaces, workspaceSummary } from './workspaces'
+
+const ICON_SPACE = 'M2 4.5h8.5v7H2zM5.5 2.5H14v7h-1.5'
 
 export type NavWhere = 'active' | 'other' | 'tab'
 
@@ -20,6 +24,12 @@ export interface SidebarHost {
   /** favorites were edited here: persist and re-render whatever else shows them */
   listsChanged(): void
   tray: TrayPanel
+  /** ワークスペース: open one (replaces the tabs), save the current tabs as a new one / over an existing one */
+  openWorkspace(id: string): void
+  saveWorkspace(): void
+  overwriteWorkspace(id: string): void
+  /** カラーラベル: list every item with this color in the active pane */
+  showLabel(color: LabelColor): void
 }
 
 export const PLACE_ICONS: Record<QuickPlace['kind'], string> = {
@@ -91,7 +101,11 @@ export class Sidebar {
     private root: HTMLElement,
     private host: SidebarHost
   ) {
-    root.append(this.top, el('side-sep'), this.pinned, el('side-sep'), this.tree, el('side-sep'), host.tray.root)
+    root.append(this.top, el('side-sep'), this.pinned, el('side-sep'), this.tree, el('side-sep'), this.spaces, this.labelGroup, host.tray.root)
+    this.renderWorkspaces()
+    this.renderLabels()
+    onWorkspacesChanged(() => this.renderWorkspaces())
+    onLabelsChanged(() => this.renderLabels())
     this.top.append(this.item(t('ホーム'), HOME_PATH, icon(PLACE_ICONS.home)))
     // dropping folders on the pinned list pins them
     this.pinned.addEventListener('dragover', (e) => {
@@ -270,6 +284,89 @@ export class Sidebar {
 
   /** Recently visited folders are on the home page only; kept for callers that redraw every list. */
   renderRecent(): void {}
+
+  private spaces = el('side-group side-spaces')
+  private labelGroup = el('side-group side-labels')
+
+  /** A row that runs something instead of opening a folder (workspaces, labels). */
+  private actionItem(label: string, ic: Element, run: () => void, opts: { sub?: string; menu?: MenuItem[]; title?: string } = {}): HTMLElement {
+    const row = document.createElement('div')
+    row.className = 'side-item'
+    if (opts.title) row.title = opts.title
+    const text = el('side-text')
+    text.append(el('side-label', label))
+    if (opts.sub) text.append(el('side-sub', opts.sub))
+    row.append(ic, text)
+    row.addEventListener('click', run)
+    if (opts.menu) {
+      const menu = opts.menu
+      row.addEventListener('contextmenu', (e) => {
+        e.preventDefault()
+        showMenu(e.clientX, e.clientY, menu)
+      })
+    }
+    return row
+  }
+
+  /** ワークスペース: the saved tab sets, most recently used first, and a + to save the current one. */
+  renderWorkspaces(): void {
+    const head = el('side-head side-head-row')
+    head.append(el('side-head-text', t('ワークスペース')))
+    const add = document.createElement('button')
+    add.className = 'side-head-btn'
+    add.title = t('今のタブをワークスペースとして保存')
+    add.append(icon('M8 3v10M3 8h10'))
+    add.addEventListener('click', () => this.host.saveWorkspace())
+    head.append(add)
+    const rows: HTMLElement[] = [head]
+    for (const w of workspaces()) {
+      rows.push(
+        this.actionItem(w.name, icon(ICON_SPACE), () => this.host.openWorkspace(w.id), {
+          sub: workspaceSummary(w),
+          title: w.panes.flatMap((p) => p.tabs).join('\n'),
+          menu: [
+            { label: t('開く'), action: () => this.host.openWorkspace(w.id) },
+            { label: t('今のタブで上書き'), action: () => this.host.overwriteWorkspace(w.id) },
+            {
+              label: t('名前の変更…'),
+              action: () =>
+                void prompt(t('ワークスペースの名前'), w.name).then((n) => {
+                  if (n?.trim()) renameWorkspace(w.id, n.trim())
+                })
+            },
+            { separator: true },
+            {
+              label: t('削除'),
+              danger: true,
+              action: () =>
+                void confirm(t('ワークスペースを削除'), t('「{name}」を削除しますか？（フォルダーやファイルは消えません）', { name: w.name }), t('削除'), true).then(
+                  (ok) => ok && deleteWorkspace(w.id)
+                )
+            }
+          ]
+        })
+      )
+    }
+    if (!workspaces().length) rows.push(el('side-hint', t('今開いているタブ一式に名前を付けて保存し、あとで丸ごと開き直せます')))
+    this.spaces.replaceChildren(...rows)
+  }
+
+  /** カラーラベル: one row per color in use, with its count. Hidden while nothing is labeled. */
+  renderLabels(): void {
+    const counts = labelCounts()
+    const used = LABEL_COLORS.filter((c) => counts[c] > 0)
+    this.labelGroup.hidden = !used.length
+    if (!used.length) return this.labelGroup.replaceChildren()
+    const rows: HTMLElement[] = [el('side-head', t('ラベル'))]
+    for (const c of used) {
+      const dot = el('side-swatch')
+      dot.style.setProperty('--sw', LABEL_HEX[c])
+      const row = this.actionItem(LABEL_NAME[c], dot, () => this.host.showLabel(c), { title: t('{name} のラベルが付いた項目', { name: LABEL_NAME[c] }) })
+      row.append(el('side-count', String(counts[c])))
+      rows.push(row)
+    }
+    this.labelGroup.replaceChildren(...rows)
+  }
 
   /** Pinned folders that no longer exist get dimmed (not removed: a network drive may just be offline). */
   private markMissing(group: HTMLElement): void {

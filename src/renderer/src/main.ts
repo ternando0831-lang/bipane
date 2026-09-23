@@ -11,7 +11,18 @@ import { Sidebar } from './sidebar'
 import { baseName, HOME_PATH, isHomePath, isInsideOf, isSameFolderTransfer, isSamePath, joinPath, parentOf, sameVolume, transferProblem } from './format'
 import { isFavorite, loadPersisted, newTab, noteRecent, remapPath, rememberFolderView, savePersisted, settings, toggleFavorite, type ViewMode } from './state'
 import { settingsDialog } from './settings-dialog'
-import { alert, infoToast } from './dialog'
+import { alert, confirm, infoToast, prompt } from './dialog'
+import { exportLabels, importLabels, onLabelsChanged } from './labels'
+import {
+  exportWorkspaces,
+  findWorkspace,
+  importWorkspaces,
+  onWorkspacesChanged,
+  saveWorkspace,
+  touchWorkspace,
+  workspaces,
+  type Workspace
+} from './workspaces'
 import { redo, undo } from './undo'
 import { TrayPanel } from './tray'
 import { CommandBar } from './commandbar'
@@ -175,7 +186,13 @@ function commandContext(): CommandContext {
     toggleFavorite: doToggleFavorite,
     revealInNav: (p) => void sidebar.reveal(p),
     places: () => sidebar.placesList,
-    drives: () => sidebar.driveList
+    drives: () => sidebar.driveList,
+    saveWorkspace: () => void saveCurrentWorkspace(),
+    openWorkspace,
+    showLabel: (col) => {
+      const p = active()
+      void p.showLabelled(col).then(() => p.focus())
+    }
   }
 }
 function showPalette(): void {
@@ -381,7 +398,9 @@ function persist(): void {
     syncNav: settings.syncNav,
     folderViews: settings.folderViews,
     startup: settings.startup,
-    lang: settings.lang
+    lang: settings.lang,
+    labels: exportLabels(),
+    workspaces: exportWorkspaces()
   })
 }
 
@@ -425,6 +444,10 @@ async function boot(): Promise<void> {
   settings.folderViews = saved?.folderViews ?? {}
   settings.startup = saved?.startup ?? 'home'
   settings.lang = saved?.lang ?? 'auto'
+  importLabels(saved?.labels)
+  importWorkspaces(saved?.workspaces)
+  sidebar.renderLabels()
+  sidebar.renderWorkspaces()
   // a reload for a language switch brings the same tabs back whatever the startup setting says
   const relaunch = sessionStorage.getItem(RELOAD_KEY) === '1'
   sessionStorage.removeItem(RELOAD_KEY)
@@ -558,7 +581,68 @@ const sidebar = new Sidebar(sideEl, {
     })
   },
   listsChanged,
-  tray
+  tray,
+  openWorkspace: (id) => openWorkspace(id),
+  saveWorkspace: () => void saveCurrentWorkspace(),
+  overwriteWorkspace: (id) => {
+    const w = findWorkspace(id)
+    if (w) saveWorkspace(w.name, snapshot())
+    infoToast(t('ワークスペースを上書きしました: {name}', { name: w?.name ?? '' }))
+  },
+  showLabel: (c) => {
+    const p = active()
+    void p.showLabelled(c).then(() => p.focus())
+  }
+})
+
+// ---- ワークスペース ----
+/** the window's tab set, as a workspace holds it */
+function snapshot(): Omit<Workspace, 'id' | 'name' | 'at'> {
+  return {
+    panes: panes.map((p) => ({ tabs: p.tabs.map((t) => t.path), active: p.active })),
+    activePane: activeIndex,
+    single,
+    splitRatio
+  }
+}
+async function saveCurrentWorkspace(): Promise<void> {
+  // a name to start from: the folder the active pane shows
+  const cur = active().tab.path
+  const name = await prompt(t('ワークスペースとして保存'), isHomePath(cur) ? t('ワークスペース') : baseName(cur) || cur)
+  if (!name?.trim()) return
+  const existing = workspaces().find((w) => w.name.toLowerCase() === name.trim().toLowerCase())
+  if (existing && !(await confirm(t('同じ名前のワークスペースがあります'), t('「{name}」を今のタブで上書きしますか？', { name: existing.name }), t('上書き')))) return
+  saveWorkspace(name.trim(), snapshot())
+  infoToast(t('ワークスペースを保存しました: {name}', { name: name.trim() }))
+}
+/** Replace the tabs of both panes with the workspace's (a folder that is gone opens and shows why). */
+function openWorkspace(id: string): void {
+  const w = findWorkspace(id)
+  if (!w) return
+  for (const i of [0, 1] as const) {
+    const p = panes[i]
+    for (const tab of p.tabs) if (tab.search?.running) void api.search.cancel(tab.search.id)
+    const paths = w.panes[i]?.tabs.length ? w.panes[i].tabs : [HOME_PATH]
+    p.saveScroll()
+    p.tabs = paths.map((x) => newTab(x))
+    p.switchTab(Math.min(Math.max(0, w.panes[i]?.active ?? 0), p.tabs.length - 1), null)
+    for (const tab of p.tabs) void p.load(tab, tab !== p.tab)
+  }
+  splitRatio = w.splitRatio
+  applySplit()
+  setSingle(w.single)
+  host.activate(panes[w.single ? 0 : w.activePane])
+  active().focus()
+  touchWorkspace(id)
+  infoToast(t('ワークスペースを開きました: {name}', { name: w.name }))
+}
+onWorkspacesChanged(() => {
+  persist()
+  for (const p of panes) p.refreshHome()
+})
+onLabelsChanged(() => {
+  persist()
+  for (const p of panes) if (!p.isHome) p.renderList()
 })
 
 // pinned, parked and recent paths follow whatever moved them: a drag or paste (and the undo of one), a rename's

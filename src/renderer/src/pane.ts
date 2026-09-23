@@ -55,6 +55,7 @@ import {
 } from './state'
 import { pushUndo, redoLabel, undoLabel } from './undo'
 import { batchRenameDialog, type RenamePair } from './rename-dialog'
+import { commonLabel, forgetLabels, LABEL_COLORS, LABEL_HEX, LABEL_NAME, labeledPaths, labelOf, setLabel, type LabelColor } from './labels'
 import { cancelSize, folderSize, onSizeUpdate, requestSize } from './dirsize'
 import { pruneThumbs, shellThumb, thumbKey, videoThumb } from './thumbs'
 
@@ -1588,6 +1589,7 @@ export class PaneView {
     if (!ok) return
     this.forgetHits(paths)
     this.host.other(this).forgetHits(paths)
+    forgetLabels(paths)
     await this.afterOp(t, dir, () => {
       this.selectOnly(Math.min(i, this.view.length - 1))
       this.focus()
@@ -2011,6 +2013,20 @@ export class PaneView {
         shortcut: 'Ctrl+S',
         action: () => this.host.trayToggle(this.selectedPaths)
       },
+      (() => {
+        // カラーラベル: one dot per color; the current one again takes it off
+        const paths = this.selectedPaths
+        const cur = commonLabel(paths)
+        return {
+          label: t('ラベル'),
+          swatches: LABEL_COLORS.map((c) => ({
+            color: LABEL_HEX[c],
+            title: cur === c ? t('ラベルを外す') : LABEL_NAME[c],
+            on: cur === c,
+            action: () => setLabel(paths, cur === c ? null : c)
+          }))
+        }
+      })(),
       ...(one && one.isDir
         ? [{ label: isFavorite(one.path) ? t('ピン留めを外す') : t('ナビゲーションにピン留め'), icon: G.star, action: () => this.host.toggleFavorite(one.path) }]
         : []),
@@ -2325,6 +2341,56 @@ export class PaneView {
     return row
   }
 
+  /** The カラーラベル dot at the start of the name (kept up to date on every render: a Map lookup per visible row). */
+  private applyLabel(row: HTMLElement, e: Entry): void {
+    const c = labelOf(e.path)
+    let dot = row.querySelector<HTMLElement>('.lbl')
+    if (!c) {
+      dot?.remove()
+      return
+    }
+    if (!dot) {
+      dot = h('span', 'lbl')
+      row.querySelector('.name')?.prepend(dot)
+    }
+    if (dot.dataset['c'] !== c) {
+      dot.dataset['c'] = c
+      dot.title = LABEL_NAME[c]
+    }
+  }
+  /** カラーラベル: every item with this color, wherever it lives, as a result list in this tab (Esc returns). */
+  async showLabelled(color: LabelColor): Promise<void> {
+    if (this.isHome) await this.navigate(this.host.homePath())
+    const tab = this.tab
+    if (tab.search?.running) void api.search.cancel(tab.search.id)
+    const id = uid()
+    tab.search = { id, query: t('ラベル: {name}', { name: LABEL_NAME[color] }), running: true, hits: [], scanned: 0, truncated: false, kind: 'list' }
+    tab.filter = ''
+    tab.selected.clear()
+    tab.cursor = -1
+    tab.anchor = -1
+    this.invalidate()
+    this.render()
+    const paths = labeledPaths(color)
+    const stats = await Promise.all(paths.map((p) => api.fs.stat(p).catch(() => null)))
+    const gone: string[] = []
+    const hits: Entry[] = []
+    stats.forEach((st, i) => {
+      if (!st) return void gone.push(paths[i])
+      hits.push({ ...stubEntry(paths[i], st.isDir, st.mtime), size: st.size, birthtime: st.birthtime })
+    })
+    if (gone.length) forgetLabels(gone) // deleted or renamed outside the app
+    if (tab.search?.id !== id) return
+    tab.search.hits = hits
+    tab.search.running = false
+    tab.search.scanned = hits.length
+    if (tab === this.tab) {
+      this.invalidateView()
+      if (tab.cursor < 0 && hits.length) tab.cursor = 0
+      this.renderList()
+    }
+  }
+
   private renderRows(): void {
     const t = this.tab
     const v = this.view
@@ -2349,6 +2415,7 @@ export class PaneView {
         this.rows.append(row)
       }
       row.dataset['i'] = String(i)
+      this.applyLabel(row, e)
       row.classList.toggle('selected', t.selected.has(e.path))
       row.classList.toggle('cursor', i === t.cursor)
       row.classList.toggle('hidden', e.hidden)
@@ -2377,7 +2444,10 @@ export class PaneView {
     const v = this.view
     const sel = this.selectedEntries
     let text: string
-    if (tab.search) {
+    if (tab.search?.kind === 'list') {
+      // a list that is not a search (カラーラベル): what it is, how many, and the way back
+      text = t('{query}: {n} 件（Esc で戻る）', { query: tab.search.query, n: v.length.toLocaleString() }) + (tab.search.running ? ' …' : '')
+    } else if (tab.search) {
       text =
         t('検索 "{query}": {n} 件', { query: tab.search.query, n: v.length }) +
         (tab.search.running ? ' …' : tab.search.truncated ? t('（上限で打ち切り）') : t(' / {n} 項目を走査', { n: tab.search.scanned.toLocaleString() }))

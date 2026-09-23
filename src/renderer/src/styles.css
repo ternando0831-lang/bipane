@@ -2343,3 +2343,93 @@ body.resizing * {
   gap: 2px 16px;
   padding: 8px 16px;
 }
+
+/* ---------- カラーラベル ---------- */
+.lbl {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin: 0 6px 1px 0;
+  border-radius: 50%;
+  vertical-align: middle;
+  background: var(--sw, var(--ink-4));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sw, var(--ink-4)) 60%, black);
+}
+.lbl[data-c='red'] { --sw: #e5484d; }
+.lbl[data-c='orange'] { --sw: #f76b15; }
+.lbl[data-c='yellow'] { --sw: #e2b203; }
+.lbl[data-c='green'] { --sw: #30a46c; }
+.lbl[data-c='blue'] { --sw: #0090ff; }
+.lbl[data-c='purple'] { --sw: #8e4ec6; }
+.lbl[data-c='gray'] { --sw: #8b8d98; }
+.menu-swatches {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+  padding: 0 12px;
+}
+.menu-swatches .menu-label {
+  flex: 0 0 auto;
+  margin-right: 2px;
+}
+.menu-swatch {
+  width: 16px;
+  height: 16px;
+  margin: 0 -4px;
+  border-radius: 50%;
+  background: var(--sw);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sw) 60%, black) inset;
+  transition: transform var(--t-fast) var(--ease);
+}
+.menu-swatch.hover,
+.menu-swatch:hover {
+  transform: scale(1.2);
+}
+.menu-swatch.on {
+  box-shadow: 0 0 0 2px var(--flyout), 0 0 0 3.5px var(--ink-2);
+}
+/* navigation pane: section heads with a button, label rows */
+.side-head-row {
+  display: flex;
+  align-items: center;
+  padding-right: 4px;
+}
+.side-head-text {
+  flex: 1;
+}
+.side-head-btn {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  color: var(--ink-3);
+}
+.side-head-btn:hover {
+  background: var(--hover);
+}
+.side-head-btn svg {
+  width: 12px;
+  height: 12px;
+}
+.side-swatch {
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.side-swatch::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--sw);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sw) 60%, black);
+}
+.side-count {
+  margin-left: auto;
+  color: var(--ink-4);
+  font-size: 11px;
+}

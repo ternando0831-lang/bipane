@@ -9,6 +9,8 @@ import type { PaneView } from './pane'
 import { otherLanguage, type PaletteItem, type PaletteSource } from './palette'
 import { COLUMN_ORDER, COLUMNS, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
 import { stubEntry } from './format'
+import { LABEL_COLORS, LABEL_NAME, setLabel, type LabelColor } from './labels'
+import { workspaces, workspaceSummary } from './workspaces'
 
 /** What the command list needs from the window (main.ts). */
 export interface CommandContext {
@@ -33,6 +35,9 @@ export interface CommandContext {
   revealInNav(path: string): void
   places(): QuickPlace[]
   drives(): DriveInfo[]
+  saveWorkspace(): void
+  openWorkspace(id: string): void
+  showLabel(color: LabelColor): void
 }
 
 interface Cmd {
@@ -100,6 +105,26 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'settings', key: '設定', icon: G.settings, shortcut: 'Ctrl+,', run: () => c.openSettings() },
     { id: 'help', key: 'キーボードショートカット', shortcut: 'F1', run: () => c.toggleHelp() }
   ]
+  list.push({ id: 'wsSave', key: 'ワークスペースとして保存…', icon: G.newTab, run: () => c.saveWorkspace() })
+  // カラーラベル: put one on the selection, take it off, list a color's items
+  for (const col of LABEL_COLORS) {
+    list.push({
+      id: 'label-' + col,
+      key: 'ラベル',
+      label: `${t('ラベル')}: ${LABEL_NAME[col]}`,
+      icon: G.star,
+      when: sel,
+      run: () => setLabel(a().selectedPaths, col)
+    })
+    list.push({
+      id: 'labelled-' + col,
+      key: 'ラベルの付いた項目',
+      label: `${t('ラベルの付いた項目')}: ${LABEL_NAME[col]}`,
+      icon: G.view,
+      run: () => c.showLabel(col)
+    })
+  }
+  list.push({ id: 'label-clear', key: 'ラベルを外す', icon: G.clear, when: sel, run: () => setLabel(a().selectedPaths, null) })
   // one entry per view mode and per sort column, so "large" / "日付" find them directly
   for (const [i, m] of VIEW_MODES.entries()) {
     list.push({
@@ -138,6 +163,16 @@ export function paletteSource(c: CommandContext): PaletteSource {
         disabled: cmd.when ? !cmd.when() : false,
         run: cmd.run
       }))
+      for (const w of workspaces()) {
+        out.push({
+          id: 'ws:' + w.id,
+          label: w.name,
+          hint: `${t('ワークスペース')} · ${workspaceSummary(w)}`,
+          icon: G.newTab,
+          keywords: [t('ワークスペース'), ...otherLanguage('ワークスペース')],
+          run: () => c.openWorkspace(w.id)
+        })
+      }
       const [left, right] = c.panes()
       for (const p of [left, right]) {
         if (!c.dual() && p !== c.active()) continue

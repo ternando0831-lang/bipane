@@ -1,0 +1,123 @@
+import { t } from '@shared/i18n'
+
+/**
+ * カラーラベル: a colored mark on files and folders, kept by the app (Windows has no such thing for every file
+ * system). Paths are matched case-insensitively and follow renames / moves (remapLabels), and a deleted item loses
+ * its label. The navigation pane lists each color's items across all folders.
+ */
+export type LabelColor = 'red' | 'orange' | 'yellow' | 'green' | 'blue' | 'purple' | 'gray'
+export const LABEL_COLORS: LabelColor[] = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray']
+export const LABEL_NAME: Record<LabelColor, string> = {
+  red: t('赤'),
+  orange: t('オレンジ'),
+  yellow: t('黄'),
+  green: t('緑'),
+  blue: t('青'),
+  purple: t('紫'),
+  gray: t('グレー')
+}
+/** the swatch color (styles.css has the same values as --label-*) */
+export const LABEL_HEX: Record<LabelColor, string> = {
+  red: '#e5484d',
+  orange: '#f76b15',
+  yellow: '#e2b203',
+  green: '#30a46c',
+  blue: '#0090ff',
+  purple: '#8e4ec6',
+  gray: '#8b8d98'
+}
+export const LABELS_MAX = 20000
+
+/** lower-cased path → the path as written and its color */
+const labels = new Map<string, { path: string; color: LabelColor }>()
+const listeners = new Set<() => void>()
+
+export function onLabelsChanged(cb: () => void): void {
+  listeners.add(cb)
+}
+function changed(): void {
+  for (const cb of listeners) cb()
+}
+
+export function labelOf(path: string): LabelColor | undefined {
+  return labels.get(path.toLowerCase())?.color
+}
+
+/** Put `color` on every path (null takes the label off). */
+export function setLabel(paths: string[], color: LabelColor | null): void {
+  for (const p of paths) {
+    const k = p.toLowerCase()
+    if (color) {
+      labels.delete(k) // re-insert: the newest stay when the cap trims the oldest
+      labels.set(k, { path: p, color })
+    } else labels.delete(k)
+  }
+  while (labels.size > LABELS_MAX) labels.delete(labels.keys().next().value as string)
+  changed()
+}
+
+/** The color the selection shares, or null when they differ / have none (for the menu's check mark). */
+export function commonLabel(paths: string[]): LabelColor | null {
+  let c: LabelColor | null | undefined
+  for (const p of paths) {
+    const l = labelOf(p) ?? null
+    if (c === undefined) c = l
+    else if (c !== l) return null
+  }
+  return c ?? null
+}
+
+/** Paths with `color`, as written. */
+export function labeledPaths(color: LabelColor): string[] {
+  return [...labels.values()].filter((v) => v.color === color).map((v) => v.path)
+}
+export function labelCounts(): Record<LabelColor, number> {
+  const out = Object.fromEntries(LABEL_COLORS.map((c) => [c, 0])) as Record<LabelColor, number>
+  for (const v of labels.values()) out[v.color]++
+  return out
+}
+
+/** A rename / move: labels on the item and everything inside it follow. */
+export function remapLabels(from: string, to: string): void {
+  const f = from.toLowerCase()
+  const prefix = f.endsWith('\\') ? f : f + '\\'
+  let any = false
+  for (const [k, v] of [...labels]) {
+    if (k === f || k.startsWith(prefix)) {
+      labels.delete(k)
+      const p = k === f ? to : to.replace(/\\$/, '') + '\\' + v.path.slice(prefix.length)
+      labels.set(p.toLowerCase(), { path: p, color: v.color })
+      any = true
+    }
+  }
+  if (any) changed()
+}
+
+/** Items that are gone (deleted, or found missing when listed): their labels go too. */
+export function forgetLabels(paths: string[]): void {
+  let any = false
+  for (const p of paths) {
+    const f = p.toLowerCase()
+    const prefix = f.endsWith('\\') ? f : f + '\\'
+    for (const k of [...labels.keys()]) {
+      if (k === f || k.startsWith(prefix)) {
+        labels.delete(k)
+        any = true
+      }
+    }
+  }
+  if (any) changed()
+}
+
+/** Persisted form: [path, color] pairs, oldest first. */
+export function exportLabels(): Array<[string, LabelColor]> {
+  return [...labels.values()].map((v) => [v.path, v.color])
+}
+export function importLabels(v: unknown): void {
+  labels.clear()
+  if (!Array.isArray(v)) return
+  for (const x of v.slice(-LABELS_MAX)) {
+    if (!Array.isArray(x) || typeof x[0] !== 'string' || !LABEL_COLORS.includes(x[1])) continue
+    labels.set(x[0].toLowerCase(), { path: x[0], color: x[1] as LabelColor })
+  }
+}
