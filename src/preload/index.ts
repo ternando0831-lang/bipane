@@ -106,7 +106,8 @@ const api: ExploreApi = {
     updateState: () => invoke('app:updateState'),
     checkForUpdates: () => invoke('app:checkForUpdates'),
     onUpdateState: on<UpdateState>('app:updateState'),
-    installUpdate: () => ipcRenderer.send('app:installUpdate')
+    installUpdate: () => ipcRenderer.send('app:installUpdate'),
+    composeFeedback: (req) => invoke('app:composeFeedback', req)
   },
   prefs: {
     publish: (p) => ipcRenderer.send('prefs:publish', p),

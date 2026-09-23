@@ -317,6 +317,11 @@ export interface ExploreApi {
     onUpdateState(cb: (s: UpdateState) => void): () => void
     /** Quit and install a downloaded update. */
     installUpdate(): void
+    /**
+     * 設定 → フィードバック: a draft in the mail app (to FEEDBACK_EMAIL, with a subject by kind and, when asked, the
+     * app / Windows versions). Nothing is sent from here; rejects when no mail app took it.
+     */
+    composeFeedback(req: { kind: 'bug' | 'idea' | 'other'; text: string; includeInfo: boolean }): Promise<void>
   }
   /**
    * 設定 window. The preferences live in the main window; the main process relays: the main window publishes

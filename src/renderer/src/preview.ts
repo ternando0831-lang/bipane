@@ -6,6 +6,7 @@ import { iconEl } from './icons'
 import { folderSize, onSizeUpdate, requestSize } from './dirsize'
 import { renderMarkdown } from './markdown'
 import { settings } from './state'
+import { EASE, motionOk } from './motion'
 
 const MARKDOWN_EXT = new Set(['.md', '.markdown'])
 const AUDIO_EXT = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac'])
@@ -72,13 +73,46 @@ export class Preview {
   }
   private sizeCell = el('div', 'pv-v')
 
+  /** what was asked for (a closing pane stays in the DOM while it shrinks) */
+  private shown = false
+  private sliding: Animation | null = null
   get visible(): boolean {
-    return !this.root.hidden
+    return this.shown
   }
-  setVisible(on: boolean): void {
-    this.root.hidden = !on
-    if (on) void this.show(this.current, true)
-    else this.releaseMedia()
+  /** Open / close the pane, its width sliding between 0 and its own; resolves when it has settled. */
+  setVisible(on: boolean, animate = true): Promise<void> {
+    const r = this.root
+    const wasOpen = !r.hidden
+    this.shown = on
+    this.sliding?.cancel()
+    this.sliding = null
+    if (on) {
+      r.hidden = false
+      void this.show(this.current, true)
+    } else this.releaseMedia()
+    if (!animate || !motionOk() || wasOpen === on || (!on && r.hidden)) {
+      r.hidden = !on
+      return Promise.resolve()
+    }
+    // the content keeps its full width and is clipped, so it slides in rather than re-wrapping every frame
+    const w = r.offsetWidth
+    r.style.setProperty('--pv-w', `${w}px`)
+    r.classList.add('sliding')
+    const frames = [
+      { width: '0px', opacity: 0 },
+      { width: `${w}px`, opacity: 1 }
+    ]
+    const a = r.animate(on ? frames : frames.reverse(), { duration: on ? 240 : 200, easing: EASE, fill: 'forwards' })
+    this.sliding = a
+    return a.finished.then(
+      () => {
+        r.hidden = !on
+        r.classList.remove('sliding')
+        a.cancel()
+        if (this.sliding === a) this.sliding = null
+      },
+      () => r.classList.remove('sliding') // cancelled by the next toggle, which takes over
+    )
   }
 
   /** Stop playback and drop the file handle before a media element leaves the DOM; otherwise the file

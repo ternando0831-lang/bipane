@@ -4,7 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { execFile } from 'node:child_process'
-import { resolveLang, setLang } from '@shared/i18n'
+import { resolveLang, setLang, t } from '@shared/i18n'
+import { FEEDBACK_EMAIL, type FeedbackKind } from '@shared/app-info'
 import type { IconRequest, NativeMenuRequest, NativeMenuResult, OpRequest, SearchRequest, StatInfo, ThumbRequest } from '@shared/types'
 import { listDir, listDrives, listSubdirs, quickPlaces, recentFiles, describeError } from './listing'
 import { cancelOp, checkConflicts, closeAllWatchers, releaseWatches, removePaths, runOp, setWatchForeground, trashPaths, unwatchDir, watchDir } from './fsops'
@@ -51,10 +52,10 @@ const TITLEBAR_H = 44
 type ThemeMode = 'system' | 'light' | 'dark'
 
 function paintChrome(): void {
-  const t = nativeTheme.shouldUseDarkColors ? THEME.dark : THEME.light
+  const colors = nativeTheme.shouldUseDarkColors ? THEME.dark : THEME.light
   for (const w of allWindows()) {
-    w.setBackgroundColor(HAS_MICA ? '#00000000' : t.solid)
-    w.setTitleBarOverlay({ color: '#00000000', symbolColor: t.symbol, height: TITLEBAR_H })
+    w.setBackgroundColor(HAS_MICA ? '#00000000' : colors.solid)
+    w.setTitleBarOverlay({ color: '#00000000', symbolColor: colors.symbol, height: TITLEBAR_H })
   }
 }
 
@@ -82,7 +83,7 @@ function applyTheme(mode: ThemeMode): void {
 }
 
 function createWindow(): void {
-  const t = nativeTheme.shouldUseDarkColors ? THEME.dark : THEME.light
+  const colors = nativeTheme.shouldUseDarkColors ? THEME.dark : THEME.light
   const state = loadWindowState()
   win = new BrowserWindow({
     x: state.x,
@@ -93,12 +94,12 @@ function createWindow(): void {
     minHeight: 480,
     // an installed build shows its exe's icon; a development run would show Electron's
     ...(app.isPackaged ? {} : { icon: path.join(app.getAppPath(), 'build', 'icon.ico') }),
-    backgroundColor: HAS_MICA ? '#00000000' : t.solid,
+    backgroundColor: HAS_MICA ? '#00000000' : colors.solid,
     ...(HAS_MICA ? { backgroundMaterial: 'mica' as const } : {}),
     show: false,
     frame: false,
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#00000000', symbolColor: t.symbol, height: TITLEBAR_H },
+    titleBarOverlay: { color: '#00000000', symbolColor: colors.symbol, height: TITLEBAR_H },
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -506,6 +507,26 @@ function registerIpc(): void {
   ipc.handle('app:updateState', () => updateState())
   ipc.handle('app:checkForUpdates', () => checkForUpdates())
   ipc.on('app:installUpdate', () => installUpdate())
+  ipc.handle(
+    'app:composeFeedback',
+    wrap(async (req: { kind?: unknown; text?: unknown; includeInfo?: unknown }) => {
+      const kind: FeedbackKind = req.kind === 'bug' || req.kind === 'idea' ? req.kind : 'other'
+      const subject = `[Explore Me] ${t(kind === 'bug' ? '不具合の報告' : kind === 'idea' ? '要望' : 'その他')}`
+      // a mailto: travels through the shell as one command line: keep the text well under its limits
+      let text = typeof req.text === 'string' ? req.text.slice(0, 1500) : ''
+      if (req.includeInfo !== false) {
+        const info = [
+          `Explore Me ${app.getVersion()}${app.isPackaged ? '' : ' (dev)'}`,
+          `Windows ${os.release()} ${process.arch}`,
+          `Electron ${process.versions.electron}`,
+          `${t('言語')}: ${app.getPreferredSystemLanguages()[0] ?? app.getLocale()}`
+        ].join('\n')
+        text += `\n\n---\n${info}`
+      }
+      const url = `mailto:${FEEDBACK_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`
+      await shell.openExternal(url)
+    })
+  )
 
   // ---- 設定 window relay (see openSettingsWindow) ----
   const fromMain = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean => !!win && !win.isDestroyed() && e.sender === win.webContents

@@ -105,6 +105,23 @@ export const settings: Record<string, Phrase> = {
   キーが重なっています: 'Shortcut already in use',
   '{key} は「{name}」に割り当てられています。「{target}」に付け替えますか？': '{key} is assigned to "{name}". Give it to "{target}" instead?',
   付け替える: 'Reassign',
+  // フィードバック
+  フィードバック: 'Feedback',
+  フィードバックを送る: 'Send feedback',
+  '気づいた不具合や、あったら便利な機能を開発者に送れます。メールアプリに下書きが開くので、内容を確かめてから送信してください。':
+    'Tell the developer about a bug or a feature you would like. A draft opens in your mail app: check it, then send it.',
+  不具合の報告: 'Bug report',
+  要望: 'Feature request',
+  '不具合: どんな操作をしたら何が起きたか（期待していた動き）\n要望: どんなときに、何ができると便利か':
+    'Bug: what you did, what happened (and what you expected)\nIdea: when it would help, and what it should do',
+  'アプリと Windows のバージョンを含める（ファイル名や場所は含めません）': 'Include the app and Windows versions (no file names or locations)',
+  メールを作成: 'Write email',
+  アドレスをコピー: 'Copy address',
+  宛先: 'To',
+  言語: 'Language',
+  'メールアプリで下書きを開きました。内容を確かめて送信してください': 'A draft is open in your mail app. Check it and send it',
+  'メールアプリを開けませんでした。アドレスをコピーして、お使いのメールから送ってください': "Couldn't open a mail app. Copy the address and write from your own mail",
+  アドレスをコピーしました: 'Address copied',
   // バージョン情報
   'Windows のための、タブと 2 画面のファイラー': 'A tabbed, two-pane file manager for Windows',
   'バージョン {version}': 'Version {version}',

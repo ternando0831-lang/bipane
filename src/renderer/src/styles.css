@@ -620,14 +620,20 @@ body.resizing * {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
-  max-width: 220px;
+  /* Explorer's tab: 240 wide whatever the name (measured 300px at 125%), the folder's icon first, the close button
+     at the far end. When the strip runs out of room they shrink together, down to 88 */
+  flex: 0 1 240px;
+  min-width: 88px;
+  max-width: 240px;
   height: 32px;
-  padding: 0 4px 0 12px;
+  padding: 0 6px 0 12px;
+  overflow: hidden;
   border-radius: 8px 8px 0 0;
   color: var(--ink-2);
-  flex-shrink: 0;
   transition: background var(--t-fast);
+}
+.tab .tab-icon {
+  flex-shrink: 0;
 }
 .tab:hover:not(.current) {
   background: var(--hover);
@@ -664,6 +670,8 @@ body.resizing * {
   filter: brightness(0.86);
 }
 .tab-label {
+  flex: 1;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2627,12 +2635,6 @@ body.resizing * {
     transform: translateY(6px);
   }
 }
-@keyframes slide-in-right {
-  from {
-    opacity: 0;
-    transform: translateX(12px);
-  }
-}
 @keyframes grow-y {
   from {
     transform: scaleY(0.3);
@@ -2654,19 +2656,44 @@ body.resizing * {
 .pane .home {
   transition: filter var(--t) var(--ease);
 }
-/* the home page, the preview pane and the second pane come in with a short fade */
+/* the home page comes in with a short rise */
 .pane.on-home .home {
   animation: rise 200ms var(--ease);
 }
-#preview:not([hidden]) {
-  animation: slide-in-right var(--t) var(--ease);
+/* the preview pane and the second pane open by width (main.ts / preview.ts, Web Animations): while the preview
+   slides, its content keeps the full width and is clipped instead of re-wrapping every frame */
+#preview.sliding {
+  overflow: hidden;
 }
-#panes:not(.single) .pane[data-index='1'] {
-  animation: fade var(--t) var(--ease);
+#preview.sliding > * {
+  min-width: calc(var(--pv-w) - 1px);
 }
-/* a tab just opened */
+/* tabs: a new one widens from nothing, a closed one narrows away (pane.ts renderTabs) */
+@keyframes tab-in {
+  from {
+    max-width: 0;
+    min-width: 0;
+    padding-left: 0;
+    padding-right: 0;
+    opacity: 0;
+  }
+}
+@keyframes tab-out {
+  to {
+    max-width: 0;
+    min-width: 0;
+    padding-left: 0;
+    padding-right: 0;
+    margin-right: -2px;
+    opacity: 0;
+  }
+}
 .tab.tab-new {
-  animation: rise var(--t) var(--ease);
+  animation: tab-in 260ms var(--ease);
+}
+.tab.tab-leaving {
+  animation: tab-out 220ms var(--ease) forwards;
+  pointer-events: none;
 }
 /* the navigation pane's current place: its bar grows in */
 .side-item.current::before {

@@ -184,6 +184,8 @@ function svg(d: string, size = 16): SVGSVGElement {
   return s
 }
 
+/** the home page's tab icon (a folder tab shows the folder's own icon) */
+const ICON_HOME_TAB = 'M2.5 7 8 2.5 13.5 7v6.5h-3.75v-4h-3.5v4H2.5z'
 const ICON = {
   back: 'M10 3 5 8l5 5',
   fwd: 'M6 3l5 5-5 5',
@@ -2347,7 +2349,7 @@ export class PaneView {
       if (!tab) {
         tab = h('div', 'tab')
         const el = tab
-        el.append(h('span', 'tab-label'))
+        el.append(h('span', 'tab-icon'), h('span', 'tab-label'))
         const x = h('button', 'tab-close', { title: t('閉じる') }, svg(ICON.close, 12))
         x.addEventListener('click', (e) => {
           e.stopPropagation()
@@ -2365,26 +2367,37 @@ export class PaneView {
       tab.dataset['i'] = String(i)
       tab.title = tb.path
       const label = tb.path.length <= 3 ? tb.path.slice(0, 2) : baseName(tb.path)
-      const lbl = tab.firstElementChild as HTMLElement
+      const [ico, lbl] = [tab.children[0] as HTMLElement, tab.children[1] as HTMLElement]
       if (lbl.textContent !== label) lbl.textContent = label
+      // the folder's own icon, as in Explorer (a drive, Downloads' arrow…); the home page has a house
+      const key = tb.path.toLowerCase()
+      if (ico.dataset['for'] !== key) {
+        ico.dataset['for'] = key
+        ico.replaceChildren(isHomePath(tb.path) ? svg(ICON_HOME_TAB, 16) : iconEl(stubEntry(tb.path, true, 0, true), 16))
+      }
       els.push(tab)
     })
     this.newTabId = null
     for (const [id, el] of this.tabEls) {
-      if (!live.has(id)) {
-        el.remove()
-        this.tabEls.delete(id)
-      }
+      if (live.has(id)) continue
+      this.tabEls.delete(id)
+      // a closed tab narrows away (styles.css `tab-out`), then goes; it no longer counts for the order below
+      el.classList.add('tab-leaving')
+      setTimeout(() => el.remove(), 240)
     }
     if (!this.tabAdd) {
       this.tabAdd = h('button', 'tab-add', { title: t('新しいタブ（ホーム）') + '  Ctrl+T' }, svg(ICON.plus, 12))
       this.tabAdd.addEventListener('click', () => void this.openTab(HOME_PATH))
     }
     els.push(this.tabAdd)
-    // put them in order, touching only what is out of place
-    els.forEach((el, i) => {
-      if (this.tabBar.children[i] !== el) this.tabBar.insertBefore(el, this.tabBar.children[i] ?? null)
-    })
+    // put them in order, touching only what is out of place (a moved element would replay its entrance); tabs on
+    // their way out stay where they are
+    let ref = this.tabBar.firstElementChild
+    for (const el of els) {
+      while (ref && ref.classList.contains('tab-leaving')) ref = ref.nextElementSibling
+      if (ref === el) ref = ref.nextElementSibling
+      else this.tabBar.insertBefore(el, ref)
+    }
   }
   private renderPath(): void {
     const t = this.tab

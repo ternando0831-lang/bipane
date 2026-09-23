@@ -26,6 +26,7 @@ import {
 } from './state'
 import { FEATURE_KEYS, sanitizePatch, sanitizePrefs, type Prefs } from './prefs'
 import { setFormatPrefs } from './format'
+import { EASE, motionOk } from './motion'
 import { actionToast, alert, confirm, infoToast, prompt } from './dialog'
 import { exportLabels, importLabels, onLabelsChanged } from './labels'
 import {
@@ -388,17 +389,61 @@ preview.onReveal = (p) =>
 let commandBar: CommandBar | undefined
 
 function setPreview(on: boolean): void {
-  preview.setVisible(on)
+  // the pane slides open / shut (not while the window is still being put together at boot)
+  const settled = preview.setVisible(on, booted)
   document.getElementById('btn-preview')!.classList.toggle('on', on)
   if (on) void preview.show(active().cursorEntry, true)
   for (const p of panes) p.relayout()
+  // the lists had the old width while it moved: lay them out for the final one
+  void settled.then(() => {
+    for (const p of panes) p.relayout()
+  })
   persist()
+}
+
+/** A layout switch in progress (the right pane growing in / shrinking away); a newer one replaces it. */
+let paneMotion: Animation[] = []
+function animatePanes(toSingle: boolean): void {
+  for (const a of paneMotion) a.cancel()
+  paneMotion = []
+  const right = panes[1].root
+  const left = panes[0].root
+  const opts: KeyframeAnimationOptions = { duration: toSingle ? 220 : 260, easing: EASE, fill: 'forwards' }
+  // flex-grow is what splits the room (applySplit); the right pane starts from / ends at nothing
+  const shares = [
+    { flexGrow: 0, opacity: 0 },
+    { flexGrow: 1 - splitRatio, opacity: 1 }
+  ]
+  const leftShares = [{ flexGrow: 1 }, { flexGrow: splitRatio }]
+  if (!toSingle) panesEl.classList.remove('single')
+  const anims = [
+    right.animate(toSingle ? shares.reverse() : shares, opts),
+    left.animate(toSingle ? leftShares.reverse() : leftShares, opts),
+    splitter.animate([{ opacity: toSingle ? 1 : 0 }, { opacity: toSingle ? 0 : 1 }], opts)
+  ]
+  paneMotion = anims
+  void Promise.all(anims.map((a) => a.finished)).then(
+    () => {
+      if (paneMotion !== anims) return
+      if (toSingle) panesEl.classList.add('single')
+      for (const a of anims) a.cancel()
+      paneMotion = []
+      for (const p of panes) p.relayout()
+    },
+    () => undefined // replaced by a newer switch
+  )
 }
 
 function setSingle(on: boolean): void {
   const wasSingle = single
   single = on
-  panesEl.classList.toggle('single', on)
+  // the second pane grows in / shrinks away; at boot (and without animations) it just appears
+  if (booted && wasSingle !== on && motionOk()) animatePanes(on)
+  else {
+    for (const a of paneMotion) a.cancel()
+    paneMotion = []
+    panesEl.classList.toggle('single', on)
+  }
   document.getElementById('btn-layout')!.classList.toggle('on', !on)
   if (on && activeIndex === 1) host.activate(panes[0])
   // going from one pane to two: the freshly revealed pane starts on the home page

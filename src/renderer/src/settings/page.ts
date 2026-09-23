@@ -5,6 +5,7 @@
 import { applyStaticText, langSetting } from '../lang'
 import { t } from '@shared/i18n'
 import type { UpdateState } from '@shared/types'
+import { FEEDBACK_EMAIL, type FeedbackKind } from '@shared/app-info'
 import '../styles.css'
 import './settings.css'
 import { api } from '../api'
@@ -151,7 +152,8 @@ const ICONS = {
   behavior: 'M4 1.5v10l2.8-2.6 1.9 4.6 1.8-.8-1.9-4.5h3.9z',
   features: 'M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z',
   keys: 'M1.5 4h13v8.5h-13zM4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 10h6',
-  about: 'M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM8 7.5V11M8 5h.01'
+  about: 'M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM8 7.5V11M8 5h.01',
+  feedback: 'M2 2.5h12v8.5H7.5L4.5 14v-3H2zM5 6h6M5 8.5h4'
 }
 
 const sections: Section[] = [
@@ -452,8 +454,66 @@ const sections: Section[] = [
     title: t('バージョン情報'),
     icon: ICONS.about,
     build: buildAbout
+  },
+  {
+    id: 'feedback',
+    title: t('フィードバック'),
+    icon: ICONS.feedback,
+    build: buildFeedback
   }
 ]
+
+// ---------------------------------------------------------------- フィードバック
+/** A draft in the mail app to FEEDBACK_EMAIL (no server behind the app: nothing is sent from here). */
+function buildFeedback(into: HTMLElement): void {
+  into.append(el('p', 's-lead', t('気づいた不具合や、あったら便利な機能を開発者に送れます。メールアプリに下書きが開くので、内容を確かめてから送信してください。')))
+  let kind: FeedbackKind = 'bug'
+  const kindSel = el('select', 's-select')
+  for (const [v, label] of [
+    ['bug', t('不具合の報告')],
+    ['idea', t('要望')],
+    ['other', t('その他')]
+  ] as Array<[FeedbackKind, string]>) {
+    const o = el('option', '', label)
+    o.value = v
+    kindSel.append(o)
+  }
+  kindSel.addEventListener('change', () => (kind = kindSel.value as FeedbackKind))
+  const text = el('textarea', 's-textarea')
+  text.rows = 7
+  text.spellcheck = false
+  text.maxLength = 1500
+  text.placeholder = t('不具合: どんな操作をしたら何が起きたか（期待していた動き）\n要望: どんなときに、何ができると便利か')
+  const body = el('div', 's-card-body')
+  body.append(text)
+  let includeInfo = true
+  const info = el('label', 's-check')
+  const infoBox = el('input')
+  infoBox.type = 'checkbox'
+  infoBox.checked = true
+  infoBox.addEventListener('change', () => (includeInfo = infoBox.checked))
+  info.append(infoBox, el('span', '', t('アプリと Windows のバージョンを含める（ファイル名や場所は含めません）')))
+  body.append(info)
+  const actions = el('div', 's-actions')
+  const send = el('button', 's-button primary', t('メールを作成'))
+  const copy = el('button', 's-button', t('アドレスをコピー'))
+  const note = el('div', 's-card-note', '')
+  actions.append(send, copy, el('span', 's-actions-hint', `${t('宛先')}: ${FEEDBACK_EMAIL}`))
+  body.append(actions)
+  send.addEventListener('click', () => {
+    note.textContent = ''
+    send.disabled = true
+    void api.app
+      .composeFeedback({ kind, text: text.value, includeInfo })
+      .then(() => (note.textContent = t('メールアプリで下書きを開きました。内容を確かめて送信してください')))
+      .catch(() => (note.textContent = t('メールアプリを開けませんでした。アドレスをコピーして、お使いのメールから送ってください')))
+      .finally(() => (send.disabled = false))
+  })
+  copy.addEventListener('click', () => void api.shell.copyText(FEEDBACK_EMAIL).then(() => (note.textContent = t('アドレスをコピーしました'))))
+  const c = card({ title: t('フィードバックを送る'), keywords: 'feedback bug report mail 不具合 要望', control: kindSel, body })
+  c.append(note)
+  into.append(c)
+}
 
 // ---------------------------------------------------------------- 既定のファイラー (the registry, not a preference)
 function defaultFmCard(): HTMLElement {

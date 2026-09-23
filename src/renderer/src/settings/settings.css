@@ -433,3 +433,56 @@ body:not(.ready) .s-main {
 .s-input {
   transition: background-color var(--t-fast);
 }
+
+/* ---------- フィードバック ---------- */
+.s-card-body {
+  display: grid;
+  gap: 12px;
+  padding: 0 20px 16px;
+}
+.s-textarea {
+  width: 100%;
+  min-height: 140px;
+  padding: 8px 11px;
+  border-radius: 4px;
+  border: 1px solid var(--field-line);
+  border-bottom-color: var(--field-bottom);
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+  user-select: text;
+}
+.s-textarea:focus {
+  background: var(--field-focus);
+  border-bottom: 2px solid var(--accent-fill);
+}
+.s-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-2);
+}
+.s-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.s-actions-hint {
+  margin-left: 8px;
+  color: var(--ink-3);
+  font-size: 12px;
+  user-select: text;
+}
+.s-button.primary {
+  background: var(--accent-fill);
+  border-color: transparent;
+  color: var(--on-accent);
+}
+.s-button.primary:hover {
+  background: color-mix(in srgb, var(--accent-fill) 90%, var(--surface));
+}
