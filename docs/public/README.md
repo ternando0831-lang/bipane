@@ -54,7 +54,8 @@ Download `ExploreMe-Setup-<version>.exe` from [Releases](../../releases/latest) 
 | --- | --- |
 | OS | Windows 11 (64-bit, x64) |
 | Windows 10 | Not tested (it is expected to work, but has not been checked) |
-| Windows on ARM | Not tested |
+| 32-bit Windows (x86) | Not supported |
+| Windows on ARM (ARM64) | Not tested (Windows 11 on ARM runs x64 apps through emulation, so it is expected to work) |
 | Installation | Per user (no administrator rights needed); you can choose the folder |
 
 ### If Windows shows "Windows protected your PC"
@@ -163,7 +164,8 @@ Windows 11 のエクスプローラーと同じ見た目・操作で使える、
 | --- | --- |
 | OS | Windows 11（64 ビット、x64） |
 | Windows 10 | 未確認（動く見込みはありますが、確認していません） |
-| ARM 版 Windows | 未確認 |
+| 32 ビット版 Windows（x86） | 対応していません |
+| ARM 版 Windows（ARM64） | 未確認（ARM 版 Windows 11 は x64 のアプリをエミュレーションで動かすため、動く見込みはあります） |
 | インストール | ユーザーごと（管理者権限は不要）。インストール先は選べます |
 
 ### 「Windows によって PC が保護されました」と出たら
