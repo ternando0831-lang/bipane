@@ -800,6 +800,7 @@ export class PaneView {
     const t = newTab(path, this.tab?.view ?? 'details')
     const at = settings.newTabAtEnd ? this.tabs.length : this.active + 1
     this.tabs.splice(at, 0, t)
+    this.newTabId = t.id // its first drawing slides it in (the tab strip is redrawn on every render)
     if (activate) this.switchTab(at)
     else {
       this.renderTabs()
@@ -2332,24 +2333,58 @@ export class PaneView {
     this.renderPath()
     this.renderList()
   }
+  /** a tab just opened: its element slides in once (`.tab-new`) */
+  private newTabId: string | null = null
+  /** tab elements by tab id, kept across renders: moving or rebuilding them would replay the entrance */
+  private tabEls = new Map<string, HTMLElement>()
+  private tabAdd: HTMLElement | null = null
   renderTabs(): void {
-    this.tabBar.replaceChildren()
+    const els: HTMLElement[] = []
+    const live = new Set<string>()
     this.tabs.forEach((tb, i) => {
+      live.add(tb.id)
+      let tab = this.tabEls.get(tb.id)
+      if (!tab) {
+        tab = h('div', 'tab')
+        const el = tab
+        el.append(h('span', 'tab-label'))
+        const x = h('button', 'tab-close', { title: t('閉じる') }, svg(ICON.close, 12))
+        x.addEventListener('click', (e) => {
+          e.stopPropagation()
+          this.closeTab(Number(el.dataset['i']))
+        })
+        el.append(x)
+        el.addEventListener('click', () => this.switchTab(Number(el.dataset['i'])))
+        if (tb.id === this.newTabId) {
+          el.classList.add('tab-new')
+          el.addEventListener('animationend', () => el.classList.remove('tab-new'), { once: true })
+        }
+        this.tabEls.set(tb.id, el)
+      }
+      tab.classList.toggle('current', i === this.active)
+      tab.dataset['i'] = String(i)
+      tab.title = tb.path
       const label = tb.path.length <= 3 ? tb.path.slice(0, 2) : baseName(tb.path)
-      const tab = h('div', 'tab' + (i === this.active ? ' current' : ''), { 'data-i': String(i), title: tb.path })
-      tab.append(h('span', 'tab-label', {}, label))
-      const x = h('button', 'tab-close', { title: t('閉じる') }, svg(ICON.close, 12))
-      x.addEventListener('click', (e) => {
-        e.stopPropagation()
-        this.closeTab(i)
-      })
-      tab.append(x)
-      tab.addEventListener('click', () => this.switchTab(i))
-      this.tabBar.append(tab)
+      const lbl = tab.firstElementChild as HTMLElement
+      if (lbl.textContent !== label) lbl.textContent = label
+      els.push(tab)
     })
-    const add = h('button', 'tab-add', { title: t('新しいタブ（ホーム）') + '  Ctrl+T' }, svg(ICON.plus, 12))
-    add.addEventListener('click', () => void this.openTab(HOME_PATH))
-    this.tabBar.append(add)
+    this.newTabId = null
+    for (const [id, el] of this.tabEls) {
+      if (!live.has(id)) {
+        el.remove()
+        this.tabEls.delete(id)
+      }
+    }
+    if (!this.tabAdd) {
+      this.tabAdd = h('button', 'tab-add', { title: t('新しいタブ（ホーム）') + '  Ctrl+T' }, svg(ICON.plus, 12))
+      this.tabAdd.addEventListener('click', () => void this.openTab(HOME_PATH))
+    }
+    els.push(this.tabAdd)
+    // put them in order, touching only what is out of place
+    els.forEach((el, i) => {
+      if (this.tabBar.children[i] !== el) this.tabBar.insertBefore(el, this.tabBar.children[i] ?? null)
+    })
   }
   private renderPath(): void {
     const t = this.tab

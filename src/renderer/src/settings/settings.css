@@ -417,3 +417,19 @@ body:not(.ready) .s-main {
 .s-about-name {
   font: 600 20px/1.3 var(--font-display);
 }
+
+/* ---------- 動き (keyframes: styles.css) ---------- */
+/* a page comes in with a short rise, the category's accent bar grows in, like Windows' Settings */
+.s-page:not([hidden]) {
+  animation: rise 200ms var(--ease);
+}
+.s-nav-item.on::before {
+  animation: grow-y 250ms var(--ease);
+}
+.s-select,
+.s-button,
+.s-icon-button,
+.s-search input,
+.s-input {
+  transition: background-color var(--t-fast);
+}

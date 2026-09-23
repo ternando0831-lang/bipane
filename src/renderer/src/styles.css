@@ -2617,3 +2617,58 @@ body.resizing * {
 .single-click .row {
   cursor: pointer;
 }
+
+/* ---------- 動き: 控えめに (WinUI の 83〜250ms、動かすのは数 px まで)。prefers-reduced-motion で全部止まる ----------
+   Only things that come and go get one: the tab strip and the navigation tree are redrawn on every render, so an
+   entrance there would replay all the time (the tab just opened is the exception, marked once). */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+@keyframes grow-y {
+  from {
+    transform: scaleY(0.3);
+  }
+}
+/* rows and their check boxes: hover and selection fade in instead of snapping */
+.row {
+  transition: background-color var(--t-fast);
+}
+.chk {
+  transition:
+    opacity var(--t-fast),
+    background-color var(--t-fast),
+    border-color var(--t-fast);
+}
+/* two panes: the one not in use dims gradually */
+.pane .list,
+.pane .list-header,
+.pane .home {
+  transition: filter var(--t) var(--ease);
+}
+/* the home page, the preview pane and the second pane come in with a short fade */
+.pane.on-home .home {
+  animation: rise 200ms var(--ease);
+}
+#preview:not([hidden]) {
+  animation: slide-in-right var(--t) var(--ease);
+}
+#panes:not(.single) .pane[data-index='1'] {
+  animation: fade var(--t) var(--ease);
+}
+/* a tab just opened */
+.tab.tab-new {
+  animation: rise var(--t) var(--ease);
+}
+/* the navigation pane's current place: its bar grows in */
+.side-item.current::before {
+  animation: grow-y 250ms var(--ease);
+}
