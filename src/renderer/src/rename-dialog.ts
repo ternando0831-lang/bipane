@@ -30,7 +30,10 @@ function splitExt(e: Entry): { base: string; ext: string } {
  * Resolves with the pairs that actually change, or null on cancel.
  */
 export async function batchRenameDialog(entries: Entry[], siblings: Entry[]): Promise<RenamePair[] | null> {
-  const others = new Set(siblings.filter((s) => !entries.includes(s)).map((s) => s.name.toLowerCase()))
+  const selected = new Set(entries.map((e) => e.path.toLowerCase()))
+  const others = new Set(siblings.filter((s) => !selected.has(s.path.toLowerCase())).map((s) => s.name.toLowerCase()))
+  /** the folder `siblings` were listed from */
+  const siblingDir = siblings[0] ? siblings[0].path.slice(0, siblings[0].path.length - siblings[0].name.length).toLowerCase() : ''
   let mode: Mode = 'seq'
   let okBtn: HTMLButtonElement | null = null
   let pairs: RenamePair[] = []
@@ -61,7 +64,6 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[]): Pr
 
   const compute = (): void => {
     const out: RenamePair[] = []
-    const seen = new Set<string>()
     problems = 0
     preview.replaceChildren()
     let n = Number(f.start.value) || 0
@@ -75,35 +77,42 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[]): Pr
         problems++
       }
     }
-    for (const e of entries) {
+    // every item's final name first: an item that keeps its name still occupies it, and names may rotate (a ↔ b)
+    const finals = entries.map((e) => {
       const { base, ext } = splitExt(e)
-      let name: string
-      if (mode === 'seq') {
-        name = f.pattern.value.replace(/\{name\}/g, base).replace(/\{n\}/g, String(n++).padStart(digits, '0')) + ext
-      } else if (mode === 'replace') {
-        if (f.withExt.checked) name = re ? e.name.replace(re, f.replace.value) : e.name
-        else name = (re ? base.replace(re, f.replace.value) : base) + ext
-      } else {
-        name = f.prefix.value + base + f.suffix.value + ext
+      if (mode === 'seq') return f.pattern.value.replace(/\{name\}/g, base).replace(/\{n\}/g, String(n++).padStart(digits, '0')) + ext
+      if (mode === 'replace') {
+        if (f.withExt.checked) return re ? e.name.replace(re, f.replace.value) : e.name
+        return (re ? base.replace(re, f.replace.value) : base) + ext
       }
+      return f.prefix.value + base + f.suffix.value + ext
+    })
+    // names are unique per folder (search hits can come from several)
+    const dirOf = (e: Entry): string => e.path.slice(0, e.path.length - e.name.length).toLowerCase()
+    const taken = new Map<string, number>()
+    entries.forEach((e, i) => {
+      const k = dirOf(e) + finals[i].toLowerCase()
+      taken.set(k, (taken.get(k) ?? 0) + 1)
+    })
+    entries.forEach((e, i) => {
+      const name = finals[i]
       const row = el('div', 'rn-row')
       row.append(el('span', 'rn-old', e.name), el('span', 'rn-arrow', '→'), el('span', 'rn-new', name))
-      let why: string | null = null
       if (name === e.name) row.classList.add('same')
       else {
-        why = validateName(name)
+        let why = validateName(name)
         const key = name.toLowerCase()
-        if (!why && seen.has(key)) why = '同じ名前が重複します'
-        if (!why && others.has(key)) why = '既にある名前です'
+        if (!why && (taken.get(dirOf(e) + key) ?? 0) > 1) why = '同じ名前が重複します'
+        // untouched items of the folder the dialog was opened on (other folders are checked when renaming)
+        if (!why && dirOf(e) === siblingDir && others.has(key)) why = '既にある名前です'
         if (why) {
           row.classList.add('conflict')
           row.append(el('span', 'rn-why', why))
           problems++
         } else out.push({ from: e.path, to: e.path.slice(0, e.path.length - e.name.length) + name, name })
       }
-      seen.add(name.toLowerCase())
       preview.append(row)
-    }
+    })
     pairs = out
     summary.textContent = `${out.length} 件変更` + (problems ? ` ／ ${problems} 件に問題` : '')
     summary.classList.toggle('bad', problems > 0)
@@ -160,7 +169,7 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[]): Pr
     isDisabled: (v) => v === 'ok' && (problems > 0 || pairs.length === 0),
     initialFocus: () => {
       setTimeout(() => {
-        okBtn = document.querySelector<HTMLButtonElement>('.dialog.wide .btn.primary')
+        okBtn = preview.closest('.dialog')?.querySelector<HTMLButtonElement>('.btn.primary') ?? null
         compute()
         f.pattern.focus()
         f.pattern.select()

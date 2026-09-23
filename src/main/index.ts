@@ -2,9 +2,10 @@ import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, screen, sh
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { IconRequest, NativeMenuRequest, NativeMenuResult, OpRequest, SearchRequest, StatInfo, ThumbRequest } from '@shared/types'
 import { listDir, listDrives, listSubdirs, quickPlaces, recentFiles, describeError } from './listing'
-import { cancelOp, checkConflicts, closeAllWatchers, removePaths, runOp, trashPaths, unwatchDir, watchDir } from './fsops'
+import { cancelOp, checkConflicts, closeAllWatchers, releaseWatches, removePaths, runOp, setWatchForeground, trashPaths, unwatchDir, watchDir } from './fsops'
 import { cancelSearch, startSearch } from './search'
 import { cancelThumbs, getIconDataUrl, getThumb } from './icons'
 import * as shellhost from './shellhost'
@@ -15,8 +16,10 @@ import { listZip, unzip, zipPaths } from './archive'
 
 let win: BrowserWindow | null = null
 
-/** A path given on the command line (`explore-me C:\some\dir`), consumed once by the renderer at boot. */
-let launchPath: string | null = null
+/** Paths given on the command line (`explore-me C:\some\dir`) — this launch's, plus any second launch's that came
+ *  in before the page was ready — handed over once when the renderer has booted; after that they go straight in. */
+const launchQueue: string[] = []
+let rendererBooted = false
 
 function pathFromArgv(argv: string[], cwd: string): string | null {
   // dev: electron.exe <app dir> [args]; packaged: app.exe [args] — drop switches and the app dir itself
@@ -54,7 +57,7 @@ function paintChrome(): void {
 let micaLost = false
 function refreshMica(): void {
   if (!HAS_MICA || micaLost || !win || win.isDestroyed()) return
-  const hwnd = win.getNativeWindowHandle().readBigUInt64LE(0).toString()
+  const hwnd = win.getNativeWindowHandle().readBigInt64LE(0).toString()
   shellhost.call('mica', { hwnd }).catch((err) => {
     console.error('[mica]', describeError(err))
     micaLost = true
@@ -90,13 +93,16 @@ function createWindow(): void {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      // the page renders files from anywhere (PDF, video, images): keep Chromium's sandbox around it. The preload
+      // only needs contextBridge / ipcRenderer / webUtils, which a sandboxed preload has.
+      sandbox: true,
       spellcheck: false,
       plugins: true // Chromium's built-in PDF viewer for the preview pane
     }
   })
   if (state.maximized) win.maximize()
   trackWindowState(win)
+  shellhost.setOwnerWindow(win.getNativeWindowHandle().readBigInt64LE(0).toString())
   win.once('ready-to-show', () => win?.show())
   // The renderer owns every shortcut. Without this the default menu grabs Alt (menu bar), Ctrl+R (reload)
   // and friends before the page sees them; DevTools stays reachable on F12 while unpackaged.
@@ -124,13 +130,18 @@ function createWindow(): void {
   win.on('closed', () => {
     win = null
   })
+  // folder watches hold handles that block renaming / ejecting what they are under: only while in front (fsops.ts)
+  win.on('focus', () => setWatchForeground(true))
+  win.on('blur', () => setWatchForeground(false))
+  win.on('minimize', () => setWatchForeground(false))
   // The renderer is local UI only: never let it navigate away (e.g. a file dropped outside a drop zone)
   // and never open anything but web links.
   win.webContents.on('will-navigate', (e, url) => {
     if (url !== win?.webContents.getURL()) e.preventDefault()
   })
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) void shell.openExternal(url)
+    // web links go to the browser, mailto: to the mail app; nothing else (file:, custom schemes) is handed out
+    if (/^(https?:\/\/|mailto:)/i.test(url)) void shell.openExternal(url)
     return { action: 'deny' }
   })
   // a reload (dev) loses the renderer's watch refcounts; start clean
@@ -142,6 +153,34 @@ function createWindow(): void {
     win.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
     win.loadFile(path.join(__dirname, '../renderer/index.html'))
+  }
+}
+
+/**
+ * Only the app's own page may drive the IPC: its top frame, loaded from the app's files (or the dev server).
+ * Anything else that ends up in the window — the PDF viewer's frame, a page navigated to by mistake — gets
+ * nothing, so content being previewed can never reach the file operations or "open".
+ */
+const RENDERER_ROOT = pathToFileURL(path.join(__dirname, '../renderer/')).href.toLowerCase()
+function trusted(e: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
+  const f = e.senderFrame
+  if (!f || f.parent) return false
+  const url = f.url.toLowerCase()
+  const dev = process.env['ELECTRON_RENDERER_URL']
+  if (dev && !app.isPackaged && url.startsWith(dev.toLowerCase())) return true
+  return url.startsWith(RENDERER_ROOT)
+}
+const ipc = {
+  handle(channel: string, fn: (e: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown): void {
+    ipcMain.handle(channel, (e, ...args) => {
+      if (!trusted(e)) throw new Error(`blocked IPC from ${e.senderFrame?.url ?? '?'}`)
+      return fn(e, ...args)
+    })
+  },
+  on(channel: string, fn: (e: Electron.IpcMainEvent, ...args: any[]) => void): void {
+    ipcMain.on(channel, (e, ...args) => {
+      if (trusted(e)) fn(e, ...args)
+    })
   }
 }
 
@@ -157,15 +196,15 @@ function wrap<T extends unknown[], R>(fn: (...args: T) => Promise<R> | R) {
 
 function registerIpc(): void {
   // ---- fs ----
-  ipcMain.handle('fs:list', wrap((p: string) => listDir(p)))
-  ipcMain.handle('fs:drives', wrap(() => listDrives()))
-  ipcMain.handle('fs:places', wrap(() => quickPlaces()))
-  ipcMain.handle(
+  ipc.handle('fs:list', wrap((p: string) => listDir(p)))
+  ipc.handle('fs:drives', wrap(() => listDrives()))
+  ipc.handle('fs:places', wrap(() => quickPlaces()))
+  ipc.handle(
     'fs:subdirs',
     wrap(async (d: string) => (await listSubdirs(d)).sort((a, b) => a.localeCompare(b, 'ja', { numeric: true, sensitivity: 'base' })))
   )
-  ipcMain.handle('fs:recentFiles', wrap((n: number) => recentFiles(n)))
-  ipcMain.handle(
+  ipc.handle('fs:recentFiles', wrap((n: number) => recentFiles(n)))
+  ipc.handle(
     'fs:exists',
     wrap(async (p: string) => {
       try {
@@ -176,7 +215,7 @@ function registerIpc(): void {
       }
     })
   )
-  ipcMain.handle(
+  ipc.handle(
     'fs:stat',
     wrap(async (p: string): Promise<StatInfo | null> => {
       try {
@@ -187,14 +226,20 @@ function registerIpc(): void {
       }
     })
   )
-  ipcMain.handle(
+  ipc.handle(
     'fs:listNames',
     wrap(async (dir: string) => {
-      const d = await fs.readdir(dir, { withFileTypes: true })
-      return d.slice(0, 3000).map((x) => ({ name: x.name, isDir: x.isDirectory() }))
+      // the same listing as the panes (the helper's attributes): hidden follows the hidden attribute, and
+      // protected OS files never show, as in the list
+      const r = await listDir(dir)
+      if (r.error) throw new Error(r.error)
+      return r.entries
+        .filter((e) => !e.system)
+        .slice(0, 3000)
+        .map((e) => ({ name: e.name, isDir: e.isDir, hidden: e.hidden }))
     })
   )
-  ipcMain.handle(
+  ipc.handle(
     'fs:resolve',
     wrap(async (input: string, base: string) => {
       let s = input.trim().replace(/^"|"$/g, '').replace(/\//g, '\\')
@@ -213,7 +258,7 @@ function registerIpc(): void {
       }
     })
   )
-  ipcMain.handle(
+  ipc.handle(
     'fs:readHead',
     wrap(async (p: string, maxBytes: number) => {
       const fh = await fs.open(p, 'r')
@@ -231,9 +276,9 @@ function registerIpc(): void {
       }
     })
   )
-  ipcMain.handle('fs:mkdir', wrap((p: string) => fs.mkdir(p)))
-  ipcMain.handle('fs:createFile', wrap((p: string) => fs.writeFile(p, '', { flag: 'wx' })))
-  ipcMain.handle(
+  ipc.handle('fs:mkdir', wrap((p: string) => fs.mkdir(p)))
+  ipc.handle('fs:createFile', wrap((p: string) => fs.writeFile(p, '', { flag: 'wx' })))
+  ipc.handle(
     'fs:rename',
     wrap(async (from: string, to: string) => {
       if (from.toLowerCase() !== to.toLowerCase()) {
@@ -244,49 +289,50 @@ function registerIpc(): void {
           if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw e
         }
       }
-      await fs.rename(from, to)
+      // a pane showing the inside of the folder holds a watch that would make Windows refuse the rename
+      await releaseWatches([from], () => fs.rename(from, to))
     })
   )
-  ipcMain.handle('fs:trash', wrap((paths: string[]) => trashPaths(paths)))
-  ipcMain.handle('fs:remove', wrap((paths: string[]) => removePaths(paths)))
-  ipcMain.handle('fs:checkConflicts', wrap((s: string[], d: string) => checkConflicts(s, d)))
-  ipcMain.handle('fs:run', (e, req: OpRequest) => runOp(req, e.sender))
-  ipcMain.handle('fs:cancel', wrap((id: string) => cancelOp(id)))
-  ipcMain.handle('fs:dirSize', (e, req: { id: string; path: string }) => {
+  ipc.handle('fs:trash', wrap((paths: string[]) => trashPaths(paths)))
+  ipc.handle('fs:remove', wrap((paths: string[]) => removePaths(paths)))
+  ipc.handle('fs:checkConflicts', wrap((s: string[], d: string) => checkConflicts(s, d)))
+  ipc.handle('fs:run', (e, req: OpRequest) => runOp(req, e.sender))
+  ipc.handle('fs:cancel', wrap((id: string) => cancelOp(id)))
+  ipc.handle('fs:dirSize', (e, req: { id: string; path: string }) => {
     void dirSize(req, e.sender)
   })
-  ipcMain.handle('fs:watch', (e, p: string) => watchDir(p, e.sender))
-  ipcMain.handle('fs:unwatch', (_e, p: string) => unwatchDir(p))
+  ipc.handle('fs:watch', (e, p: string) => watchDir(p, e.sender))
+  ipc.handle('fs:unwatch', (_e, p: string) => unwatchDir(p))
 
   // ---- search ----
-  ipcMain.handle('search:start', (e, req: SearchRequest) => {
+  ipc.handle('search:start', (e, req: SearchRequest) => {
     void startSearch(req, e.sender)
   })
-  ipcMain.handle('search:cancel', (_e, id: string) => cancelSearch(id))
+  ipc.handle('search:cancel', (_e, id: string) => cancelSearch(id))
 
   // ---- icons / thumbnails ----
-  ipcMain.handle('icon:get', (_e, req: IconRequest) => getIconDataUrl(req))
-  ipcMain.handle('thumb:get', (_e, req: ThumbRequest) => getThumb(req))
-  ipcMain.handle('thumb:cancel', (_e, keys: string[]) => cancelThumbs(keys))
+  ipc.handle('icon:get', (_e, req: IconRequest) => getIconDataUrl(req))
+  ipc.handle('thumb:get', (_e, req: ThumbRequest) => getThumb(req))
+  ipc.handle('thumb:cancel', (_e, keys: string[]) => cancelThumbs(keys))
 
   // ---- shell ----
-  ipcMain.handle('shell:open', wrap((p: string) => shellx.openPath(p)))
-  ipcMain.handle('shell:openWith', wrap((p: string) => shellx.openWith(p)))
-  ipcMain.handle('shell:showInExplorer', wrap((p: string) => shellx.showInExplorer(p)))
-  ipcMain.handle('shell:properties', wrap((ps: string[]) => shellx.showProperties(ps)))
-  ipcMain.handle('shell:openTerminal', wrap((d: string) => shellx.openTerminal(d)))
-  ipcMain.handle('shell:copyFiles', wrap((paths: string[], cut: boolean) => shellx.copyFilesToClipboard(paths, cut)))
-  ipcMain.handle('shell:readFiles', wrap(() => shellx.readFilesFromClipboard()))
-  ipcMain.handle('shell:clearClipboard', wrap(() => shellx.clearClipboard()))
-  ipcMain.handle('shell:copyText', wrap((t: string) => shellx.copyText(t)))
-  ipcMain.handle('shell:readShortcut', wrap((p: string) => shellx.readShortcut(p)))
-  ipcMain.handle('shell:nativeMenu', async (e, req: NativeMenuRequest): Promise<NativeMenuResult> => {
+  ipc.handle('shell:open', wrap((p: string) => shellx.openPath(p)))
+  ipc.handle('shell:openWith', wrap((p: string) => shellx.openWith(p)))
+  ipc.handle('shell:showInExplorer', wrap((p: string) => shellx.showInExplorer(p)))
+  ipc.handle('shell:properties', wrap((ps: string[]) => shellx.showProperties(ps)))
+  ipc.handle('shell:openTerminal', wrap((d: string) => shellx.openTerminal(d)))
+  ipc.handle('shell:copyFiles', wrap((paths: string[], cut: boolean) => shellx.copyFilesToClipboard(paths, cut)))
+  ipc.handle('shell:readFiles', wrap(() => shellx.readFilesFromClipboard()))
+  ipc.handle('shell:clearClipboard', wrap(() => shellx.clearClipboard()))
+  ipc.handle('shell:copyText', wrap((t: string) => shellx.copyText(t)))
+  ipc.handle('shell:readShortcut', wrap((p: string) => shellx.readShortcut(p)))
+  ipc.handle('shell:nativeMenu', async (e, req: NativeMenuRequest): Promise<NativeMenuResult> => {
     const w = BrowserWindow.fromWebContents(e.sender)
     if (!w || !shellhost.available()) return { unavailable: true }
     // client DIPs → physical screen pixels for TrackPopupMenuEx
     const b = w.getContentBounds()
     const pt = screen.dipToScreenPoint({ x: Math.round(b.x + req.x), y: Math.round(b.y + req.y) })
-    const owner = w.getNativeWindowHandle().readBigUInt64LE(0).toString()
+    const owner = w.getNativeWindowHandle().readBigInt64LE(0).toString()
     const args: Record<string, unknown> = { x: pt.x, y: pt.y, extended: !!req.extended, isDir: !!req.isDir, owner }
     if (req.dir) args['dir'] = req.dir
     else args['paths'] = req.paths ?? []
@@ -297,7 +343,7 @@ function registerIpc(): void {
       return shellhost.isHostFailure(err) ? { unavailable: true } : { error: describeError(err) }
     }
   })
-  ipcMain.on('shell:startDrag', async (e, paths: string[]) => {
+  ipc.on('shell:startDrag', async (e, paths: string[]) => {
     if (!paths.length) return
     let icon = nativeImage.createEmpty()
     try {
@@ -310,33 +356,32 @@ function registerIpc(): void {
   })
 
   // ---- window ----
-  ipcMain.on('win:minimize', () => win?.minimize())
-  ipcMain.on('win:toggleMaximize', () => (win?.isMaximized() ? win.unmaximize() : win?.maximize()))
-  ipcMain.on('win:close', () => win?.close())
-  ipcMain.handle('win:isMaximized', () => !!win?.isMaximized())
-  ipcMain.on('win:setTheme', (_e, mode: ThemeMode) => applyTheme(mode))
-  ipcMain.handle('win:systemDark', () => nativeTheme.shouldUseDarkColors)
-  ipcMain.handle('win:hasMica', () => HAS_MICA && !micaLost)
+  ipc.on('win:minimize', () => win?.minimize())
+  ipc.on('win:toggleMaximize', () => (win?.isMaximized() ? win.unmaximize() : win?.maximize()))
+  ipc.on('win:close', () => win?.close())
+  ipc.handle('win:isMaximized', () => !!win?.isMaximized())
+  ipc.on('win:setTheme', (_e, mode: ThemeMode) => applyTheme(mode))
+  ipc.handle('win:systemDark', () => nativeTheme.shouldUseDarkColors)
+  ipc.handle('win:hasMica', () => HAS_MICA && !micaLost)
   // the user's Windows accent color (Settings → 個人用設定 → 色), as #rrggbb
-  ipcMain.handle('win:accent', () => '#' + systemPreferences.getAccentColor().slice(0, 6))
+  ipc.handle('win:accent', () => '#' + systemPreferences.getAccentColor().slice(0, 6))
   systemPreferences.on('accent-color-changed', (_e, c: string) => {
     if (win && !win.isDestroyed()) win.webContents.send('win:accent', '#' + c.slice(0, 6))
   })
 
   // ---- archive (Windows bsdtar) ----
-  ipcMain.handle('archive:zip', (e, req: { id: string; sources: string[]; out: string }) => {
+  ipc.handle('archive:zip', (e, req: { id: string; sources: string[]; out: string }) => {
     void zipPaths(req, e.sender)
   })
-  ipcMain.handle('archive:list', wrap((z: string) => listZip(z)))
-  ipcMain.handle('archive:unzip', (e, req: { id: string; zip: string; destDir: string; overwrite: boolean }) => {
+  ipc.handle('archive:list', wrap((z: string) => listZip(z)))
+  ipc.handle('archive:unzip', (e, req: { id: string; zip: string; destDir: string; overwrite: boolean }) => {
     void unzip(req, e.sender)
   })
 
   // ---- app ----
-  ipcMain.handle('app:launchPath', () => {
-    const p = launchPath
-    launchPath = null
-    return p
+  ipc.handle('app:launchPaths', () => {
+    rendererBooted = true
+    return launchQueue.splice(0)
   })
   nativeTheme.on('updated', () => {
     paintChrome() // caption-button glyphs follow a system theme switch
@@ -395,14 +440,21 @@ if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   app.on('second-instance', (_e, argv, cwd) => {
-    if (!win || win.isDestroyed()) return
-    if (win.isMinimized()) win.restore()
-    win.focus()
     const p = pathFromArgv(argv, cwd)
-    if (p) win.webContents.send('app:openPath', p)
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore()
+      win.focus()
+    }
+    if (!p) return
+    // still starting up: the page picks it up with its own launch path(s) once it has booted
+    if (rendererBooted && win && !win.isDestroyed()) win.webContents.send('app:openPath', p)
+    else launchQueue.push(p)
   })
 }
-launchPath = pathFromArgv(process.argv, process.cwd())
+{
+  const p = pathFromArgv(process.argv, process.cwd())
+  if (p) launchQueue.push(p)
+}
 app.setAppUserModelId('dev.terua.exploreme')
 
 app.whenReady().then(() => {

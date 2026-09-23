@@ -161,7 +161,7 @@ namespace ShellHost {
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SHGetFileInfoW(string path, uint attrs, ref SHFILEINFO psfi, uint cb, uint flags);
-    [DllImport("shell32.dll", EntryPoint = "#727")] public static extern int SHGetImageList(int iImageList, [In] ref Guid riid, out IImageList ppv);
+    [DllImport("shell32.dll", EntryPoint = "#727")] public static extern int SHGetImageList(int iImageList, [In] ref Guid riid, out IntPtr ppv);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
     public static extern void SHCreateItemFromParsingName(string path, IntPtr pbc, [In] ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object ppv);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SHParseDisplayName(string name, IntPtr pbc, out IntPtr pidl, uint sfgaoIn, out uint sfgaoOut);

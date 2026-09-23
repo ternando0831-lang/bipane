@@ -8,7 +8,10 @@ export interface FolderSize {
   dirs: number
   done: boolean
   error?: string
+  /** when it finished (ms); a total older than TTL is counted again on the next request */
+  at?: number
 }
+const TTL = 60_000
 
 const sizes = new Map<string, FolderSize>()
 const jobs = new Map<string, string>() // id → path
@@ -24,14 +27,18 @@ export function onSizeUpdate(cb: (path: string, s: FolderSize) => void): () => v
   return () => listeners.delete(cb)
 }
 
-/** Start (or reuse) a computation for `path`. */
-export function requestSize(path: string): void {
+/**
+ * Start a computation for `path`, or reuse one in flight / finished within the last minute. `fresh`: the user asked
+ * again (Alt+S, 計算する) — count again unless it finished a moment ago. The last total stays on screen meanwhile.
+ */
+export function requestSize(path: string, fresh = false): void {
   const k = key(path)
   const cur = sizes.get(k)
-  if (cur && (cur.done ? !cur.error : true)) return // finished or in flight
+  if (cur && !cur.done) return // in flight
+  if (cur && !cur.error && Date.now() - (cur.at ?? 0) < (fresh ? 3000 : TTL)) return
   const id = uid()
   jobs.set(id, path)
-  sizes.set(k, { bytes: 0, files: 0, dirs: 0, done: false })
+  sizes.set(k, cur && !cur.error ? { ...cur, done: false } : { bytes: 0, files: 0, dirs: 0, done: false })
   void api.fs.dirSize({ id, path })
 }
 
@@ -62,7 +69,7 @@ api.fs.onDirSize((p) => {
     jobs.delete(p.id)
     return
   }
-  const s: FolderSize = { bytes: p.bytes, files: p.files, dirs: p.dirs, done: p.done, error: p.error }
+  const s: FolderSize = { bytes: p.bytes, files: p.files, dirs: p.dirs, done: p.done, error: p.error, at: p.done ? Date.now() : undefined }
   sizes.set(k, s)
   if (p.done) jobs.delete(p.id)
   for (const cb of listeners) cb(p.path, s)

@@ -1,162 +1,311 @@
-import { spawn } from 'node:child_process'
-import { promises as fs } from 'node:fs'
+import { createReadStream, createWriteStream, promises as fs } from 'node:fs'
 import path from 'node:path'
-import { WebContents } from 'electron'
+import { pipeline } from 'node:stream/promises'
+import { app, WebContents } from 'electron'
+import yazl from 'yazl'
+import yauzl from 'yauzl'
 import type { OpProgress } from '@shared/types'
 import { describeError } from './listing'
 import { registerJob } from './fsops'
 
-// Windows ships bsdtar (libarchive) which reads and writes zip. Git's tar comes first on PATH, so the
-// System32 copy is spawned by its full path. Arguments go as an array: no shell, so names with spaces,
-// quotes or Japanese are safe.
-const TAR = path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'tar.exe')
+// zip is done in-process (yazl / yauzl) rather than with Windows' tar.exe: tar takes names through the ANSI code
+// page, so a name outside it (an emoji, é on a Japanese system, Japanese on an English one) crashed it or failed.
+// Names are written as UTF-8 with the zip's UTF-8 flag; big files and big archives use ZIP64 automatically.
 
-async function countFiles(p: string): Promise<number> {
-  try {
-    const st = await fs.lstat(p)
-    if (!st.isDirectory()) return 1
-    let n = 1
-    for (const k of await fs.readdir(p)) n += await countFiles(path.join(p, k))
-    return n
-  } catch {
-    return 1
+/** Formats that are already compressed: stored as they are (deflating them only costs time). */
+const STORE = new Set([
+  '.zip', '.7z', '.rar', '.gz', '.bz2', '.xz', '.zst', '.cab', '.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.avif',
+  '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.flac', '.mp4', '.m4v', '.mov', '.mkv', '.webm', '.avi', '.wmv',
+  '.docx', '.xlsx', '.pptx', '.epub', '.apk', '.jar'
+])
+
+type Send = (p: Partial<OpProgress>) => void
+function sender(id: string, wc: WebContents): Send {
+  return (p) => {
+    if (!wc.isDestroyed()) wc.send('fs:progress', { id, done: 0, total: 0, current: '', finished: false, ...p })
   }
 }
 
-/** Run tar, counting `-v` lines on stderr as progress. Resolves with the exit code; rejects on spawn error. */
-function runTar(args: string[], onLine: (line: string) => void, register: (kill: () => void) => void): Promise<{ code: number; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(TAR, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
-    let buf = ''
-    let tail = ''
-    child.stderr.setEncoding('utf8')
-    child.stderr.on('data', (d: string) => {
-      buf += d
-      const lines = buf.split(/\r?\n/)
-      buf = lines.pop() ?? ''
-      for (const l of lines) {
-        if (l.trim()) {
-          onLine(l)
-          tail = (tail + '\n' + l).slice(-2000)
-        }
-      }
-    })
-    child.on('error', reject)
-    child.on('exit', (code) => resolve({ code: code ?? -1, stderr: (tail + '\n' + buf).trim() }))
-    register(() => child.kill())
-  })
+interface Item {
+  abs: string
+  /** path inside the archive, '/'-separated */
+  rel: string
+  isDir: boolean
+  size: number
+  mtime: Date
 }
 
-/** Names in the archive (top level, unique) and the number of entries. */
-export async function listZip(zip: string): Promise<{ names: string[]; count: number }> {
-  const top = new Set<string>()
-  let count = 0
-  const r = await runTar(['-tf', zip], () => undefined, () => undefined).catch((e) => {
-    throw new Error(describeError(e))
-  })
-  // -t prints to stdout, which we ignored above; run again capturing stdout for the names
-  if (r.code !== 0) throw new Error(r.stderr || 'zip を読めません')
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(TAR, ['-tf', zip], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
-    let buf = ''
-    child.stdout.setEncoding('utf8')
-    child.stdout.on('data', (d: string) => {
-      buf += d
-      const lines = buf.split(/\r?\n/)
-      buf = lines.pop() ?? ''
-      for (const l of lines) {
-        if (!l) continue
-        count++
-        top.add(l.replace(/^\.?\//, '').split('/')[0])
-      }
-    })
-    child.on('error', reject)
-    child.on('exit', () => resolve())
-  })
-  return { names: [...top], count }
+/** Everything under `sources`, parents before children. Links / junctions are not followed (noted instead). */
+async function collect(sources: string[], state: { cancelled: boolean }, notes: string[]): Promise<Item[]> {
+  const out: Item[] = []
+  const walk = async (abs: string, rel: string): Promise<void> => {
+    if (state.cancelled) return
+    const st = await fs.lstat(abs)
+    if (st.isSymbolicLink()) {
+      notes.push(`${rel}: シンボリック リンク／ジャンクションは含めません`)
+      return
+    }
+    if (st.isDirectory()) {
+      out.push({ abs, rel, isDir: true, size: 0, mtime: st.mtime })
+      for (const k of await fs.readdir(abs)) await walk(path.join(abs, k), `${rel}/${k}`)
+    } else out.push({ abs, rel, isDir: false, size: st.size, mtime: st.mtime })
+  }
+  for (const s of sources) await walk(s, path.basename(s))
+  return out
 }
 
-/** Create a zip from `sources` (any folders). Each parent folder becomes a `-C` so archive paths stay relative. */
+/** Create `out` from `sources`: each source keeps its own name at the top of the archive. */
 export async function zipPaths(req: { id: string; sources: string[]; out: string }, wc: WebContents): Promise<void> {
-  const send = (p: Partial<OpProgress>): void => {
-    if (!wc.isDestroyed()) wc.send('fs:progress', { id: req.id, done: 0, total: 0, current: '', finished: false, ...p })
-  }
-  let kill: (() => void) | null = null
-  let cancelled = false
+  const send = sender(req.id, wc)
+  const state = { cancelled: false }
+  let abort: (() => void) | null = null
   const unregister = registerJob(req.id, () => {
-    cancelled = true
-    kill?.()
+    state.cancelled = true
+    abort?.()
   })
+  const notes: string[] = []
+  let done = 0
+  let total = 0
   try {
     send({ current: '項目を数えています…' })
-    let total = 0
-    for (const s of req.sources) total += await countFiles(s)
-    // hdrcharset=UTF-8 sets the zip's UTF-8 name flag; without it bsdtar maps Japanese names to '?' (CP437)
-    const args = ['-a', '-cvf', req.out, '--options', 'hdrcharset=UTF-8']
-    let lastDir = ''
-    for (const s of req.sources) {
-      const dir = path.dirname(s)
-      if (dir !== lastDir) {
-        args.push('-C', dir)
-        lastDir = dir
+    const items = await collect(req.sources, state, notes)
+    total = items.length
+    if (state.cancelled) {
+      send({ finished: true, cancelled: true })
+      return
+    }
+    const zip = new yazl.ZipFile()
+    const out = createWriteStream(req.out, { flags: 'wx' }) // never replace an existing file (the caller picked a free name)
+    let lastSent = 0
+    const tick = (name: string): void => {
+      done++
+      if (done - lastSent >= 8 || done === total) {
+        lastSent = done
+        send({ done, total, current: name })
       }
-      args.push(path.basename(s))
     }
-    let done = 0
-    const r = await runTar(
-      args,
-      (line) => {
-        done++
-        if (done % 8 === 0) send({ done, total, current: line.replace(/^a\s+/, '') })
-      },
-      (k) => (kill = k)
-    )
-    if (cancelled) {
-      await fs.rm(req.out, { force: true }).catch(() => undefined)
-      send({ done, total, finished: true, cancelled: true })
-    } else if (r.code !== 0) {
-      await fs.rm(req.out, { force: true }).catch(() => undefined)
-      send({ done, total, finished: true, error: r.stderr || `tar が終了コード ${r.code} で終了しました` })
-    } else {
-      send({ done: total, total, finished: true })
+    for (const it of items) {
+      if (it.isDir) {
+        zip.addEmptyDirectory(it.rel, { mtime: it.mtime })
+        tick(it.rel)
+        continue
+      }
+      const compress = !STORE.has(path.extname(it.abs).toLowerCase())
+      zip.addReadStreamLazy(it.rel, { mtime: it.mtime, size: it.size, compress }, (cb) => {
+        const rs = createReadStream(it.abs)
+        rs.once('end', () => tick(it.rel))
+        cb(null, rs)
+      })
     }
+    zip.end()
+    const finished = pipeline(zip.outputStream, out)
+    const failed = new Promise<never>((_, reject) => zip.once('error', reject))
+    abort = () => {
+      const err = new Error('cancelled')
+      ;(zip.outputStream as unknown as { destroy(e: Error): void }).destroy(err)
+      out.destroy(err)
+    }
+    try {
+      await Promise.race([finished, failed])
+    } catch (err) {
+      out.destroy()
+      await fs.rm(req.out, { force: true }).catch(() => undefined)
+      if (state.cancelled) send({ done, total, finished: true, cancelled: true })
+      else send({ done, total, finished: true, error: describeError(err) })
+      return
+    }
+    send({ done: total, total, finished: true, errors: notes.length ? notes : undefined })
   } catch (err) {
-    send({ finished: true, error: describeError(err) })
+    await fs.rm(req.out, { force: true }).catch(() => undefined)
+    send({ done, total, finished: true, error: describeError(err) })
   } finally {
     unregister()
   }
 }
 
-export async function unzip(req: { id: string; zip: string; destDir: string; overwrite: boolean }, wc: WebContents): Promise<void> {
-  const send = (p: Partial<OpProgress>): void => {
-    if (!wc.isDestroyed()) wc.send('fs:progress', { id: req.id, done: 0, total: 0, current: '', finished: false, ...p })
+// ---- reading ----
+
+const oemJapanese = (): boolean => (app.getSystemLocale?.() || app.getLocale()).toLowerCase().startsWith('ja')
+
+/**
+ * The entry's name. Zips without the UTF-8 flag carry names in whatever code page made them: try UTF-8 first
+ * (many tools write it without saying so), then the code page Explorer would read them with — Shift_JIS on a
+ * Japanese system (zips made by Explorer here), CP437 elsewhere.
+ */
+function entryName(e: yauzl.Entry): string {
+  const raw = e.fileNameRaw
+  if (e.generalPurposeBitFlag & 0x800 || e.extraFields.some((f) => f.id === 0x7075)) {
+    return yauzl.getFileNameLowLevel(e.generalPurposeBitFlag, raw, e.extraFields, false)
   }
-  let kill: (() => void) | null = null
-  let cancelled = false
-  const unregister = registerJob(req.id, () => {
-    cancelled = true
-    kill?.()
-  })
   try {
-    const { count } = await listZip(req.zip)
-    await fs.mkdir(req.destDir, { recursive: true })
-    const args = ['-xvf', req.zip, '-C', req.destDir]
-    if (!req.overwrite) args.push('-k') // keep existing files
-    let done = 0
-    const r = await runTar(
-      args,
-      (line) => {
-        done++
-        if (done % 8 === 0) send({ done, total: count, current: line.replace(/^x\s+/, '') })
-      },
-      (k) => (kill = k)
-    )
-    if (cancelled) send({ done, total: count, finished: true, cancelled: true })
-    else if (r.code !== 0) send({ done, total: count, finished: true, error: r.stderr || `tar が終了コード ${r.code} で終了しました` })
-    else send({ done: count, total: count, finished: true })
-  } catch (err) {
-    send({ finished: true, error: describeError(err) })
+    return new TextDecoder('utf-8', { fatal: true }).decode(raw).replace(/\\/g, '/')
+  } catch {
+    /* not UTF-8 */
+  }
+  if (oemJapanese()) {
+    try {
+      // decode first, then turn separators around: 0x5C inside a Shift_JIS character is not a backslash
+      return new TextDecoder('shift_jis').decode(raw).replace(/\\/g, '/')
+    } catch {
+      /* fall through */
+    }
+  }
+  return yauzl.getFileNameLowLevel(0, raw, [], false)
+}
+
+const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
+
+/**
+ * A safe relative Windows path for an entry name, or null to skip it. Leading "/" and drive letters are dropped,
+ * ".." segments reject the entry (it would land outside the target), and characters Windows does not allow in
+ * names become "_".
+ */
+function safeRelative(name: string): string | null {
+  const parts = name
+    .replace(/^[A-Za-z]:/, '')
+    .split('/')
+    .filter((p) => p && p !== '.')
+  if (!parts.length || parts.some((p) => p === '..')) return null
+  return parts
+    .map((p) => {
+      // eslint-disable-next-line no-control-regex
+      let s = p.replace(/[<>:"|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '')
+      if (!s) s = '_'
+      if (RESERVED.test(s)) s = '_' + s
+      return s
+    })
+    .join('\\')
+}
+
+function openZip(zip: string): Promise<yauzl.ZipFile> {
+  return new Promise((resolve, reject) =>
+    yauzl.open(zip, { lazyEntries: true, decodeStrings: false, autoClose: false }, (err, z) => (err ? reject(err) : resolve(z)))
+  )
+}
+function nextEntry(z: yauzl.ZipFile): Promise<yauzl.Entry | null> {
+  return new Promise((resolve, reject) => {
+    const onEntry = (e: yauzl.Entry): void => {
+      cleanup()
+      resolve(e)
+    }
+    const onEnd = (): void => {
+      cleanup()
+      resolve(null)
+    }
+    const onError = (err: Error): void => {
+      cleanup()
+      reject(err)
+    }
+    const cleanup = (): void => {
+      z.off('entry', onEntry)
+      z.off('end', onEnd)
+      z.off('error', onError)
+    }
+    z.once('entry', onEntry)
+    z.once('end', onEnd)
+    z.once('error', onError)
+    z.readEntry()
+  })
+}
+function entryStream(z: yauzl.ZipFile, e: yauzl.Entry): Promise<NodeJS.ReadableStream> {
+  return new Promise((resolve, reject) => z.openReadStream(e, (err, s) => (err ? reject(err) : resolve(s))))
+}
+
+/** Names at the top of the archive and the number of entries (without extracting anything). */
+export async function listZip(zip: string): Promise<{ names: string[]; count: number }> {
+  const z = await openZip(zip)
+  try {
+    const top = new Set<string>()
+    let count = 0
+    for (let e = await nextEntry(z); e; e = await nextEntry(z)) {
+      count++
+      const rel = safeRelative(entryName(e))
+      if (rel) top.add(rel.split('\\')[0])
+    }
+    return { names: [...top], count }
   } finally {
+    z.close()
+  }
+}
+
+const isSymlinkEntry = (e: yauzl.Entry): boolean => ((e.externalFileAttributes >>> 16) & 0o170000) === 0o120000
+
+export async function unzip(req: { id: string; zip: string; destDir: string; overwrite: boolean }, wc: WebContents): Promise<void> {
+  const send = sender(req.id, wc)
+  const state = { cancelled: false }
+  let current: NodeJS.ReadableStream | null = null
+  const unregister = registerJob(req.id, () => {
+    state.cancelled = true
+    ;(current as unknown as { destroy?: (e: Error) => void } | null)?.destroy?.(new Error('cancelled'))
+  })
+  const notes: string[] = []
+  let done = 0
+  let total = 0
+  let z: yauzl.ZipFile | null = null
+  try {
+    z = await openZip(req.zip)
+    total = z.entryCount
+    const root = path.resolve(req.destDir)
+    await fs.mkdir(root, { recursive: true })
+    let lastSent = 0
+    for (let e = await nextEntry(z); e && !state.cancelled; e = await nextEntry(z)) {
+      const name = entryName(e)
+      const rel = safeRelative(name)
+      done++
+      if (done - lastSent >= 8 || done === total) {
+        lastSent = done
+        send({ done, total, current: name })
+      }
+      if (!rel) {
+        notes.push(`${name}: 展開先の外を指しているため展開しません`)
+        continue
+      }
+      const target = path.join(root, rel)
+      if (!target.toLowerCase().startsWith(root.toLowerCase() + path.sep)) {
+        notes.push(`${name}: 展開先の外を指しているため展開しません`)
+        continue
+      }
+      if (name.endsWith('/')) {
+        await fs.mkdir(target, { recursive: true })
+        continue
+      }
+      if (e.isEncrypted()) {
+        notes.push(`${name}: パスワード付きの項目は展開できません`)
+        continue
+      }
+      if (isSymlinkEntry(e)) {
+        notes.push(`${name}: シンボリック リンクは展開しません`)
+        continue
+      }
+      await fs.mkdir(path.dirname(target), { recursive: true })
+      if (!req.overwrite) {
+        try {
+          await fs.lstat(target)
+          continue // keep what is already there
+        } catch {
+          /* free */
+        }
+      }
+      try {
+        const rs = await entryStream(z, e)
+        current = rs
+        await pipeline(rs, createWriteStream(target))
+        current = null
+        const t = e.getLastModDate()
+        await fs.utimes(target, t, t).catch(() => undefined)
+      } catch (err) {
+        current = null
+        await fs.rm(target, { force: true }).catch(() => undefined) // no half-written file
+        if (state.cancelled) break
+        notes.push(`${name}: ${describeError(err)}`)
+      }
+    }
+    if (state.cancelled) send({ done, total, finished: true, cancelled: true, errors: notes.length ? notes : undefined })
+    else send({ done: total, total, finished: true, errors: notes.length ? notes : undefined })
+  } catch (err) {
+    send({ done, total, finished: true, error: describeError(err), errors: notes.length ? notes : undefined })
+  } finally {
+    z?.close()
     unregister()
   }
 }

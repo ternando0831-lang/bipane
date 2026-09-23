@@ -49,7 +49,14 @@ export async function getThumb(r: ThumbRequest): Promise<ThumbResult> {
   try {
     return await host.call<ThumbResult>('thumb', { key: r.key, path: r.path, px: r.px, cacheOnly: r.cacheOnly }, 30_000)
   } catch (err) {
-    return host.isHostFailure(err) ? { fallback: true } : { none: true }
+    if (host.isHostFailure(err)) return { fallback: true }
+    // a timeout says nothing about the file (a slow NAS, a long queue): drop the request and let the row ask again
+    // later, instead of remembering "no thumbnail" for it
+    if ((err as { code?: string }).code === 'ETIMEDOUT') {
+      void cancelThumbs([r.key])
+      return { cancelled: true }
+    }
+    return { none: true }
   }
 }
 

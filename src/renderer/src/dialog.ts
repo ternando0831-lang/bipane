@@ -18,9 +18,11 @@ export interface ModalOpts {
   isDisabled?: (value: string) => boolean
 }
 
-let openCount = 0
+/** Open dialogs, bottom first. Only the top one reacts to keys: every dialog listens on `document` in the capture
+ *  phase, so without this the one opened first (underneath) would take Enter / Esc meant for an alert on top. */
+const stack: HTMLElement[] = []
 export function isDialogOpen(): boolean {
-  return openCount > 0
+  return stack.length > 0
 }
 
 export function modal(opts: ModalOpts): Promise<string> {
@@ -28,6 +30,7 @@ export function modal(opts: ModalOpts): Promise<string> {
     const overlay = el('div', 'overlay')
     const box = el('div', 'dialog acrylic' + (opts.wide ? ' wide' : ''))
     box.setAttribute('role', 'dialog')
+    box.setAttribute('aria-modal', 'true')
     const main = el('div', 'dialog-main')
     main.append(el('div', 'dialog-title', opts.title))
     const content = el('div', 'dialog-body')
@@ -39,7 +42,8 @@ export function modal(opts: ModalOpts): Promise<string> {
     const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const close = (v: string): void => {
       overlay.remove()
-      openCount--
+      const at = stack.indexOf(box)
+      if (at >= 0) stack.splice(at, 1)
       document.removeEventListener('keydown', onKey, true)
       if (prevFocus?.isConnected && !prevFocus.closest('.dialog')) prevFocus.focus({ preventScroll: true })
       resolve(v)
@@ -54,8 +58,22 @@ export function modal(opts: ModalOpts): Promise<string> {
     box.append(row)
     overlay.append(box)
     const onKey = (ev: KeyboardEvent): void => {
+      if (stack[stack.length - 1] !== box) return // a dialog on top of this one owns the keyboard
       // a key consumed by the IME (Japanese conversion) must not confirm or cancel the dialog
       if (ev.isComposing || ev.keyCode === 229) return
+      if (ev.key === 'Tab') {
+        // keep the focus inside the dialog (the list underneath must not receive typing)
+        const f = [...box.querySelectorAll<HTMLElement>('button, input, textarea, select, [tabindex]:not([tabindex="-1"])')].filter(
+          (x) => !(x as HTMLButtonElement).disabled && x.offsetParent !== null
+        )
+        if (!f.length) return
+        const i = f.indexOf(document.activeElement as HTMLElement)
+        const next = ev.shiftKey ? (i <= 0 ? f.length - 1 : i - 1) : i < 0 || i === f.length - 1 ? 0 : i + 1
+        ev.preventDefault()
+        ev.stopImmediatePropagation()
+        f[next].focus()
+        return
+      }
       if (ev.key === 'Escape') {
         ev.preventDefault()
         ev.stopImmediatePropagation()
@@ -72,7 +90,7 @@ export function modal(opts: ModalOpts): Promise<string> {
       }
     }
     document.addEventListener('keydown', onKey, true)
-    openCount++
+    stack.push(box)
     document.body.append(overlay)
     const f = opts.initialFocus?.() ?? (row.querySelector('.primary') as HTMLElement | null) ?? (row.firstElementChild as HTMLElement)
     f?.focus()
@@ -116,7 +134,7 @@ export async function prompt(
     isDisabled: (v) => v === 'ok' && !!problem,
     initialFocus: () => {
       setTimeout(() => {
-        okBtn = document.querySelector<HTMLButtonElement>('.dialog .btn.primary')
+        okBtn = input.closest('.dialog')?.querySelector<HTMLButtonElement>('.btn.primary') ?? null
         check()
         input.focus()
         if (selectRange) input.setSelectionRange(selectRange[0], selectRange[1])

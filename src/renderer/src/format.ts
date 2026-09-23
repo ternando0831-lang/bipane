@@ -5,7 +5,8 @@ export function formatSize(bytes: number): string {
   const units = ['KB', 'MB', 'GB', 'TB']
   let v = bytes / 1024
   let i = 0
-  while (v >= 1024 && i < units.length - 1) {
+  // step up when the rounded figure would read 1024 (1,048,064 B is "1.0 MB", not "1024 KB")
+  while (i < units.length - 1 && (v >= 1024 || (v >= 10 ? Math.round(v) : Number(v.toFixed(1))) >= 1024)) {
     v /= 1024
     i++
   }
@@ -139,6 +140,17 @@ export function baseName(p: string): string {
   const s = p.replace(/\\$/, '')
   const i = s.lastIndexOf('\\')
   return i >= 0 ? s.slice(i + 1) || s : s
+}
+
+/** `c:` for a drive path, `\\server\share` for a network path: what decides move vs. copy on a drag */
+export function volumeOf(p: string): string {
+  const d = p.match(/^[A-Za-z]:/)
+  if (d) return d[0].toLowerCase()
+  const u = p.match(/^\\\\[^\\]+\\[^\\]+/)
+  return u ? u[0].toLowerCase() : p.toLowerCase()
+}
+export function sameVolume(a: string, b: string): boolean {
+  return volumeOf(a) === volumeOf(b)
 }
 
 export function isSamePath(a: string, b: string): boolean {

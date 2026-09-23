@@ -95,34 +95,68 @@ namespace ShellHost {
       return "null";
     }
 
+    /// <summary>
+    /// Files on the clipboard (CF_HDROP) and whether they were cut. Read with the Win32 calls directly: WinForms'
+    /// FileDrop getter reads each name into a MAX_PATH buffer and returns anything longer cut to 259 characters
+    /// (a deep node_modules path came back as its parent folder).
+    /// </summary>
     public static string ClipRead() {
-      IDataObject d = null;
-      for (int i = 0; i < 10 && d == null; i++) {
-        try { d = Clipboard.GetDataObject(); } catch (ExternalException) { Thread.Sleep(50); }
+      bool open = false;
+      for (int i = 0; i < 10 && !open; i++) {
+        open = OpenClipboard(Program.Ui.Handle);
+        if (!open) Thread.Sleep(50);
       }
-      if (d == null || !d.GetDataPresent(DataFormats.FileDrop)) return "{\"paths\":[],\"cut\":false}";
-      var files = d.GetData(DataFormats.FileDrop) as string[];
-      bool cut = false;
-      if (d.GetDataPresent("Preferred DropEffect")) {
-        var ms = d.GetData("Preferred DropEffect") as MemoryStream;
-        if (ms != null && ms.Length >= 4) {
-          var b = new byte[4];
-          ms.Position = 0;
-          ms.Read(b, 0, 4);
-          cut = (b[0] & 2) != 0;
-        }
-      }
+      if (!open) return "{\"paths\":[],\"cut\":false}";
       var items = new List<string>();
-      if (files != null) foreach (var f in files) items.Add(J.Q(f));
+      bool cut = false;
+      try {
+        IntPtr hdrop = GetClipboardData(15 /*CF_HDROP*/);
+        if (hdrop != IntPtr.Zero) {
+          uint n = DragQueryFileW(hdrop, 0xFFFFFFFF, null, 0);
+          for (uint k = 0; k < n; k++) {
+            uint len = DragQueryFileW(hdrop, k, null, 0);
+            var sb = new StringBuilder((int)len + 1);
+            if (DragQueryFileW(hdrop, k, sb, len + 1) > 0) items.Add(J.Q(sb.ToString()));
+          }
+        }
+        IntPtr hEff = GetClipboardData(RegisterClipboardFormatW("Preferred DropEffect"));
+        if (hEff != IntPtr.Zero) {
+          IntPtr p = GlobalLock(hEff);
+          if (p != IntPtr.Zero) {
+            try { cut = (Marshal.ReadInt32(p) & 2) != 0; } finally { GlobalUnlock(hEff); }
+          }
+        }
+      } finally {
+        CloseClipboard();
+      }
       return J.Obj("paths", J.Arr(items), "cut", J.B(cut));
     }
 
+    /// <summary>
+    /// The process is about to exit: whatever a shell menu put on the clipboard (its コピー / 切り取り hand over a
+    /// data object that lives in this process) is rendered now, or it would vanish with us.
+    /// </summary>
+    public static void FlushClipboard() {
+      try { OleFlushClipboard(); } catch { }
+    }
+
+    [DllImport("user32.dll", SetLastError = true)] static extern bool OpenClipboard(IntPtr owner);
+    [DllImport("user32.dll")] static extern bool CloseClipboard();
+    [DllImport("user32.dll")] static extern IntPtr GetClipboardData(uint format);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterClipboardFormatW(string name);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern uint DragQueryFileW(IntPtr hdrop, uint i, StringBuilder buf, uint cch);
+    [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr h);
+    [DllImport("ole32.dll")] static extern int OleFlushClipboard();
+
     // ---------- Open with ----------
-    public static string OpenWith(string path) {
+    /// <param name="owner">the app's window: the dialog is owned by it, so it comes up in front of the app rather than
+    /// behind it (this background process may not take the foreground on its own)</param>
+    public static string OpenWith(string path, IntPtr owner) {
       var info = new OPENASINFO();
       info.pcszFile = path;
       info.oaifInFlags = 0x1 | 0x4; // OAIF_ALLOW_REGISTRATION | OAIF_EXEC
-      int hr = Win.SHOpenWithDialog(IntPtr.Zero, ref info);
+      int hr = Win.SHOpenWithDialog(owner, ref info);
       if (hr != 0 && hr != unchecked((int)0x800704C7)) throw new HostError("EFAIL", "open with failed 0x" + hr.ToString("x"));
       return "null";
     }
@@ -132,7 +166,7 @@ namespace ShellHost {
     /// One SHFileOperation for the whole selection (per-item IFileOperation calls are slow for many files).
     /// No confirmation (the app already asked) but a warning if something is too big for the bin.
     /// </summary>
-    public static string Trash(List<string> paths) {
+    public static string Trash(List<string> paths, IntPtr owner) {
       if (paths.Count == 0) return "null";
       var sb = new StringBuilder();
       foreach (var p in paths) {
@@ -143,6 +177,7 @@ namespace ShellHost {
       IntPtr from = Marshal.StringToHGlobalUni(sb.ToString());
       try {
         var op = new SHFILEOPSTRUCT();
+        op.hwnd = owner; // "too big for the recycle bin" asks in front of the app, not behind it
         op.wFunc = 3; // FO_DELETE
         op.pFrom = from;
         // ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI | WANTNUKEWARNING

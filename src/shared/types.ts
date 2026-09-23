@@ -78,6 +78,8 @@ export interface OpResultItem {
   dest: string
   overwrote: boolean
   skipped: boolean
+  /** a folder was merged into an existing one: `dest` also holds items that were there before */
+  merged?: boolean
 }
 
 export interface OpProgress {
@@ -106,6 +108,8 @@ export interface SearchRequest {
 export interface SearchBatch {
   id: string
   hits: Entry[]
+  /** Windows' type names for extensions first seen in this batch */
+  types?: Record<string, string>
 }
 
 export interface SearchDone {
@@ -197,7 +201,7 @@ export interface ExploreApi {
     exists(path: string): Promise<boolean>
     stat(path: string): Promise<StatInfo | null>
     /** Names only (no stat / attrib): for path completion. Capped at 3000. */
-    listNames(dir: string): Promise<Array<{ name: string; isDir: boolean }>>
+    listNames(dir: string): Promise<Array<{ name: string; isDir: boolean; hidden?: boolean }>>
     /** Visible subfolder names of `dir` (navigation tree), sorted. */
     subdirs(dir: string): Promise<string[]>
     /** Expand %ENV%, ~, relative segments against `base`; say what the result is. */
@@ -285,7 +289,8 @@ export interface ExploreApi {
   }
   app: {
     /** Path passed on the command line of this launch (consumed once), or null. */
-    launchPath(): Promise<string | null>
+    /** folders / files passed on the command line (this launch and any second launch before the page was ready) */
+    launchPaths(): Promise<string[]>
     /** A second launch of the app asked us to open this path. */
     onOpenPath(cb: (p: string) => void): () => void
   }

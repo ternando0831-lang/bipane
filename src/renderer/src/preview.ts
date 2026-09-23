@@ -1,6 +1,6 @@
 import type { Entry } from '@shared/types'
 import { api } from './api'
-import { fileUrl, formatDate, formatSize, IMAGE_EXT, parentOf, VIDEO_EXT } from './format'
+import { fileUrl, formatDate, formatSize, IMAGE_EXT, parentOf, typeLabel, VIDEO_EXT } from './format'
 import { iconEl } from './icons'
 import { folderSize, onSizeUpdate, requestSize } from './dirsize'
 import { renderMarkdown } from './markdown'
@@ -13,6 +13,31 @@ const TEXT_EXT = new Set([
   '.py', '.rb', '.php', '.java', '.kt', '.c', '.h', '.cpp', '.hpp', '.cs', '.go', '.rs', '.sql', '.env', '.gitignore',
   '.editorconfig', '.svg', '.vue', '.svelte', '.lua', '.r', '.pl', '.swift', '.gradle', '.properties'
 ])
+
+/**
+ * A Markdown link / image target as a local path: relative to the document's folder, or an absolute drive path.
+ * Network locations (UNC, file://host/…) give null — loading them would make Windows sign in to that server.
+ */
+function localTarget(dir: string, href: string): string | null {
+  let h = href.replace(/[?#].*$/, '')
+  try {
+    h = decodeURIComponent(h)
+  } catch {
+    /* keep as written */
+  }
+  const fileUrl = h.match(/^file:(\/*)(.*)$/i)
+  if (fileUrl) {
+    // file:///C:/x is local; file://server/share/x is not
+    if (fileUrl[1].length !== 3 && fileUrl[1].length !== 1) return null
+    h = fileUrl[2]
+  }
+  h = h.replace(/\//g, '\\')
+  if (!h || h.startsWith('\\\\')) return null
+  if (/^[A-Za-z]:\\/.test(h)) return h
+  if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return null // some other scheme
+  if (h.startsWith('\\')) return dir.slice(0, 2) + h // root-relative on the document's drive
+  return dir.endsWith('\\') ? dir + h : dir + '\\' + h
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag)
@@ -27,6 +52,8 @@ export class Preview {
   private meta = el('div', 'pv-meta')
   private current: Entry | null = null
   private seq = 0
+  /** a link in a Markdown document points at a local file / folder: show it in the list */
+  onReveal: ((path: string) => void) | null = null
 
   constructor(private root: HTMLElement) {
     root.append(this.head, this.stage, this.meta)
@@ -54,7 +81,15 @@ export class Preview {
       m.pause()
       m.removeAttribute('src')
       m.load()
+      this.released = true
     }
+  }
+  private released = false
+  /** The operation that needed the file let go of was cancelled or failed: bring the player back. */
+  resumeMedia(): void {
+    if (!this.released) return
+    this.released = false
+    void this.show(this.current, true)
   }
 
   async show(e: Entry | null, force = false): Promise<void> {
@@ -64,6 +99,7 @@ export class Preview {
     if (!this.visible) return
     const my = ++this.seq
     this.releaseMedia()
+    this.released = false
     this.head.replaceChildren()
     this.stage.replaceChildren()
     this.meta.replaceChildren()
@@ -79,7 +115,7 @@ export class Preview {
     const addRow = (k: string, v: string): void => {
       rows.append(el('div', 'pv-k', k), el('div', 'pv-v', v))
     }
-    addRow('種類', e.isDir ? 'フォルダー' : e.ext ? e.ext.slice(1).toUpperCase() : 'ファイル')
+    addRow('種類', typeLabel(e)) // Windows' own type name, as in the 種類 column
     addRow('更新', formatDate(e.mtime))
     addRow('場所', e.path)
     this.meta.append(rows)
@@ -93,7 +129,7 @@ export class Preview {
       else {
         const btn = el('button', 'pv-btn', '計算する')
         btn.addEventListener('click', () => {
-          requestSize(e.path)
+          requestSize(e.path, true)
           this.sizeCell.textContent = '計算中…'
         })
         this.sizeCell.append(btn)
@@ -151,10 +187,20 @@ export class Preview {
         if (my !== this.seq) return
         const dir = parentOf(e.path) ?? ''
         const rendered = renderMarkdown(r.text, {
-          resolve: (href) => fileUrl(dir + '\\' + href.replace(/\//g, '\\')),
+          resolve: (href) => {
+            if (/^data:image\//i.test(href)) return href
+            const p = localTarget(dir, href)
+            return p ? fileUrl(p) : null // web images are blocked by the CSP anyway; network paths never load
+          },
           onLink: (href) => {
-            if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) window.open(href) // main opens it in the browser
-            else void api.shell.open(dir + '\\' + href.replace(/\//g, '\\').replace(/#.*$/, ''))
+            if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
+              window.open(href) // main hands it to the browser / mail app
+              return
+            }
+            // a file next to the document: show it in the list, never run it (a README linking to setup.exe
+            // must not start it on one click)
+            const p = localTarget(dir, href)
+            if (p) this.onReveal?.(p)
           }
         })
         const source = el('pre', 'pv-text', r.text)

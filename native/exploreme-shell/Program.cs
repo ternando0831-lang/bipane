@@ -52,7 +52,17 @@ namespace ShellHost {
       if (s == null) return "null";
       var sb = new StringBuilder(s.Length + 2);
       sb.Append('"');
-      foreach (char c in s) {
+      for (int i = 0; i < s.Length; i++) {
+        char c = s[i];
+        // a name can hold half of a surrogate pair (NTFS names are raw UTF-16): the UTF-8 writer would turn it into
+        // U+FFFD, so it goes out escaped and two such names stay two names
+        if (char.IsSurrogate(c)) {
+          if (char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) {
+            sb.Append(c).Append(s[i + 1]);
+            i++;
+          } else sb.Append("\\u").Append(((int)c).ToString("x4"));
+          continue;
+        }
         switch (c) {
           case '"': sb.Append("\\\""); break;
           case '\\': sb.Append("\\\\"); break;
@@ -146,9 +156,20 @@ namespace ShellHost {
         try { d = ser.Deserialize<Dictionary<string, object>>(line); } catch (Exception e) { Log("bad request: " + e.Message); continue; }
         long id = d.ContainsKey("id") ? Convert.ToInt64(d["id"]) : 0;
         string op = d.ContainsKey("op") ? Convert.ToString(d["op"]) : "";
-        Dispatch(id, op, new Args(d));
+        // a malformed request (a missing argument read right here) must fail that request, not end the reader
+        try { Dispatch(id, op, new Args(d)); } catch (Exception e) { Fail(id, e); }
       }
-      Environment.Exit(0); // parent is gone
+      // parent is gone. Hand over what a shell menu put on the clipboard first (it lives in this process)
+      try {
+        var r = Ui.BeginInvoke((MethodInvoker)ShellOps.FlushClipboard);
+        r.AsyncWaitHandle.WaitOne(2000);
+      } catch { }
+      Environment.Exit(0);
+    }
+
+    /// <summary>The app's window handle sent along with a request (owner of dialogs this process shows).</summary>
+    static IntPtr Hwnd(Args a) {
+      return new IntPtr(Convert.ToInt64(a.StrOr("owner", "0")));
     }
 
     delegate string Work();
@@ -188,8 +209,8 @@ namespace ShellHost {
         case "props": OnUi(id, delegate { return ShellOps.Properties(a.Strs("paths")); }); break;
         case "clipWrite": OnUi(id, delegate { return ShellOps.ClipWrite(a.Strs("paths"), a.Bool("cut")); }); break;
         case "clipRead": OnUi(id, delegate { return ShellOps.ClipRead(); }); break;
-        case "openWith": OnOwnSta(id, delegate { return ShellOps.OpenWith(a.Str("path")); }); break;
-        case "trash": OnOwnSta(id, delegate { return ShellOps.Trash(a.Strs("paths")); }); break;
+        case "openWith": OnOwnSta(id, delegate { return ShellOps.OpenWith(a.Str("path"), Hwnd(a)); }); break;
+        case "trash": OnOwnSta(id, delegate { return ShellOps.Trash(a.Strs("paths"), Hwnd(a)); }); break;
         case "theme": OnUi(id, delegate { ShellMenu.SetDark(a.Bool("dark")); return "null"; }); break;
         case "mica": OnPool(id, delegate { return ShellOps.ExtendFrame(new IntPtr(Convert.ToInt64(a.StrOr("hwnd", "0")))); }); break;
         default: Fail(id, new HostError("EINVAL", "unknown op " + op)); break;

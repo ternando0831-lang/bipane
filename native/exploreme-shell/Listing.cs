@@ -73,7 +73,8 @@ namespace ShellHost {
           n++;
         } while (Win.FindNextFileW(h, out fd));
         int last = Marshal.GetLastWin32Error();
-        if (last != 18 && last != 0) Program.Log("FindNextFile stopped with " + last + " in " + dir);
+        // stopped part-way (a network share dropped): half a listing would look like deleted items — report it
+        if (last != 18 && last != 0) throw ErrorFor(last, dir);
       } finally {
         Win.FindClose(h);
       }

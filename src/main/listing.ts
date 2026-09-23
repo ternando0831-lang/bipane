@@ -20,8 +20,10 @@ const HIDDEN_NAMES = new Set([
   'swapfile.sys'
 ])
 
+/** Before the attributes are known (Node fallback): only the OS's own files. A leading dot does not hide anything on
+ *  Windows (Explorer shows .git / .env), so it does not here either. */
 export function isHiddenName(name: string): boolean {
-  return name.startsWith('.') || HIDDEN_NAMES.has(name.toLowerCase())
+  return HIDDEN_NAMES.has(name.toLowerCase())
 }
 
 export async function entryFromDirent(dir: string, d: Dirent): Promise<Entry | null> {

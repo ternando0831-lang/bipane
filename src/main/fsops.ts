@@ -57,13 +57,16 @@ export async function uniqueName(target: string, isDir = false): Promise<string>
   throw new Error('一意な名前を作れませんでした')
 }
 
-async function countFiles(p: string): Promise<number> {
+async function countFiles(p: string, state?: { cancelled: boolean }): Promise<number> {
   try {
     const st = await fs.lstat(p)
     if (!st.isDirectory()) return 1
     const kids = await fs.readdir(p)
     let n = 1
-    for (const k of kids) n += await countFiles(path.join(p, k))
+    for (const k of kids) {
+      if (state?.cancelled) break // a huge tree or a slow share: 中止 must not wait for the count
+      n += await countFiles(path.join(p, k), state)
+    }
     return n
   } catch {
     return 1
@@ -79,6 +82,8 @@ interface Ctx {
   state: { cancelled: boolean }
   policy: ConflictPolicy
   tick: (n?: number) => void
+  /** items left alone on purpose (links), reported with the failures */
+  notes: string[]
 }
 
 export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
@@ -94,8 +99,11 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
   try {
     send({ current: '項目を数えています…' })
     const counts: number[] = []
-    for (const s of req.sources) counts.push(await countFiles(s))
+    for (const s of req.sources) counts.push(await countFiles(s, state))
     const total = counts.reduce((a, b) => a + b, 0)
+    // targets this operation already produced: two sources with the same name (search hits from different
+    // folders) must not land on one another — the second would silently replace the first
+    const claimed = new Set<string>()
     let done = 0
     let lastSent = 0
     const tick = (n = 1): void => {
@@ -124,7 +132,10 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
           throw new Error(`フォルダを自分自身の中には${req.kind === 'copy' ? 'コピー' : '移動'}できません`)
         }
         let overwrote = false
-        if (await pathExists(target)) {
+        let merged = false
+        if (claimed.has(path.resolve(target).toLowerCase())) {
+          target = await uniqueName(target, srcIsDir)
+        } else if (await pathExists(target)) {
           if (req.kind === 'copy' && samePath(target, src)) {
             // copying into its own folder: always make a sibling copy (Explorer's "- コピー")
             target = await uniqueName(target, srcIsDir)
@@ -138,12 +149,14 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
             const tst = await fs.lstat(target)
             if (tst.isDirectory() !== srcIsDir) throw new Error('種類が異なる同名の項目があります')
             overwrote = true
+            merged = srcIsDir
           }
         }
-        const ctx: Ctx = { state, policy: req.policy, tick }
-        if (req.kind === 'move') await moveOne(src, target, ctx, counts[i])
+        claimed.add(path.resolve(target).toLowerCase())
+        const ctx: Ctx = { state, policy: req.policy, tick, notes: errors }
+        if (req.kind === 'move') await releaseWatches([src], () => moveOne(src, target, ctx, counts[i]))
         else await copyOne(src, target, ctx, false)
-        results.push({ src, dest: target, overwrote, skipped: false })
+        results.push({ src, dest: target, overwrote, skipped: false, ...(merged ? { merged } : {}) })
       } catch (err) {
         errors.push(`${name}: ${describeError(err)}`)
       } finally {
@@ -171,6 +184,8 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
 async function copyOne(src: string, target: string, ctx: Ctx, deleteAfter: boolean): Promise<void> {
   const st = await fs.lstat(src)
   if (st.isSymbolicLink()) {
+    // never followed (a junction loop, or a link into a huge tree); say so instead of reporting a full success
+    ctx.notes.push(`${path.basename(src)}: シンボリック リンク／ジャンクションはコピーしません`)
     ctx.tick()
     return
   }
@@ -246,11 +261,14 @@ async function eachPath(paths: string[], fn: (p: string) => Promise<void>): Prom
 /** false: the user cancelled Windows' own confirmation — not an error (items done before that are in the bin). */
 export async function trashPaths(paths: string[]): Promise<boolean> {
   for (const p of paths) assertDeletable(p)
+  return releaseWatches(paths, () => trashNow(paths))
+}
+async function trashNow(paths: string[]): Promise<boolean> {
   // one shell operation for the whole selection (per-item trashItem is slow for many files); it cannot take
   // paths beyond MAX_PATH, and a "too big for the recycle bin" warning may wait on the user → no timeout
   if (host.available() && paths.every((p) => p.length < 260)) {
     try {
-      const r = await host.call<{ aborted?: boolean } | null>('trash', { paths }, null)
+      const r = await host.call<{ aborted?: boolean } | null>('trash', { paths, owner: host.ownerWindow() }, null)
       return !r?.aborted
     } catch (err) {
       if (!host.isHostFailure(err)) throw new Error(describeError(err))
@@ -261,22 +279,105 @@ export async function trashPaths(paths: string[]): Promise<boolean> {
 }
 
 export function removePaths(paths: string[]): Promise<void> {
-  return eachPath(paths, (p) => fs.rm(p, { recursive: true, force: true, maxRetries: 2 }))
+  return releaseWatches(paths, () => eachPath(paths, (p) => fs.rm(p, { recursive: true, force: true, maxRetries: 2 })))
 }
 
 // ---- directory watching (one watcher per path, refcounted) ----
+//
+// A watch holds a handle on the folder, and NTFS refuses to rename or move a folder while anything below it is
+// open: showing D:\photos\2024\trip in one pane would block renaming D:\photos in the other pane, in Explorer, or
+// ejecting the USB stick. So handles are held only while the window is in front (the user acts through the app,
+// and the app's own renames / moves / deletes close the watches in their way first — `releaseWatches`). While the
+// window is in the background the folders are polled instead: a folder's last-write time changes whenever an item
+// in it is added, removed or renamed, and a stat holds nothing open.
 interface WatchRec {
-  w: FSWatcher
+  dir: string
+  w: FSWatcher | null
   refs: number
   timer: NodeJS.Timeout | null
   wc: WebContents
+  /** last seen folder mtime while polling */
+  mtime: number
+  /** held off by an operation on this folder or above it */
+  suspended: number
 }
 const watchers = new Map<string, WatchRec>()
 const changeListeners = new Set<(dir: string) => void>()
+let foreground = true
+let poller: NodeJS.Timeout | null = null
+const POLL_MS = 1500
 
 /** Main-side subscribers (e.g. folder-size cache invalidation). */
 export function onDirChanged(fn: (dir: string) => void): void {
   changeListeners.add(fn)
+}
+
+function changed(rec: WatchRec): void {
+  if (rec.timer) clearTimeout(rec.timer)
+  rec.timer = setTimeout(() => {
+    rec.timer = null
+    for (const fn of changeListeners) fn(rec.dir)
+    if (!rec.wc.isDestroyed()) rec.wc.send('fs:changed', rec.dir)
+  }, 250)
+}
+
+function open(rec: WatchRec): void {
+  if (rec.w || !foreground || rec.suspended) return
+  try {
+    const w = fsWatch(rec.dir, { persistent: false }, () => changed(rec))
+    w.on('error', () => {
+      // the folder went away (deleted, drive removed): stop holding it; the pane finds out on its next listing
+      w.close()
+      if (rec.w === w) rec.w = null
+      changed(rec)
+    })
+    rec.w = w
+  } catch {
+    /* unwatchable (e.g. drive root without permission) */
+  }
+}
+function close(rec: WatchRec): void {
+  rec.w?.close()
+  rec.w = null
+}
+
+async function statMtime(dir: string): Promise<number> {
+  try {
+    return (await fs.stat(dir)).mtimeMs
+  } catch {
+    return -1
+  }
+}
+function poll(): void {
+  for (const rec of watchers.values()) {
+    if (rec.suspended) continue
+    void statMtime(rec.dir).then((m) => {
+      if (rec.mtime !== m) {
+        rec.mtime = m
+        changed(rec)
+      }
+    })
+  }
+}
+
+/** The window came to the front / went to the back (see above). */
+export function setWatchForeground(on: boolean): void {
+  if (foreground === on) return
+  foreground = on
+  if (on) {
+    if (poller) clearInterval(poller)
+    poller = null
+    for (const rec of watchers.values()) {
+      open(rec)
+      changed(rec) // catch up with what polling cannot see (a file growing in place)
+    }
+  } else {
+    for (const rec of watchers.values()) {
+      close(rec)
+      void statMtime(rec.dir).then((m) => (rec.mtime = m))
+    }
+    poller = setInterval(poll, POLL_MS)
+  }
 }
 
 export function watchDir(dir: string, wc: WebContents): void {
@@ -287,22 +388,10 @@ export function watchDir(dir: string, wc: WebContents): void {
     cur.wc = wc // a reloaded renderer must keep receiving events
     return
   }
-  try {
-    const w = fsWatch(dir, { persistent: false }, () => {
-      const rec = watchers.get(key)
-      if (!rec) return
-      if (rec.timer) clearTimeout(rec.timer)
-      rec.timer = setTimeout(() => {
-        rec.timer = null
-        for (const fn of changeListeners) fn(dir)
-        if (!rec.wc.isDestroyed()) rec.wc.send('fs:changed', dir)
-      }, 250)
-    })
-    w.on('error', () => unwatchDir(dir, true))
-    watchers.set(key, { w, refs: 1, timer: null, wc })
-  } catch {
-    /* unwatchable (e.g. drive root without permission) */
-  }
+  const rec: WatchRec = { dir, w: null, refs: 1, timer: null, wc, mtime: -1, suspended: 0 }
+  watchers.set(key, rec)
+  open(rec)
+  if (!foreground) void statMtime(dir).then((m) => (rec.mtime = m))
 }
 
 export function unwatchDir(dir: string, force = false): void {
@@ -312,7 +401,7 @@ export function unwatchDir(dir: string, force = false): void {
   cur.refs--
   if (cur.refs <= 0 || force) {
     if (cur.timer) clearTimeout(cur.timer)
-    cur.w.close()
+    close(cur)
     watchers.delete(key)
   }
 }
@@ -321,7 +410,33 @@ export function unwatchDir(dir: string, force = false): void {
 export function closeAllWatchers(): void {
   for (const rec of watchers.values()) {
     if (rec.timer) clearTimeout(rec.timer)
-    rec.w.close()
+    close(rec)
   }
   watchers.clear()
+}
+
+/**
+ * Let go of every watch on `paths` or below them for the duration of `fn` (renaming / moving / deleting a folder
+ * that one of the panes shows the inside of), then pick them up again where the folders still exist.
+ */
+export async function releaseWatches<T>(paths: string[], fn: () => Promise<T>): Promise<T> {
+  const roots = paths.map((p) => path.resolve(p).toLowerCase())
+  const hit = [...watchers.values()].filter((rec) => {
+    const d = path.resolve(rec.dir).toLowerCase()
+    return roots.some((r) => d === r || d.startsWith(r.endsWith(path.sep) ? r : r + path.sep))
+  })
+  for (const rec of hit) {
+    rec.suspended++
+    close(rec)
+  }
+  try {
+    return await fn()
+  } finally {
+    for (const rec of hit) {
+      rec.suspended--
+      if (watchers.get(rec.dir.toLowerCase()) !== rec) continue // unwatched meanwhile
+      open(rec)
+      changed(rec)
+    }
+  }
 }

@@ -6,10 +6,19 @@
  */
 
 export interface MarkdownOptions {
-  /** resolve a relative image / link target against the document's folder */
-  resolve(href: string): string
-  /** a link was clicked */
+  /** URL to load an image from (relative ones against the document's folder), or null to leave it out */
+  resolve(href: string): string | null
+  /** a link was clicked (in-page `#anchor` links are handled here and never reach this) */
   onLink(href: string): void
+}
+
+/** GitHub's heading anchors: lower case, punctuation dropped, spaces → '-' (Japanese letters stay). */
+function slug(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .replace(/\s/g, '-')
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -19,7 +28,10 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return e
 }
 
-const INLINE = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|<(https?:\/\/[^>\s]+)>|(\*\*|__)(?=\S)([\s\S]*?\S)\8|(\*|_)(?=\S)([\s\S]*?\S)\10|~~(?=\S)([\s\S]*?\S)~~|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'")\]])/g
+// `_` emphasis only at word edges (snake_case_name stays plain, as in CommonMark); `*` works anywhere
+// groups: 1-2 code, 3-4 image, 5-6 link, 7 <autolink>, 8 **strong**, 9 __strong__, 10 *em*, 11 _em_, 12 ~~strike~~, 13 bare URL
+const INLINE =
+  /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|<(https?:\/\/[^>\s]+)>|\*\*(?=\S)([\s\S]*?\S)\*\*|(?<![\p{L}\p{N}_])__(?=\S)([\s\S]*?\S)__(?![\p{L}\p{N}_])|\*(?=\S)([\s\S]*?\S)\*|(?<![\p{L}\p{N}_])_(?=\S)([\s\S]*?\S)_(?![\p{L}\p{N}_])|~~(?=\S)([\s\S]*?\S)~~|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'")\]])/gu
 
 function inline(text: string, into: HTMLElement, o: MarkdownOptions): void {
   let last = 0
@@ -28,19 +40,22 @@ function inline(text: string, into: HTMLElement, o: MarkdownOptions): void {
     if (i > last) into.append(text.slice(last, i))
     if (m[1] !== undefined) into.append(el('code', 'md-code', m[2].trim()))
     else if (m[3] !== undefined) {
-      const img = el('img', 'md-img')
-      img.alt = m[3]
-      img.src = /^[a-z]+:/i.test(m[4]) ? m[4] : o.resolve(m[4])
-      into.append(img)
+      const src = o.resolve(m[4])
+      if (src) {
+        const img = el('img', 'md-img')
+        img.alt = m[3]
+        img.src = src
+        into.append(img)
+      } else if (m[3]) into.append(`[${m[3]}]`)
     } else if (m[5] !== undefined) into.append(link(m[5], m[6], o))
     else if (m[7] !== undefined) into.append(link(m[7], m[7], o))
-    else if (m[8] !== undefined) {
+    else if (m[8] !== undefined || m[9] !== undefined) {
       const b = el('strong')
-      inline(m[9], b, o)
+      inline(m[8] ?? m[9], b, o)
       into.append(b)
-    } else if (m[10] !== undefined) {
+    } else if (m[10] !== undefined || m[11] !== undefined) {
       const em = el('em')
-      inline(m[11], em, o)
+      inline(m[10] ?? m[11], em, o)
       into.append(em)
     } else if (m[12] !== undefined) {
       const s = el('s')
@@ -59,6 +74,20 @@ function link(label: string, href: string, o: MarkdownOptions): HTMLAnchorElemen
   a.title = href
   a.addEventListener('click', (e) => {
     e.preventDefault()
+    if (href.startsWith('#')) {
+      // a table of contents: scroll to the heading inside the preview
+      let want = href.slice(1)
+      try {
+        want = decodeURIComponent(want)
+      } catch {
+        /* keep as written */
+      }
+      const target = [...(a.closest('.md')?.querySelectorAll<HTMLElement>('[data-anchor]') ?? [])].find(
+        (h) => h.dataset['anchor'] === slug(want) || h.dataset['anchor'] === want.toLowerCase()
+      )
+      target?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      return
+    }
     o.onLink(href)
   })
   return a
@@ -67,6 +96,8 @@ function link(label: string, href: string, o: MarkdownOptions): HTMLAnchorElemen
 interface ListItem {
   indent: number
   ordered: boolean
+  /** the number an ordered list starts at */
+  start: number
   text: string
   task: 'none' | 'todo' | 'done'
 }
@@ -102,11 +133,13 @@ export function renderMarkdown(src: string, o: MarkdownOptions): HTMLElement {
       root.append(pre)
       continue
     }
-    const h = line.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/)
+    // closing #s need a space before them: "# C#" keeps its #
+    const h = line.match(/^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/)
     if (h) {
       flushPara()
       const hx = el(`h${h[1].length}` as 'h1', 'md-h')
       inline(h[2], hx, o)
+      hx.dataset['anchor'] = slug(hx.textContent ?? '')
       root.append(hx)
       i++
       continue
@@ -174,17 +207,27 @@ export function renderMarkdown(src: string, o: MarkdownOptions): HTMLElement {
             i++
             continue
           }
+          // a "loose" list: blank lines between items keep the list (and its numbering) going
+          if (items.length && !lines[i].trim()) {
+            let j = i
+            while (j < lines.length && !lines[j].trim()) j++
+            if (j < lines.length && listRe.test(lines[j])) {
+              i = j
+              continue
+            }
+          }
           break
         }
         items.push({
           indent: m[1].replace(/\t/g, '  ').length,
           ordered: /\d/.test(m[2]),
+          start: /\d/.test(m[2]) ? parseInt(m[2], 10) : 1,
           text: m[4],
           task: m[3] ? (/x/i.test(m[3]) ? 'done' : 'todo') : 'none'
         })
         i++
       }
-      root.append(buildList(items, 0, o))
+      root.append(buildList(items, 0, o).list)
       continue
     }
     // indented code (4 spaces / tab) when not inside a paragraph
@@ -209,18 +252,21 @@ export function renderMarkdown(src: string, o: MarkdownOptions): HTMLElement {
   return root
 }
 
-function buildList(items: ListItem[], from: number, o: MarkdownOptions): HTMLElement {
+/** One list level starting at `from`; returns it and the index of the first item that does not belong to it. */
+function buildList(items: ListItem[], from: number, o: MarkdownOptions): { list: HTMLElement; next: number } {
   const base = items[from].indent
   const list = el(items[from].ordered ? 'ol' : 'ul', 'md-list')
+  if (items[from].ordered && items[from].start !== 1) list.setAttribute('start', String(items[from].start))
   let k = from
   while (k < items.length && items[k].indent >= base) {
     const it = items[k]
     if (it.indent > base) {
-      // deeper: nest under the previous <li>
+      // deeper: nest under the previous <li>; the sub-list says where it stopped (an item indented less than
+      // the sub-list but more than this level starts another sub-list instead of being dropped)
       const sub = buildList(items, k, o)
       const li = list.lastElementChild ?? list.appendChild(el('li'))
-      li.append(sub)
-      while (k < items.length && items[k].indent > base) k++
+      li.append(sub.list)
+      k = sub.next
       continue
     }
     const li = el('li', it.task !== 'none' ? 'md-task' : undefined)
@@ -235,5 +281,5 @@ function buildList(items: ListItem[], from: number, o: MarkdownOptions): HTMLEle
     list.append(li)
     k++
   }
-  return list
+  return { list, next: k }
 }

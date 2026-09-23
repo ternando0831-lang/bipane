@@ -12,6 +12,7 @@ import {
   IMAGE_EXT,
   VIDEO_EXT,
   isHomePath,
+  isInsideOf,
   isSamePath,
   joinPath,
   normalizePath,
@@ -19,6 +20,7 @@ import {
   rememberTypeNames,
   sortEntries,
   stubEntry,
+  sameVolume,
   transferProblem,
   typeLabel,
   uid,
@@ -28,7 +30,7 @@ import {
 import { iconEl } from './icons'
 import { closeMenu, showMenu, type MenuIconButton, type MenuItem } from './menu'
 import { G } from './glyphs'
-import { copyOrMove, copyToClipboard, pasteInto, removePermanent, trash, unzipInto, zipPaths } from './ops'
+import { copyOrMove, copyToClipboard, pasteInto, removePermanent, renameAll, trash, unzipInto, zipPaths } from './ops'
 import {
   clampColumn,
   COLUMN_ORDER,
@@ -71,6 +73,8 @@ export interface PaneHost {
   setShowHidden(on: boolean): void
   /** let go of any file the preview holds open (call before deleting / moving / renaming) */
   releasePreview(): void
+  /** the operation that needed the file released failed: let the preview play it again */
+  resumePreview(): void
   undo(): void
   redo(): void
   /** the shared column layout changed (visibility / widths): every pane re-renders */
@@ -187,7 +191,7 @@ export class PaneView {
   private suggest = h('div', 'path-suggest acrylic')
   private suggestItems: Array<{ name: string; isDir: boolean; full: string }> = []
   /** names of the folder the current suggestions came from, keyed by the typed folder part */
-  private suggestCache: { dirPart: string; names: Array<{ name: string; isDir: boolean }> } | null = null
+  private suggestCache: { dirPart: string; names: Array<{ name: string; isDir: boolean; hidden?: boolean }> } | null = null
   private suggestIndex = -1
   private suggestSeq = 0
   private suggestTimer: ReturnType<typeof setTimeout> | null = null
@@ -207,8 +211,6 @@ export class PaneView {
   private viewCache: Entry[] | null = null
   private rafPending = false
   private unwatchChanged: (() => void) | null = null
-  private refreshing = false
-  private refreshDirty = false
   /** row under the last mousedown, to turn a plain click on a multi-selection into a single selection */
   private mouseDownRow: HTMLElement | null = null
   /** in-place rename in progress (F2): the row must survive re-renders until Enter / Esc / blur */
@@ -268,9 +270,25 @@ export class PaneView {
   get selectedPaths(): string[] {
     return this.selectedEntries.map((e) => e.path)
   }
-  /** The visible order changed (sort, filter, hidden toggle, more search hits): recompute, keep the row DOM. */
+  /** The visible order changed (sort, filter, hidden toggle, more search hits): recompute, keep the row DOM.
+   *  cursor / anchor are positions: they follow their items to wherever those land in the new order. */
   invalidateView(): void {
+    const t = this.tab
+    const old = this.viewCache
+    const cur = t && old ? old[t.cursor]?.path : undefined
+    const anc = t && old ? old[t.anchor]?.path : undefined
     this.viewCache = null
+    if (t && (cur || anc)) {
+      const v = this.view
+      if (cur) {
+        const i = v.findIndex((e) => e.path === cur)
+        if (i >= 0) t.cursor = i
+      }
+      if (anc) {
+        const i = v.findIndex((e) => e.path === anc)
+        if (i >= 0) t.anchor = i
+      }
+    }
     this.clampIndices()
   }
   /** The entries themselves changed (load, refresh): rebuild the row DOM on the next render. */
@@ -464,7 +482,7 @@ export class PaneView {
       this.cancelSlowRename()
       this.slowRenameTimer = setTimeout(() => {
         this.slowRenameTimer = null
-        if (!this.editing && this.tab.selected.size === 1 && this.tab.selected.has(ent.path)) this.beginInlineRename(this.view.indexOf(ent))
+        if (!this.editing && this.tab.selected.size === 1 && this.tab.selected.has(ent.path)) this.beginInlineRename(this.view.findIndex((x) => x.path === ent.path))
       }, 550)
     })
     this.scroller.addEventListener('scroll', () => this.cancelSlowRename())
@@ -574,7 +592,7 @@ export class PaneView {
     this.pathInput.addEventListener('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return // IME is still converting
       // fast typing: the debounced fetch may lag behind the text — re-filter the cached names right now
-      if (e.key === 'Tab' || e.key === 'Enter') this.syncSuggest()
+      if ((e.key === 'Tab' || e.key === 'Enter') && this.suggestIndex < 0) this.syncSuggest() // a picked suggestion must survive
       const open = this.suggestItems.length > 0
       if (e.key === 'Enter') {
         e.stopPropagation()
@@ -670,6 +688,7 @@ export class PaneView {
     api.search.onBatch((b) => {
       const t = this.tabs.find((x) => x.search?.id === b.id)
       if (!t) return
+      rememberTypeNames(b.types)
       t.search!.hits.push(...b.hits)
       if (t === this.tab) {
         this.invalidateView() // rows already on screen stay put (no icon flicker, clicks keep working)
@@ -682,7 +701,9 @@ export class PaneView {
       t.search!.running = false
       t.search!.scanned = d.scanned
       t.search!.truncated = d.truncated
-      if (t === this.tab) this.renderStatus()
+      if (d.error) t.search!.error = d.error
+      // renderList, not just the status: with no hits the list still says 検索中…
+      if (t === this.tab) this.renderList()
     })
     // folder totals arrive asynchronously: patch the size cell in place and refresh the status line
     onSizeUpdate((p, s) => {
@@ -694,13 +715,25 @@ export class PaneView {
           cell.classList.add('dim')
         }
       }
-      if (this.tab.selected.has(p) || this.view.some((e) => e.path === p)) this.renderStatus()
+      // the status line sums the selection: only a selected folder matters, and one redraw per frame is plenty
+      // (several totals report every 200 ms, and summing walks the whole selection)
+      if (this.tab.selected.has(p)) this.scheduleStatus()
+    })
+  }
+
+  private statusPending = false
+  private scheduleStatus(): void {
+    if (this.statusPending) return
+    this.statusPending = true
+    requestAnimationFrame(() => {
+      this.statusPending = false
+      this.renderStatus()
     })
   }
 
   /** Alt+S / menu: compute the total size of every selected folder (results stay cached for a minute). */
   computeSelectedSizes(): void {
-    for (const e of this.selectedEntries) if (e.isDir) requestSize(e.path)
+    for (const e of this.selectedEntries) if (e.isDir) requestSize(e.path, true)
     this.renderStatus()
   }
 
@@ -755,6 +788,30 @@ export class PaneView {
     this.tabs.splice(i, 1)
     this.switchTab(Math.min(this.active > i ? this.active - 1 : this.active, this.tabs.length - 1), prev === t ? null : prev)
   }
+  /** A folder was renamed / moved: tabs showing it (or something inside it) follow, like Explorer's windows do. */
+  remapTabs(from: string, to: string): void {
+    const fix = (p: string): string => {
+      if (isHomePath(p)) return p
+      if (isSamePath(p, from)) return to
+      return isInsideOf(p, from) ? joinPath(to, p.slice(normalizePath(from).length).replace(/^\\/, '')) : p
+    }
+    let current = false
+    for (const t of this.tabs) {
+      const next = fix(t.path)
+      t.history = t.history.map(fix)
+      if (next !== t.path) {
+        t.path = next
+        if (t === this.tab) current = true
+      }
+    }
+    if (current) {
+      this.watchCurrent()
+      this.renderTabs()
+      this.renderPath()
+      void this.refresh()
+      this.host.persist()
+    } else this.renderTabs()
+  }
   reopenClosedTab(): void {
     const p = this.closedPaths.pop()
     if (p) this.openTab(p)
@@ -788,7 +845,7 @@ export class PaneView {
     const t = this.tab
     const p = normalizePath(path)
     const from = t.path
-    if (t.search) this.exitSearch(false)
+    if (t.search) this.exitSearch(false, false) // the new folder is listed below
     if (push && !isSamePath(t.path, p)) {
       t.history = t.history.slice(0, t.historyIndex + 1)
       t.history.push(p)
@@ -832,40 +889,54 @@ export class PaneView {
     const p = parentOf(from)
     if (p) void this.navigate(p).then(() => this.focusName(baseName(from)))
   }
-  /** Re-list the current folder in place. Overlapping calls (watcher bursts) are coalesced into one more run. */
-  async refresh(keepSelection = true): Promise<void> {
+  /**
+   * Re-list the current folder in place. Overlapping calls (watcher bursts, an operation finishing) are coalesced
+   * into one more run, and every caller in between waits for that run: `await refresh(); focusName(x)` must see
+   * the listing that has x in it, and the extra run keeps the selection the caller made meanwhile.
+   */
+  refresh(keepSelection = true): Promise<void> {
     if (this.isHome) {
       void this.home.render()
-      return
+      return Promise.resolve()
     }
     if (this.editing) {
       this.refreshAfterEdit = true // don't pull the row out from under the editor
-      return
+      return Promise.resolve()
     }
-    if (this.refreshing) {
-      this.refreshDirty = true
-      return
+    // a folder being opened is about to be listed anyway; re-listing now would supersede that load and skip what
+    // navigate() does once it lands (recent folders, 同期ナビ, the cursor)
+    if (this.opening.has(this.tab)) return Promise.resolve()
+    if (this.refreshRun) {
+      this.refreshAgain ??= this.refreshRun.then(() => {
+        this.refreshAgain = null
+        return this.refresh(true)
+      })
+      return this.refreshAgain
     }
-    this.refreshing = true
-    try {
-      const t = this.tab
-      const sel = keepSelection ? new Set(t.selected) : new Set<string>()
-      const cursorPath = this.view[t.cursor]?.path
-      const st = this.scroller.scrollTop
-      const ok = await this.load(t, true)
-      if (!ok || t !== this.tab) return // superseded, or the user switched tabs meanwhile
-      const present = new Set(t.entries.map((e) => e.path))
-      t.selected = new Set([...sel].filter((p) => present.has(p)))
-      if (cursorPath) t.cursor = this.view.findIndex((e) => e.path === cursorPath)
-      this.renderList()
-      this.scroller.scrollTop = st // after renderList: the spacer must have its new height first
-    } finally {
-      this.refreshing = false
-      if (this.refreshDirty) {
-        this.refreshDirty = false
-        void this.refresh(keepSelection)
-      }
-    }
+    const run = this.relist(keepSelection).finally(() => {
+      if (this.refreshRun === run) this.refreshRun = null
+    })
+    this.refreshRun = run
+    return run
+  }
+  private refreshRun: Promise<void> | null = null
+  private refreshAgain: Promise<void> | null = null
+  /** tabs whose folder is being opened (a non-silent load in flight) */
+  private opening = new WeakSet<Tab>()
+  private async relist(keepSelection: boolean): Promise<void> {
+    const t = this.tab
+    const sel = keepSelection ? new Set(t.selected) : new Set<string>()
+    const cursorPath = this.view[t.cursor]?.path
+    const anchorPath = this.view[t.anchor]?.path
+    const st = this.scroller.scrollTop
+    const ok = await this.load(t, true)
+    if (!ok || t !== this.tab) return // superseded, or the user switched tabs meanwhile
+    const present = new Set(t.entries.map((e) => e.path))
+    t.selected = new Set([...sel].filter((p) => present.has(p)))
+    if (cursorPath) t.cursor = this.view.findIndex((e) => e.path === cursorPath)
+    if (anchorPath) t.anchor = this.view.findIndex((e) => e.path === anchorPath)
+    this.renderList()
+    this.scroller.scrollTop = st // after renderList: the spacer must have its new height first
   }
 
   /** Load `t.path` into `t`. Returns false when a newer load for the same tab was issued meanwhile. */
@@ -892,7 +963,13 @@ export class PaneView {
         this.render()
       }
     }
-    const res = await api.fs.list(t.path)
+    if (!silent) this.opening.add(t)
+    let res: Awaited<ReturnType<typeof api.fs.list>>
+    try {
+      res = await api.fs.list(t.path)
+    } finally {
+      if (!silent && seq === t.loadSeq) this.opening.delete(t)
+    }
     if (seq !== t.loadSeq) return false // navigated / reloaded meanwhile: a newer response wins
     if (silent && this.editing && t === this.tab) {
       // a background re-list must not rebuild the row that is being renamed; redo it afterwards
@@ -963,8 +1040,12 @@ export class PaneView {
   }
 
   // ---------- path edit ----------
+  /** what a relative path typed in the address bar is relative to (the home page has no folder: the user's) */
+  private get baseDir(): string {
+    return this.isHome ? this.host.homePath() : this.tab.path
+  }
   beginPathEdit(): void {
-    this.pathInput.value = this.tab.path
+    this.pathInput.value = this.isHome ? '' : this.tab.path // home: is not a folder to edit
     this.pathBar.classList.add('editing')
     this.pathInput.focus()
     this.pathInput.select()
@@ -980,7 +1061,7 @@ export class PaneView {
     const typed = this.pathInput.value
     this.scroller.focus()
     if (!commit || !typed.trim()) return
-    const r = await api.fs.resolve(typed, this.tab.path)
+    const r = await api.fs.resolve(typed, this.baseDir)
     if (r.kind === 'dir') {
       if (!isSamePath(r.path, this.tab.path)) void this.navigate(r.path)
     } else if (r.kind === 'file') {
@@ -1002,9 +1083,9 @@ export class PaneView {
     const cut = Math.max(text.lastIndexOf('\\'), text.lastIndexOf('/'))
     return { dirPart: cut >= 0 ? text.slice(0, cut + 1) : '', prefix: text.slice(cut + 1).toLowerCase() }
   }
-  private filterSuggest(dirPart: string, prefix: string, names: Array<{ name: string; isDir: boolean }>): void {
+  private filterSuggest(dirPart: string, prefix: string, names: Array<{ name: string; isDir: boolean; hidden?: boolean }>): void {
     let items = names
-      .filter((n) => n.name.toLowerCase().startsWith(prefix) && (settings.showHidden || !n.name.startsWith('.')))
+      .filter((n) => n.name.toLowerCase().startsWith(prefix) && (settings.showHidden || !n.hidden))
       .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name, 'ja'))
       .slice(0, 12)
       .map((n) => ({ ...n, full: dirPart + n.name }))
@@ -1025,7 +1106,7 @@ export class PaneView {
     const seq = ++this.suggestSeq
     const { dirPart, prefix } = this.splitTyped()
     try {
-      const dir = await api.fs.resolve(dirPart || '.', this.tab.path)
+      const dir = await api.fs.resolve(dirPart || '.', this.baseDir)
       if (seq !== this.suggestSeq) return
       if (dir.kind !== 'dir') throw new Error('not a dir')
       const names = await api.fs.listNames(dir.path)
@@ -1104,7 +1185,7 @@ export class PaneView {
     this.render()
     await api.search.start({ id: t.search.id, root: t.path, query, maxResults: 5000, includeHidden: settings.showHidden })
   }
-  private exitSearch(rerender: boolean): void {
+  private exitSearch(rerender: boolean, relist = true): void {
     const t = this.tab
     if (!t.search) return
     if (t.search.running) void api.search.cancel(t.search.id)
@@ -1114,6 +1195,8 @@ export class PaneView {
     t.cursor = this.view.length ? 0 : -1
     t.anchor = -1
     if (rerender) this.render()
+    // the folder was not watched while the results were up: show what changed meanwhile
+    if (relist) void this.refresh()
   }
   private clearFilterAndSearch(): void {
     this.tab.searchMode = false
@@ -1123,6 +1206,44 @@ export class PaneView {
     this.applySearchMode()
     this.invalidateView()
     this.render()
+    if (this.tab.cursor >= 0) this.scrollIntoView(this.tab.cursor)
+  }
+  /** Search results are a list of their own: operations on them patch it (the folder listing does not cover it). */
+  forgetHits(paths: string[]): void {
+    const s = this.tabs.map((t) => t.search).filter((x) => !!x)
+    if (!s.length) return
+    const gone = new Set(paths.map((p) => p.toLowerCase()))
+    const under = (p: string): boolean => {
+      const l = p.toLowerCase()
+      for (const g of gone) if (l === g || l.startsWith(g.endsWith('\\') ? g : g + '\\')) return true
+      return false
+    }
+    for (const t of this.tabs) {
+      if (!t.search) continue
+      const before = t.search.hits.length
+      t.search.hits = t.search.hits.filter((e) => !under(e.path))
+      if (t.search.hits.length !== before) {
+        for (const p of [...t.selected]) if (under(p)) t.selected.delete(p)
+        if (t === this.tab) {
+          this.invalidateView()
+          this.renderList()
+        }
+      }
+    }
+  }
+  renameHit(from: string, to: string): void {
+    for (const t of this.tabs) {
+      const h = t.search?.hits.find((e) => isSamePath(e.path, from))
+      if (!h) continue
+      const name = baseName(to)
+      const dot = name.lastIndexOf('.')
+      Object.assign(h, { path: to, name, ext: h.isDir || dot <= 0 ? '' : name.slice(dot).toLowerCase() })
+      if (t.selected.delete(from)) t.selected.add(to)
+      if (t === this.tab) {
+        this.invalidate()
+        this.renderList()
+      }
+    }
   }
 
   // ---------- view mode ----------
@@ -1222,10 +1343,13 @@ export class PaneView {
   }
   private scrollIntoView(i: number): void {
     const { cols, cellH } = this.layout()
-    const top = Math.floor(i / cols) * cellH
+    // cells start ROWS_TOP below the content top and the highlight sits 2px into its cell: keep the whole band
+    // (and a hair below it) in view, not just the cell's nominal slot
+    const slot = Math.floor(i / cols) * cellH
+    const bottom = ROWS_TOP + slot + cellH + 2
     const vh = this.scroller.clientHeight
-    if (top < this.scroller.scrollTop) this.scroller.scrollTop = top
-    else if (top + cellH > this.scroller.scrollTop + vh) this.scroller.scrollTop = top + cellH - vh
+    if (slot < this.scroller.scrollTop) this.scroller.scrollTop = slot
+    else if (bottom > this.scroller.scrollTop + vh) this.scroller.scrollTop = bottom - vh
   }
 
   // ---------- actions ----------
@@ -1259,7 +1383,7 @@ export class PaneView {
     const dirs = sel.filter((e) => e.isDir)
     const go = (): void => {
       for (const f of files) this.openEntry(f)
-      dirs.slice(1).forEach((d) => this.openTab(d.path, false))
+      dirs.slice(1).reverse().forEach((d) => this.openTab(d.path, false)) // each goes right after the current tab: reversed keeps their order
       if (dirs[0]) void this.navigate(dirs[0].path)
     }
     if (files.length > 10) {
@@ -1337,11 +1461,13 @@ export class PaneView {
         this.cancelInlineRename()
         this.scroller.focus({ preventScroll: true })
       } else if (ev.key === 'Tab') {
-        // commit and continue with the neighbour, like a spreadsheet
+        // commit and continue with the neighbour, like a spreadsheet (and Explorer). The neighbour is found by
+        // path afterwards: the renamed item may have moved in the sort order
         ev.preventDefault()
-        const next = ev.shiftKey ? i - 1 : i + 1
+        const nextPath = this.view[ev.shiftKey ? i - 1 : i + 1]?.path
         void this.commitInlineRename().then((ok) => {
-          if (ok && next >= 0 && next < this.view.length) this.beginInlineRename(next)
+          const j = nextPath ? this.view.findIndex((x) => x.path === nextPath) : -1
+          if (ok && j >= 0) this.beginInlineRename(j)
         })
       }
     })
@@ -1371,7 +1497,7 @@ export class PaneView {
     if (!name || name === oldName) {
       this.cancelInlineRename()
       this.scroller.focus({ preventScroll: true })
-      return false
+      return true // nothing to do is not a failure: Tab moves on to the next name
     }
     const why = validateName(name)
     if (why) {
@@ -1401,6 +1527,7 @@ export class PaneView {
       this.focusName(name)
       return true
     } catch (err) {
+      this.host.resumePreview()
       await alert('名前を変更できませんでした', (err as Error).message)
       await this.refresh(false)
       return false
@@ -1413,45 +1540,47 @@ export class PaneView {
     const pairs = await batchRenameDialog(entries, this.tab.entries)
     if (!pairs?.length || this.tab.path !== dir) return
     this.host.releasePreview()
-    const froms = new Set(pairs.map((p) => p.from.toLowerCase()))
-    const rotates = pairs.some((p) => froms.has(p.to.toLowerCase()))
-    const done: RenamePair[] = []
+    let done: RenamePair[] = pairs
     try {
-      if (rotates) {
-        // a → b while b → a: park everything under temporary names first
-        const tmp = pairs.map((p) => ({ ...p, via: `${p.from}.__tmp_${uid()}` }))
-        for (const p of tmp) await api.fs.rename(p.from, p.via)
-        for (const p of tmp) {
-          await api.fs.rename(p.via, p.to)
-          done.push(p)
-        }
-      } else {
-        for (const p of pairs) {
-          await api.fs.rename(p.from, p.to)
-          done.push(p)
-        }
-      }
+      await renameAll(pairs) // rotating names (a ↔ b, 01 → 02 → 03) go through temporary names
     } catch (err) {
+      done = ((err as { done?: RenamePair[] }).done ?? []) as RenamePair[]
+      this.host.resumePreview()
       await alert('名前を変更できませんでした', `${done.length} / ${pairs.length} 件まで完了\n${(err as Error).message}`)
     }
     if (done.length) pushUndo({ kind: 'rename', items: done.map((p) => ({ from: p.from, to: p.to })), label: `名前の変更 ${done.length} 件` })
-    for (const p of done) this.host.pathRenamed(p.from, p.to)
-    await this.refresh(false)
     const t = this.tab
-    t.selected = new Set(done.map((p) => p.to).filter((p) => t.entries.some((e) => e.path === p)))
-    this.renderList()
+    await this.afterOp(t, dir, () => {
+      const renamed = new Set(done.map((p) => p.to.toLowerCase()))
+      t.selected = new Set(this.view.filter((e) => renamed.has(e.path.toLowerCase())).map((e) => e.path))
+      this.renderList()
+    })
+  }
+  /**
+   * After an operation that took a while (a progress toast, a dialog): re-list, and select its result only if the
+   * user is still on the folder it happened in — they may have gone elsewhere and made a selection there meanwhile.
+   */
+  async afterOp(t: Tab, dir: string, select: () => void): Promise<void> {
+    const here = (): boolean => this.tab === t && isSamePath(t.path, dir)
+    if (!here()) return this.refresh()
+    await this.refresh(false)
+    if (here()) select()
   }
   async deleteSelected(permanent: boolean): Promise<void> {
     const paths = this.selectedPaths
     if (!paths.length) return
-    this.host.releasePreview()
+    const t = this.tab
+    const dir = t.path
+    const i = t.cursor
+    // (the preview lets go of a playing file once the user has confirmed: ops.ts)
     const ok = permanent ? await removePermanent(paths) : await trash(paths)
-    if (ok) {
-      const i = this.tab.cursor
-      await this.refresh(false)
+    if (!ok) return
+    this.forgetHits(paths)
+    this.host.other(this).forgetHits(paths)
+    await this.afterOp(t, dir, () => {
       this.selectOnly(Math.min(i, this.view.length - 1))
       this.focus()
-    }
+    })
   }
   async transferToOther(kind: 'copy' | 'move'): Promise<void> {
     const paths = this.selectedPaths
@@ -1469,7 +1598,6 @@ export class PaneView {
       await alert('同じフォルダーです', '反対側のペインが同じフォルダーを表示しています。')
       return
     }
-    if (kind === 'move') this.host.releasePreview()
     if (await copyOrMove(kind, paths, other.tab.path)) {
       await other.refresh()
       if (kind === 'move') await this.refresh(false)
@@ -1483,11 +1611,12 @@ export class PaneView {
   async zipSelected(): Promise<void> {
     const paths = this.selectedPaths
     if (!paths.length || this.isHome) return
-    const out = await zipPaths(paths, this.tab.path)
+    const t = this.tab
+    const dir = t.path
+    const out = await zipPaths(paths, dir)
     if (!out) return
-    pushUndo({ kind: 'create', path: out, isDir: false, label: '圧縮: ' + baseName(out) })
-    await this.refresh(false)
-    this.focusName(baseName(out))
+    pushUndo({ kind: 'archive', path: out, isDir: false, label: '圧縮: ' + baseName(out), again: () => zipPaths(paths, dir) })
+    await this.afterOp(t, dir, () => this.focusName(baseName(out)))
   }
   /** ここに展開 / 反対側のペインに展開 */
   async unzipSelected(toOther: boolean): Promise<void> {
@@ -1498,18 +1627,26 @@ export class PaneView {
       await alert('反対側のペインにフォルダーがありません', '2 画面にして反対側でフォルダーを開いてから実行してください。')
       return
     }
-    const folder = await unzipInto(e.path, target.tab.path)
-    if (!folder) return
-    pushUndo({ kind: 'create', path: folder, isDir: true, label: '展開: ' + baseName(e.path) })
-    await target.refresh(false)
-    target.focusName(baseName(folder))
+    const targetTab = target.tab
+    const dest = targetTab.path
+    const r = await unzipInto(e.path, dest)
+    if (!r) return
+    // extracting over an existing folder mixed with what was there: undoing would bin those files too
+    if (r.fresh)
+      pushUndo({
+        kind: 'archive',
+        path: r.folder,
+        isDir: true,
+        label: '展開: ' + baseName(e.path),
+        again: () => unzipInto(e.path, dest).then((x) => x?.folder ?? null)
+      })
+    await target.afterOp(targetTab, dest, () => target.focusName(baseName(r.folder)))
   }
   private async dropPaths(paths: string[], dest: string, force: 'copy' | 'move' | null): Promise<void> {
     if (!paths.length || isHomePath(dest)) return
     if (transferProblem(paths, dest)) return // same folder / into itself: silently a no-op, like Explorer
-    const srcDir = parentOf(paths[0]) ?? ''
-    const sameDrive = srcDir.slice(0, 2).toLowerCase() === dest.slice(0, 2).toLowerCase()
-    const kind = force ?? (sameDrive ? 'move' : 'copy')
+    // Explorer: a drag within one drive (or one network share) moves, across them it copies
+    const kind = force ?? (sameVolume(paths[0], dest) ? 'move' : 'copy')
     if (await copyOrMove(kind, paths, dest)) {
       await this.refresh()
       await this.host.other(this).refresh()
@@ -1790,6 +1927,9 @@ export class PaneView {
     }
     const onKey = (ev: KeyboardEvent): void => {
       if (ev.key === 'Escape') {
+        // this Esc only cancels the rectangle (the list's own Esc would drop the search or the selection)
+        ev.preventDefault()
+        ev.stopPropagation()
         this.tab.selected = base
         this.renderList()
         finish()
@@ -1920,12 +2060,19 @@ export class PaneView {
    */
   async showNativeMenu(x: number, y: number, extended: boolean, background = false): Promise<void> {
     if (this.isHome) return
-    const sel = this.selectedEntries
+    let sel = this.selectedEntries
+    // Windows' menu works on items of one folder (it resolves every name against the first item's folder): search
+    // hits from several folders keep to the folder of the item under the cursor, like the property sheet does
+    const anchor = this.view[this.tab.cursor] ?? sel[0]
+    if (anchor && sel.length > 1) {
+      const dir = (parentOf(anchor.path) ?? '').toLowerCase()
+      sel = sel.filter((e) => (parentOf(e.path) ?? '').toLowerCase() === dir)
+    }
     const one = sel.length === 1 ? sel[0] : null
-    const r =
-      background || !sel.length
-        ? await api.shell.nativeMenu({ dir: this.tab.path, x, y, extended })
-        : await api.shell.nativeMenu({ paths: sel.map((e) => e.path), x, y, extended, isDir: !!one?.isDir })
+    const onItems = !background && sel.length > 0
+    const r = !onItems
+      ? await api.shell.nativeMenu({ dir: this.tab.path, x, y, extended })
+      : await api.shell.nativeMenu({ paths: sel.map((e) => e.path), x, y, extended, isDir: !!one?.isDir })
     if (r.unavailable) {
       await alert('Windows のメニューを表示できません', '補助プロセスが動いていません。アプリを再起動してください。')
       return
@@ -1938,6 +2085,11 @@ export class PaneView {
         case 'delete':
           return void this.deleteSelected(false)
         case 'paste':
+          // on a folder item it means "into that folder", on the background "here"
+          if (onItems && one?.isDir)
+            return void pasteInto(one.path).then((ok) => {
+              if (ok) void this.refresh()
+            })
           return void this.paste()
         case 'newfolder':
           return void this.createFolder()
@@ -2066,7 +2218,9 @@ export class PaneView {
           : t.search
             ? t.search.running
               ? '検索中…'
-              : '見つかりませんでした'
+              : t.search.error
+                ? `検索できませんでした: ${t.search.error}`
+                : '見つかりませんでした'
             : t.filter
               ? '一致する項目がありません'
               : 'このフォルダーは空です'
@@ -2206,7 +2360,7 @@ export class PaneView {
     } else {
       // Explorer's wording: "10 個の項目"
       text = `${v.length.toLocaleString()} 個の項目`
-      if (t.filter) text += `（${t.entries.length.toLocaleString()} 個中）`
+      if (t.filter) text += `（${t.entries.filter((e) => !e.system && (settings.showHidden || !e.hidden)).length.toLocaleString()} 個中）`
     }
     this.statusText.replaceChildren(h('span', '', {}, text))
     if (sel.length) {

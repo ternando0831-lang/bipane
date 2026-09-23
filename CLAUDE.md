@@ -17,6 +17,9 @@ Electron 33 + electron-vite + TypeScript（レンダラーはフレームワー�
 - ドラッグの自動化は `drag.ps1`（`mouse_event` の MOVE|ABSOLUTE で注入。`SetCursorPos` だと OLE ドラッグが追従しない）。ドロップ先は「フォルダ行」にすると 1 画面／2 画面のどちらでも成立する
 - **アプリのウィンドウは `Get-Process` の `MainWindowTitle` で探さない。** ツールチップ（Chromium はタイトル無しの可視トップレベルウィンドウ）が出ていると、それが "main window" になって `NO_WINDOW` になる。`EnumWindows` で「可視かつタイトルに Explore Me を含む」ウィンドウを探す（scratchpad の `keys.ps1` `shot.ps1` `click.ps1` `drag.ps1` は対応済み）。クリック後はカーソルをタイトルバーへ退避させる
 - Windows のプロパティシートは `Get-Process` の `MainWindowHandle` に出ない。存在確認は `EnumWindows` で「自プロセスの可視ウィンドウ数」を数える（`shellx.ts` の `PS_WINDOW_COUNT`）
+- **ユーザーが Explore Me を使っている間は、試験用に別のインスタンスを立てる。** `--user-data-dir=<scratchpad>\profile` を付けると単一インスタンスのロック・localStorage・ウィンドウ位置が別になり、ユーザーのタブや設定を汚さない。ウィンドウはタイトルではなく**起動した PID のもの**を EnumWindows で探す（タイトルは両方 `… — Explore Me`）。ユーザーのインスタンスを止めない
+- 補助プロセスの exe はユーザーのインスタンスがロックしている。開発時は環境変数 `EXPLOREME_SHELL_EXE` で別の場所にビルドした exe を使える（`shellhost.ts`、未パッケージ時のみ）。csc は PowerShell から Windows パスで呼ぶ（Git Bash の `native/*.cs` は csc が解釈できない）
+- **Bash ツールのヒアドキュメントでは `\\` が `\` に潰れる**（`'C:\\Windows'` が `C:Windows` になった）。バックスラッシュを含む試験用 JS は Write ツールでファイルに書く
 
 ## 補助プロセス（exploreme-shell.exe）
 
@@ -31,6 +34,9 @@ Electron 33 + electron-vite + TypeScript（レンダラーはフレームワー�
 ## 設計上の約束
 
 - vault への書き込みはしない。IPC は `src/shared/types.ts` の `ExploreApi` が契約。追加するときは types → preload → main の順で3か所そろえる
+- **main の IPC は `ipc.handle` / `ipc.on`（`index.ts`）で登録し、`ipcMain` を直接使わない。** 送信元がアプリ自身のページ（最上位フレーム・アプリのファイル）であることを確かめてから呼ぶ。プレビューの PDF の枠などからは何も呼べない
+- **レンダラーはサンドボックス有効（`sandbox: true`）。** preload で `require` できるのは `electron`（contextBridge / ipcRenderer / webUtils）だけ。Node のモジュールを preload に持ち込まない
+- **プレビューに出すファイルの中身は信用しない。** Markdown のリンクは http(s) / mailto だけ外へ渡し、ローカルのファイルは一覧で選ぶだけ（実行しない。README の `[手順](setup.exe)` を 1 クリックで起動させない）。画像は同じドライブのローカルパスか data: だけ（`file://サーバー/` や UNC は Windows がそのサーバーへサインインしに行く）
 - ファイル操作は必ず `ops.ts` 経由（衝突確認・進捗トースト・エラー表示をまとめている）
 - リストは仮想スクロール。表示方法（詳細 / 一覧 / 中アイコン / 大アイコン）はセルのグリッドとして統一し、`pane.ts` の `CELL`（送り高さ・最小幅）と `styles.css` の `.list.mode-*` を同時に変える。行 DOM を直接保持せず `view` の index で扱う
 - テーマは `styles.css` の CSS 変数だけで切り替える（`:root` = ライト、`:root[data-theme='dark']` = ダーク）。TS 側で色を直書きしない。`win:setTheme` はモード（system / light / dark）をメインへ渡し、`nativeTheme.themeSource` が Mica の色味・キャプションボタン・補助プロセスのメニューをそろえる。アクセント色は Windows の設定色（`--sys-accent`、`win:accent`）
@@ -47,7 +53,8 @@ Electron 33 + electron-vite + TypeScript（レンダラーはフレームワー�
 - Electron の既定メニューは `Menu.setApplicationMenu(null)` で外している（Alt がメニューバーに取られ、Ctrl+R がリロードになるため）。DevTools は未パッケージ時の F12
 - **ホーム画面はタブの path が仮想値 `home:`（`format.ts` の `HOME_PATH`）。** fs を呼ぶ処理（`load`・監視・貼り付け・作成・削除・ドロップ・反対側へ転送）は `isHome` / `isHomePath` でガードする。`breadcrumbs`／`baseName`／`parentOf` は対応済み。起動時の `fs.exists` チェックからも除外する
 - お気に入り・最近・仮置きは `settings`（`state.ts`）が唯一の正で、サイドバー（`sidebar.ts` / `tray.ts`）とホーム画面（`home.ts`）は毎回そこから描く。変更したら `listsChanged()`（main.ts）で永続化と再描画をまとめて行う。名前変更・移動は `remapPath` で追従
-- zip は `System32\tar.exe`（bsdtar）を引数配列で spawn。**作成時は `--options hdrcharset=UTF-8` を必ず付ける**（無いと日本語名が `?` になり展開で `_` に化ける）。進捗は `-v` の行数
+- zip は **yazl / yauzl（プロセス内）**。`System32\tar.exe` は使わない: 名前をコマンドラインの ANSI コードページで受けるため、絵文字など範囲外の名前で**クラッシュする**（0xC0000005、2026-09-23 に再現）。作成は UTF-8 名＋ZIP64 自動、圧縮済みの形式（jpg・mp4・zip 等）は無圧縮で格納。展開は UTF-8 フラグ → UTF-8 として読めるか → 日本語環境なら Shift_JIS → CP437 の順で名前を読み、`..`・絶対パス・シンボリックリンク・パスワード付きは展開しない
+- **フォルダーの監視（`fs.watch`）はウィンドウが前面の間だけハンドルを持つ。** NTFS は配下にハンドルが開いているフォルダーの名前変更・移動を拒否する（子フォルダーを表示していると、もう片方のペインやエクスプローラーから親の名前変更ができず、USB も取り外せなかった）。裏にある間はフォルダーの更新日時を 1.5 秒ごとに見る。アプリ自身の名前変更・移動・削除は `releaseWatches(paths, fn)` の中で行う（`fsops.ts`）
 - 列は `settings.columns`（全体設定）→ `columnTemplate()` を `:root` の `--cols` に流す。行は `dataset.sig` が違えば作り直す。**名前列も含めて固定幅**（エクスプローラーと同じく伸ばさない。名前 120〜900・他 40〜400 でドラッグ、境界のダブルクリックで既定）。並びは 名前・更新日時・種類・サイズ。種類は `DirListing.types`（補助プロセスの `typeNames`＝Windows の種類名）
 - 永続化は `localStorage`（`explore-me:state`）。タブのパス・アクティブペイン・分割比・1画面・プレビュー・隠し表示・フォルダーごとの表示方法・起動時の動作
 - **起動時は既定で左右ともホームタブ 1 枚**（`settings.startup = 'home'`）。設定（Ctrl+,）で `restore` にすると前回のタブをそのまま復元する。起動のたびにホームタブを「足す」実装にしない（起動ごとにタブが 1 枚ずつ増えた）

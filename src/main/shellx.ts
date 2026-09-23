@@ -7,8 +7,10 @@ import type { ClipboardFiles } from '@shared/types'
 import { runPowerShell } from './listing'
 import * as host from './shellhost'
 
+/** PowerShell single-quoted literal. PowerShell also treats the typographic quotes ‘ ’ ‚ ‛ as single quotes, so
+ *  they are doubled too (a name like a’;calc;’ would otherwise break out of the string). */
 function psQuote(s: string): string {
-  return "'" + s.replace(/'/g, "''") + "'"
+  return "'" + s.replace(/['‘’‚‛]/g, (q) => q + q) + "'"
 }
 
 /** Fire-and-forget child: an unhandled 'error' event would crash the main process. */
@@ -25,7 +27,7 @@ export async function openPath(p: string): Promise<string> {
 export async function openWith(p: string): Promise<void> {
   if (!host.available()) return openWithRundll(p)
   // modal: settles only when the user closes the dialog, so no timeout and nobody waits for it
-  void host.call('openWith', { path: p }, null).catch((err) => {
+  void host.call('openWith', { path: p, owner: host.ownerWindow() }, null).catch((err) => {
     if (host.isHostFailure(err)) openWithRundll(p)
     else console.error('[openWith]', err.message)
   })
@@ -98,9 +100,10 @@ async function showPropertiesPs(p: string): Promise<void> {
 }
 
 export async function openTerminal(dir: string): Promise<void> {
-  // Prefer Windows Terminal, fall back to a PowerShell console. The directory travels in an environment
-  // variable so it never passes through cmd.exe's parser.
-  const wt = spawn('wt.exe', ['-d', dir], { detached: true, stdio: 'ignore', windowsHide: true })
+  // Prefer Windows Terminal, fall back to a PowerShell console. The folder never appears on a command line: wt
+  // splits its arguments at ';' (a folder named "x;calc" would run calc), and cmd.exe has its own parser — wt
+  // gets it as its working directory ("-d ."), the fallback in an environment variable.
+  const wt = spawn('wt.exe', ['-d', '.'], { cwd: dir, detached: true, stdio: 'ignore', windowsHide: true })
   wt.on('error', () => {
     // console apps must not be `detached` (see showProperties); `start` gives PowerShell its own window
     detach(

@@ -83,7 +83,7 @@ const api: ExploreApi = {
     unzip: (req) => ipcRenderer.invoke('archive:unzip', req)
   },
   app: {
-    launchPath: () => ipcRenderer.invoke('app:launchPath'),
+    launchPaths: () => ipcRenderer.invoke('app:launchPaths'),
     onOpenPath: on<string>('app:openPath')
   },
   pathsFromFiles: (files) => {

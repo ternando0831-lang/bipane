@@ -124,10 +124,15 @@ export class CommandBar {
       b.append(Object.assign(document.createElement('span'), { textContent: label }))
       b.append(svgIcon(G.chevronDown, 12))
     }
+    // a second click on the same button closes its menu. By the time `click` arrives the press has already
+    // closed the menu (menu.ts closes on any mousedown outside it) and cleared `open`, so remember the state at
+    // pointerdown, which comes before both
+    let wasOpen = false
+    b.addEventListener('pointerdown', () => (wasOpen = b.classList.contains('open')))
     b.addEventListener('click', () => {
-      // a second click on the same button closes its menu
-      if (isMenuOpen() && b.classList.contains('open')) {
-        closeMenu()
+      if (wasOpen) {
+        wasOpen = false
+        if (isMenuOpen()) closeMenu()
         return
       }
       const r = b.getBoundingClientRect()

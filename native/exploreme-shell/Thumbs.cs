@@ -15,7 +15,12 @@ namespace ShellHost {
 
     static readonly object gate = new object();
     static readonly List<Job> thumbQueue = new List<Job>();
+    /// <summary>type icons (by extension, no disk access): always quick</summary>
     static readonly List<Job> iconQueue = new List<Job>();
+    /// <summary>an item's own icon (drives, shortcuts, customised folders) reads the item: a disconnected network drive
+    /// can hold it for many seconds, so these wait in their own line and never hold up the list's type icons</summary>
+    static readonly List<Job> fileIconQueue = new List<Job>();
+    enum Kind { Thumb, Icon, FileIcon }
     static readonly HashSet<string> cancelled = new HashSet<string>();
     static readonly Dictionary<string, string> iconPngByIndex = new Dictionary<string, string>();
     /// <summary>when each worker picked up its current job (watchdog)</summary>
@@ -24,15 +29,17 @@ namespace ShellHost {
 
     public static void Start(int workers) {
       thumbWorkers = workers;
-      for (int i = 0; i < workers; i++) StartWorker(false);
-      StartWorker(true);
+      for (int i = 0; i < workers; i++) StartWorker(Kind.Thumb);
+      StartWorker(Kind.Icon);
+      StartWorker(Kind.FileIcon);
       var dog = new Thread(Watchdog);
       dog.IsBackground = true;
       dog.Start();
     }
 
-    static void StartWorker(bool icons) {
-      var t = new Thread(delegate () { WorkerLoop(icons); });
+    static void StartWorker(Kind kind) {
+      var t = new Thread(delegate () { WorkerLoop(kind); });
+      t.Name = kind.ToString();
       t.SetApartmentState(ApartmentState.STA);
       t.IsBackground = true;
       t.Start();
@@ -48,15 +55,15 @@ namespace ShellHost {
           foreach (var t in stuck) busySince.Remove(t);
         }
         foreach (var t in stuck) {
-          Program.Log("worker stuck, replacing");
-          StartWorker(t.Name == "icons");
+          Program.Log("worker stuck, replacing " + t.Name);
+          StartWorker((Kind)Enum.Parse(typeof(Kind), t.Name));
         }
       }
     }
 
     public static void Icon(long id, Args a) {
       var j = new Job { Id = id, Key = a.StrOr("key", ""), Path = a.Str("path"), Px = a.Int("px", 16), Mode = a.StrOr("mode", "ext"), IsIcon = true, Queued = DateTime.UtcNow };
-      lock (gate) { iconQueue.Add(j); Monitor.PulseAll(gate); }
+      lock (gate) { (j.Mode == "file" ? fileIconQueue : iconQueue).Add(j); Monitor.PulseAll(gate); }
     }
 
     public static void Enqueue(long id, Args a) {
@@ -81,12 +88,12 @@ namespace ShellHost {
       }
     }
 
-    static void WorkerLoop(bool icons) {
-      if (icons) Thread.CurrentThread.Name = "icons";
+    static void WorkerLoop(Kind kind) {
+      bool icons = kind != Kind.Thumb;
       while (true) {
         Job j;
         lock (gate) {
-          var q = icons ? iconQueue : thumbQueue;
+          var q = kind == Kind.Thumb ? thumbQueue : kind == Kind.Icon ? iconQueue : fileIconQueue;
           while (q.Count == 0) Monitor.Wait(gate);
           // newest first: while scrolling, the rows on screen are the ones asked for last
           int idx = icons ? 0 : q.Count - 1;
@@ -121,16 +128,14 @@ namespace ShellHost {
       for (int i = 0; i < listIds.Length; i++) {
         sizes[i] = new[] { 16, 32, 48, 256 }[i];
         try {
-          IImageList il;
-          Guid g = IID_IImageList;
-          if (Win.SHGetImageList(listIds[i], ref g, out il) == 0) {
+          UseImageList(listIds[i], delegate (IImageList il) {
             IntPtr h = IntPtr.Zero;
             il.GetIcon(0, 1, ref h);
             if (h != IntPtr.Zero) {
               using (var ico = System.Drawing.Icon.FromHandle(h)) sizes[i] = ico.Width;
               Win.DestroyIcon(h);
             }
-          }
+          });
         } catch { }
       }
       listSizes = sizes;
@@ -182,16 +187,38 @@ namespace ShellHost {
     }
 
     static Bitmap ListIcon(int list, int index) {
-      IImageList il;
+      Bitmap result = null;
+      UseImageList(list, delegate (IImageList il) {
+        IntPtr h = IntPtr.Zero;
+        il.GetIcon(index, 1 /*ILD_TRANSPARENT*/, ref h);
+        if (h == IntPtr.Zero) return;
+        try {
+          using (var ico = System.Drawing.Icon.FromHandle(h)) result = ico.ToBitmap();
+        } finally {
+          Win.DestroyIcon(h);
+        }
+      });
+      return result;
+    }
+
+    delegate void ImageListUse(IImageList il);
+    /// <summary>
+    /// The system image list is one object for the whole process, and the CLR keeps a single wrapper per COM pointer,
+    /// bound to the apartment that made it first. Two icon threads (type icons, items' own icons) would then share
+    /// one wrapper across apartments, which fails (E_NOINTERFACE: the image list cannot be marshalled). So every use
+    /// gets its own wrapper on the calling thread, released right after.
+    /// </summary>
+    static void UseImageList(int list, ImageListUse use) {
       Guid g = IID_IImageList;
-      if (Win.SHGetImageList(list, ref g, out il) != 0) return null;
-      IntPtr h = IntPtr.Zero;
-      il.GetIcon(index, 1 /*ILD_TRANSPARENT*/, ref h);
-      if (h == IntPtr.Zero) return null;
+      IntPtr p;
+      if (Win.SHGetImageList(list, ref g, out p) != 0 || p == IntPtr.Zero) return;
+      object o = null;
       try {
-        using (var ico = System.Drawing.Icon.FromHandle(h)) return ico.ToBitmap();
+        o = Marshal.GetUniqueObjectForIUnknown(p);
+        use((IImageList)o);
       } finally {
-        Win.DestroyIcon(h);
+        if (o != null) Marshal.ReleaseComObject(o);
+        Marshal.Release(p);
       }
     }
 

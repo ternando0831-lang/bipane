@@ -1,11 +1,11 @@
 import './styles.css'
 import { api } from './api'
 import { isDialogOpen } from './dialog'
-import { copyOrMove } from './ops'
+import { copyOrMove, onOpCompleted, onRenamed, setFileHolder } from './ops'
 import { applyColumnStyles, PaneView, type PaneHost } from './pane'
 import { Preview } from './preview'
 import { Sidebar } from './sidebar'
-import { baseName, HOME_PATH, isHomePath, isInsideOf, isSamePath, joinPath, parentOf, transferProblem } from './format'
+import { baseName, HOME_PATH, isHomePath, isInsideOf, isSamePath, joinPath, parentOf, sameVolume, transferProblem } from './format'
 import { isFavorite, loadPersisted, newTab, noteRecent, remapPath, rememberFolderView, savePersisted, settings, toggleFavorite, type ViewMode } from './state'
 import { settingsDialog } from './settings-dialog'
 import { alert, infoToast } from './dialog'
@@ -85,6 +85,7 @@ const host: PaneHost = {
   persist,
   setShowHidden,
   releasePreview: () => preview.releaseMedia(),
+  resumePreview: () => preview.resumeMedia(),
   undo: () => void doUndo(false),
   redo: () => void doUndo(true),
   columnsChanged: () => {
@@ -102,6 +103,10 @@ const host: PaneHost = {
   },
   pathRenamed: (from, to) => {
     remapPath(from, to)
+    for (const p of panes) {
+      p.remapTabs(from, to)
+      p.renameHit(from, to)
+    }
     listsChanged()
     void tray.validate()
   },
@@ -232,6 +237,22 @@ function swapPanes(): void {
 }
 
 const preview = new Preview(document.getElementById('preview')!)
+// a playing video / song in the preview keeps its file open: let go before it is moved or deleted
+setFileHolder({ release: () => preview.releaseMedia(), resume: () => preview.resumeMedia() })
+// a Markdown link to a local file shows it in the list (it is never run from a document)
+preview.onReveal = (p) =>
+  void api.fs.stat(p).then(async (st) => {
+    if (!st) return infoToast(`見つかりません: ${baseName(p)}`)
+    const pane = active()
+    if (st.isDir) await pane.navigate(p)
+    else {
+      const parent = parentOf(p)
+      if (!parent) return
+      if (!isSamePath(parent, pane.tab.path)) await pane.navigate(parent)
+      pane.focusName(baseName(p))
+    }
+    pane.focus()
+  })
 // created once the panes exist (below); hooks above tolerate it being undefined during construction
 let commandBar: CommandBar | undefined
 
@@ -361,7 +382,11 @@ async function boot(): Promise<void> {
     if (settings.startup === 'restore') {
       const s = saved?.panes[i]
       const tabs = s?.tabs.filter((t) => t.path) ?? []
-      const ok = await Promise.all(tabs.map((t) => (isHomePath(t.path) ? true : api.fs.exists(t.path))))
+      // a network path that does not answer must not hold the window without tabs: keep it after a moment and let
+      // its own listing report the problem
+      const quick = (p: string): Promise<boolean> =>
+        Promise.race([api.fs.exists(p), new Promise<boolean>((r) => setTimeout(() => r(true), 1500))])
+      const ok = await Promise.all(tabs.map((t) => (isHomePath(t.path) ? true : quick(t.path))))
       const kept = tabs.filter((_, k) => ok[k])
       if (kept.length) {
         valid = kept
@@ -380,8 +405,7 @@ async function boot(): Promise<void> {
   host.activate(panes[activeIndex])
   updateTitle()
   booted = true
-  const launch = await api.app.launchPath()
-  if (launch) await openExternalPath(launch)
+  for (const p of await api.app.launchPaths()) await openExternalPath(p)
 }
 
 /** `explore-me <path>` from a shell or a second launch: a folder opens in a new tab, a file is revealed. */
@@ -445,8 +469,7 @@ const sidebar = new Sidebar(sideEl, {
       if (problem !== '同じフォルダーです') void alert('ここには入れられません', problem)
       return
     }
-    const sameDrive = paths[0].slice(0, 2).toLowerCase() === dest.slice(0, 2).toLowerCase()
-    void copyOrMove(forceCopy ? 'copy' : sameDrive ? 'move' : 'copy', paths, dest).then((ok) => {
+    void copyOrMove(forceCopy ? 'copy' : sameVolume(paths[0], dest) ? 'move' : 'copy', paths, dest).then((ok) => {
       if (ok) for (const p of panes) void p.refresh()
     })
   },
@@ -466,6 +489,27 @@ const sidebar = new Sidebar(sideEl, {
   listsChanged,
   tray
 })
+
+// pinned, parked and recent paths follow whatever moved them: a drag or paste (and the undo of one), a rename's
+// undo / redo, a batch rename. (The tray drops items it moved itself before this runs: its listener came first.)
+onOpCompleted((r) => {
+  if (r.kind !== 'move' || !r.progress.results) return
+  let n = 0
+  for (const x of r.progress.results) {
+    if (x.skipped || x.merged) continue
+    remapPath(x.src, x.dest)
+    for (const p of panes) {
+      p.remapTabs(x.src, x.dest)
+      p.renameHit(x.src, x.dest)
+    }
+    n++
+  }
+  if (n) {
+    listsChanged()
+    void tray.validate()
+  }
+})
+onRenamed((from, to) => host.pathRenamed(from, to))
 
 // ---- splitter drag ----
 splitter.addEventListener('mousedown', (e) => {

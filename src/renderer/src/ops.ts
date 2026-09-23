@@ -20,6 +20,35 @@ export function onOpCompleted(cb: (r: OpCompleted) => void): () => void {
   return () => completedListeners.delete(cb)
 }
 
+/** A single item changed its path outside a copy / move (rename, and its undo / redo): pins and the tray follow. */
+const renameListeners = new Set<(from: string, to: string) => void>()
+export function onRenamed(cb: (from: string, to: string) => void): void {
+  renameListeners.add(cb)
+}
+export function notifyRenamed(from: string, to: string): void {
+  for (const cb of renameListeners) cb(from, to)
+}
+
+/**
+ * Files about to be moved or deleted must not be held open (a playing video in the preview locks its file:
+ * "使用中"). Called once the user has confirmed, so cancelling a dialog leaves the player alone; `after`
+ * tells the holder whether the operation went through.
+ */
+let holder: { release(): void; resume(): void } = { release: () => undefined, resume: () => undefined }
+export function setFileHolder(h: { release(): void; resume(): void }): void {
+  holder = h
+}
+async function whileReleased<T>(run: () => Promise<T>, ok: (r: T) => boolean): Promise<T> {
+  holder.release()
+  let r: T | undefined
+  try {
+    r = await run()
+    return r
+  } finally {
+    if (r === undefined || !ok(r)) holder.resume()
+  }
+}
+
 api.fs.onProgress((p) => {
   toasts.get(p.id)?.update(p.done, p.total, p.current.includes('\\') ? baseName(p.current) : p.current)
   if (p.finished) {
@@ -101,8 +130,11 @@ export async function zipPaths(sources: string[], dir: string): Promise<string |
   }
 }
 
-/** 展開: into `destDir\<zip name>\`; an existing folder asks overwrite / keep both / skip. Resolves with the folder. */
-export async function unzipInto(zip: string, destDir: string): Promise<string | null> {
+/**
+ * 展開: into `destDir\<zip name>\`; an existing folder asks overwrite / keep both / skip. Resolves with the folder
+ * and whether it is new (extracting over an existing folder mixes with what was there: not something to undo).
+ */
+export async function unzipInto(zip: string, destDir: string): Promise<{ folder: string; fresh: boolean } | null> {
   let folder = `${destDir}\\${stripExt(baseName(zip))}`
   let overwrite = false
   if (await api.fs.exists(folder)) {
@@ -114,7 +146,7 @@ export async function unzipInto(zip: string, destDir: string): Promise<string | 
   const id = uid()
   try {
     const r = await runJob(id, `展開: ${baseName(zip)}`, () => api.archive.unzip({ id, zip, destDir: folder, overwrite }))
-    return !r.error && !r.cancelled ? folder : null
+    return !r.error && !r.cancelled ? { folder, fresh: !overwrite } : null
   } catch {
     return null
   }
@@ -153,38 +185,88 @@ export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destD
     }
   }
   const title = `${kind === 'copy' ? 'コピー' : '移動'}: ${sources.length} 項目 → ${baseName(destDir) || destDir}`
-  try {
-    const result = await runRequest({ id: uid(), kind, sources, destDir, policy }, title)
-    return !result.error && !result.cancelled
-  } catch {
-    return false
+  const run = async (): Promise<boolean> => {
+    try {
+      const result = await runRequest({ id: uid(), kind, sources, destDir, policy }, title)
+      return !result.error && !result.cancelled
+    } catch {
+      return false
+    }
   }
+  return kind === 'move' ? whileReleased(run, (ok) => ok) : run()
 }
 
 export async function trash(paths: string[]): Promise<boolean> {
   if (!paths.length) return false
   const label = paths.length === 1 ? `"${baseName(paths[0])}"` : `${paths.length} 項目`
   if (!(await confirm('ごみ箱に移動', `${label} をごみ箱に移動しますか？`, 'ごみ箱へ'))) return false
-  try {
-    // false: cancelled in Windows' own confirmation (too big for the bin) — no error, and the watcher shows
-    // whatever went before the cancel
-    return await api.fs.trash(paths)
-  } catch (e) {
-    await alert('削除できませんでした', (e as Error).message)
-    return false
-  }
+  return whileReleased(async () => {
+    try {
+      // false: cancelled in Windows' own confirmation (too big for the bin) — no error, and the watcher shows
+      // whatever went before the cancel
+      return await api.fs.trash(paths)
+    } catch (e) {
+      await alert('削除できませんでした', (e as Error).message)
+      return false
+    }
+  }, (ok) => ok)
 }
 
 export async function removePermanent(paths: string[]): Promise<boolean> {
   if (!paths.length) return false
   const label = paths.length === 1 ? `"${baseName(paths[0])}"` : `${paths.length} 項目`
   if (!(await confirm('完全に削除', `${label} を完全に削除します。この操作は元に戻せません。`, '完全に削除', true))) return false
+  return whileReleased(async () => {
+    try {
+      await api.fs.remove(paths)
+      return true
+    } catch (e) {
+      await alert('削除できませんでした', (e as Error).message)
+      return false
+    }
+  }, (ok) => ok)
+}
+
+/** Rename several items as one step. Names that rotate (a → b while b → a, renumbering 01 → 02 → 03) go through
+ *  temporary names first. Resolves with the pairs that went through; throws with those attached on a failure. */
+export async function renameAll(pairs: Array<{ from: string; to: string }>): Promise<void> {
+  const done: Array<{ from: string; to: string }> = []
+  const froms = new Set(pairs.map((p) => p.from.toLowerCase()))
+  const rotates = pairs.some((p) => froms.has(p.to.toLowerCase()) && p.to.toLowerCase() !== p.from.toLowerCase())
   try {
-    await api.fs.remove(paths)
-    return true
-  } catch (e) {
-    await alert('削除できませんでした', (e as Error).message)
-    return false
+    if (rotates) {
+      const tmp = pairs.map((p) => ({ ...p, via: `${p.from}.__tmp_${uid()}` }))
+      const parked: typeof tmp = []
+      try {
+        for (const p of tmp) {
+          await api.fs.rename(p.from, p.via)
+          parked.push(p)
+        }
+      } catch (err) {
+        // put back what was parked before giving up
+        for (const p of parked.reverse()) await api.fs.rename(p.via, p.from).catch(() => undefined)
+        throw err
+      }
+      for (let i = 0; i < tmp.length; i++) {
+        try {
+          await api.fs.rename(tmp[i].via, tmp[i].to)
+        } catch (err) {
+          // the ones still under a temporary name go back to their own names
+          for (const p of tmp.slice(i)) await api.fs.rename(p.via, p.from).catch(() => undefined)
+          throw err
+        }
+        done.push(tmp[i])
+      }
+    } else {
+      for (const p of pairs) {
+        await api.fs.rename(p.from, p.to)
+        done.push(p)
+      }
+    }
+  } catch (err) {
+    throw Object.assign(err instanceof Error ? err : new Error(String(err)), { done })
+  } finally {
+    for (const p of done) notifyRenamed(p.from, p.to)
   }
 }
 

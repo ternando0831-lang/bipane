@@ -1,8 +1,6 @@
-import { promises as fs } from 'node:fs'
-import path from 'node:path'
 import { WebContents } from 'electron'
 import type { Entry, SearchRequest } from '@shared/types'
-import { entryFromDirent, isHiddenName } from './listing'
+import { listDir } from './listing'
 
 const active = new Map<string, { cancelled: boolean }>()
 
@@ -34,9 +32,11 @@ export async function startSearch(req: SearchRequest, wc: WebContents): Promise<
   let truncated = false
   let lastFlush = Date.now()
 
+  let types: Record<string, string> = {}
   const flush = (): void => {
-    if (batch.length && !wc.isDestroyed()) wc.send('search:batch', { id: req.id, hits: batch })
+    if (batch.length && !wc.isDestroyed()) wc.send('search:batch', { id: req.id, hits: batch, types })
     batch = []
+    types = {}
     lastFlush = Date.now()
   }
 
@@ -51,31 +51,22 @@ export async function startSearch(req: SearchRequest, wc: WebContents): Promise<
         queue.splice(0, head)
         head = 0
       }
-      let dirents
-      try {
-        dirents = await fs.readdir(dir, { withFileTypes: true })
-      } catch {
-        continue
-      }
-      for (const d of dirents) {
+      // the same listing the panes use: real hidden / system attributes (a dot name is not hidden, AppData is),
+      // sizes and dates in one pass, and Windows' type names for the 種類 column
+      const res = await listDir(dir)
+      if (res.error) continue
+      if (res.types) Object.assign(types, res.types)
+      for (const e of res.entries) {
         if (state.cancelled || truncated) break
         scanned++
-        const full = path.join(dir, d.name)
-        if (match(d.name)) {
-          const e = await entryFromDirent(dir, d)
-          if (e) {
-            batch.push(e)
-            found++
-            if (found >= req.maxResults) truncated = true
-          }
+        if (match(e.name)) {
+          batch.push(e)
+          found++
+          if (found >= req.maxResults) truncated = true
         }
-        if (
-          d.isDirectory() &&
-          !d.isSymbolicLink() &&
-          !SKIP_DIRS.has(d.name.toLowerCase()) &&
-          (req.includeHidden || !isHiddenName(d.name))
-        ) {
-          queue.push(full)
+        // never into protected OS folders, and into hidden ones only while hidden items are shown
+        if (e.isDir && !e.isLink && !e.system && !SKIP_DIRS.has(e.name.toLowerCase()) && (req.includeHidden || !e.hidden)) {
+          queue.push(e.path)
         }
         if (batch.length >= 50 || Date.now() - lastFlush > 150) flush()
       }

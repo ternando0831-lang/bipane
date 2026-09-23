@@ -43,7 +43,11 @@ export function loadWindowState(): WindowState {
       delete s.y
     }
   }
-  const work = screen.getPrimaryDisplay().workArea
+  // fit the monitor the window will open on (a large window on a 4K side screen keeps its size there)
+  const work =
+    s.x !== undefined && s.y !== undefined
+      ? screen.getDisplayMatching({ x: s.x, y: s.y, width: s.width, height: s.height }).workArea
+      : screen.getPrimaryDisplay().workArea
   s.width = Math.min(s.width, work.width)
   s.height = Math.min(s.height, work.height)
   return s

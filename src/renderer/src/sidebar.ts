@@ -297,15 +297,20 @@ export class Sidebar {
       return
     }
     this.expanded.add(key)
-    if (path === PC_PATH || this.children.has(key)) {
+    if (path === PC_PATH) {
       this.renderTree()
       return
     }
+    // what was read last time shows at once; the folder is read again every time it opens (folders come and go)
+    if (this.children.has(key)) this.renderTree()
+    const before = JSON.stringify(this.children.get(key) ?? null)
     void api.fs
       .subdirs(path)
       .then((names) => this.children.set(key, names))
       .catch(() => this.children.set(key, []))
-      .then(() => this.renderTree())
+      .then(() => {
+        if (JSON.stringify(this.children.get(key)) !== before) this.renderTree()
+      })
   }
 
   /** PC → drives → folders, expanded where the user opened them. */

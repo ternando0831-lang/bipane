@@ -36,7 +36,9 @@ const crashes: number[] = []
 let disabled = false
 
 function exePath(): string {
-  return app.isPackaged ? path.join(process.resourcesPath, 'exploreme-shell.exe') : path.join(app.getAppPath(), 'resources', 'exploreme-shell.exe')
+  if (app.isPackaged) return path.join(process.resourcesPath, 'exploreme-shell.exe')
+  // development: a test build can run next to a running copy of the app, whose own exe is locked
+  return process.env['EXPLOREME_SHELL_EXE'] || path.join(app.getAppPath(), 'resources', 'exploreme-shell.exe')
 }
 
 function onLine(line: string): void {
@@ -82,8 +84,13 @@ function start(): Promise<boolean> {
       settle(false)
     })
     c.stderr?.on('data', (d: Buffer) => console.error(String(d).trimEnd()))
-    c.stdout?.on('data', (d: Buffer) => {
-      buf += d.toString('utf8')
+    // writing to a helper that just died must not surface as an uncaught EPIPE; its exit rejects the callers
+    c.stdin?.on('error', (err) => console.error('[exploreme-shell] stdin', err.message))
+    // a string decoder: a pipe chunk can end in the middle of a multi-byte character (Japanese names), which a
+    // per-chunk toString('utf8') would turn into U+FFFD in one random entry of a big listing
+    c.stdout?.setEncoding('utf8')
+    c.stdout?.on('data', (d: string) => {
+      buf += d
       let i: number
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i)
@@ -113,8 +120,14 @@ function start(): Promise<boolean> {
         disabled = true
       }
     })
-    // a helper that never says "ready" is as good as none
-    setTimeout(() => settle(false), 5000)
+    // a helper that never says "ready" is as good as none: stop it (its exit counts as a crash), so the next call
+    // starts a fresh one instead of every call failing against a half-started process for the whole session
+    setTimeout(() => {
+      if (settled) return
+      console.error('[exploreme-shell] no ready signal in 8s')
+      settle(false)
+      c.kill()
+    }, 8000)
   })
   return ready
 }
@@ -124,6 +137,15 @@ app.on('will-quit', () => {
   quitting = true
   child?.stdin?.end()
 })
+
+/** The app window's handle (decimal), passed as the owner of dialogs the helper shows so they come up in front. */
+let owner = '0'
+export function setOwnerWindow(hwnd: string): void {
+  owner = hwnd
+}
+export function ownerWindow(): string {
+  return owner
+}
 
 /** Start the helper early so the first listing does not pay for the process start. */
 export function warmUp(): void {

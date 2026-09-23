@@ -31,7 +31,7 @@ export interface Tab {
   /** the filter box is in "search subfolders" mode for this tab */
   searchMode: boolean
   /** search mode: results shown instead of the directory listing */
-  search: { id: string; query: string; running: boolean; hits: Entry[]; scanned: number; truncated: boolean } | null
+  search: { id: string; query: string; running: boolean; hits: Entry[]; scanned: number; truncated: boolean; error?: string } | null
   /** bumps on every load request; a response for an older request is dropped */
   loadSeq: number
   /** the next load picks the folder's own view (remembered, else guessed from its contents) */
