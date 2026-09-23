@@ -202,7 +202,12 @@ namespace ShellHost {
         case "typeNames": OnPool(id, delegate { return Listing.TypeNames(a.Strs("exts")); }); break;
         case "drives": OnPool(id, delegate { return Drives.List(); }); break;
         case "icon": Thumbs.Icon(id, a); break;
-        case "thumb": Thumbs.Enqueue(id, a); break;
+        case "thumb": Thumbs.Enqueue(id, a, "thumb"); break;
+        case "image": Thumbs.Enqueue(id, a, "image"); break;
+        case "details": Thumbs.Enqueue(id, a, "details"); break;
+        case "imageExts": OnPool(id, delegate { return WicImage.Extensions(); }); break;
+        case "fileInfo": OnPool(id, delegate { return FileInfoOp.Exe(a.Str("path")); }); break;
+        case "certs": OnPool(id, delegate { return FileInfoOp.Certs(a.Str("path")); }); break;
         case "thumbCancel": Thumbs.Cancel(a.Strs("keys")); Reply(id, "null"); break;
         case "menu": OnUi(id, delegate { return ShellMenu.Show(a); }); break;
         case "invokeVerb": OnUi(id, delegate { return ShellMenu.InvokeVerb(a); }); break;

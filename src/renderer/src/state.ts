@@ -1,5 +1,6 @@
 import { t, type LangSetting } from '@shared/i18n'
 import type { Entry } from '@shared/types'
+import { isPictureOrVideo } from '@shared/formats'
 import type { SortKey } from './format'
 import { uid } from './format'
 import { langSetting } from './lang'
@@ -87,17 +88,13 @@ export function newTab(path: string, view: ViewMode = 'details'): Tab {
 
 // ---- per-folder view mode (like Explorer: each folder keeps the layout it was last shown in) ----
 export const FOLDER_VIEWS_MAX = 1000
-const IMAGE_OR_VIDEO = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.heic', '.heif', '.avif', '.jfif', '.tif', '.tiff', '.dng', '.cr2', '.nef', '.arw', '.raf', '.rw2',
-  '.mp4', '.mov', '.mkv', '.webm', '.m4v', '.avi', '.wmv'
-])
 
 /** The view to open `path` in: what the user last chose there, else icons for a folder of pictures / videos. */
 export function viewForFolder(path: string, entries: Entry[]): ViewMode {
   const saved = settings.folderViews[path.toLowerCase()]
   if (saved) return saved
   const files = entries.filter((e) => !e.isDir && !e.hidden)
-  if (files.length >= 4 && files.filter((e) => IMAGE_OR_VIDEO.has(e.ext)).length / files.length >= 0.6) return 'icons'
+  if (files.length >= 4 && files.filter((e) => isPictureOrVideo(e.ext)).length / files.length >= 0.6) return 'icons'
   return 'details'
 }
 

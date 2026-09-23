@@ -3,6 +3,7 @@ import { applyStaticText } from './lang'
 import { getLang, t } from '@shared/i18n'
 import './styles.css'
 import { api } from './api'
+import { setWicExts } from '@shared/formats'
 import { isDialogOpen } from './dialog'
 import { copyOrMove, onOpCompleted, onRenamed, setFileHolder, whenOpsIdle } from './ops'
 import { applyColumnStyles, PaneView, type PaneHost } from './pane'
@@ -85,6 +86,8 @@ function setAccent(c: string): void {
   if (/^#[0-9a-f]{6}$/i.test(c)) document.documentElement.style.setProperty('--sys-accent', c)
 }
 void api.win.accent().then(setAccent)
+// the pictures this PC's Windows codecs decode (HEIC, camera RAW…): the preview and the icon-view guess use them
+void api.inspect.imageExts().then(setWicExts)
 api.win.onAccent(setAccent)
 // no Mica before 22H2, or when it could not be brought back after a restore (see styles.css): the page paints the
 // fallback color itself

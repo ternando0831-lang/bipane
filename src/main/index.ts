@@ -8,15 +8,16 @@ import { resolveLang, setLang, t } from '@shared/i18n'
 import { FEEDBACK_EMAIL, type FeedbackKind } from '@shared/app-info'
 import type { IconRequest, NativeMenuRequest, NativeMenuResult, OpRequest, SearchRequest, StatInfo, ThumbRequest } from '@shared/types'
 import { listDir, listDrives, listSubdirs, quickPlaces, recentFiles, describeError } from './listing'
-import { cancelOp, checkConflicts, closeAllWatchers, releaseWatches, removePaths, runOp, setWatchForeground, trashPaths, unwatchDir, watchDir } from './fsops'
+import { cancelOp, checkConflicts, closeAllWatchers, registerJob, releaseWatches, removePaths, runOp, setWatchForeground, trashPaths, unwatchDir, watchDir } from './fsops'
 import { cancelSearch, everythingStatus, startSearch } from './search'
 import { cancelThumbs, getIconDataUrl, getThumb } from './icons'
 import * as shellhost from './shellhost'
 import * as shellx from './shellx'
+import * as inspect from './inspect'
 import { loadWindowState, trackWindowState } from './winstate'
 import { dirSize } from './dirsize'
-import { listZip, unzip, zipPaths } from './archive'
-import { extract7z, list7z } from './sevenzip'
+import { listZip, readZipParts, unzip, zipEntries, zipPaths } from './archive'
+import { entries7z, extract7z, list7z } from './sevenzip'
 import { SEVEN_ZIP_EXTS } from '@shared/archives'
 import { isDefaultFileManager, repairDefaultFileManager, setDefaultFileManager } from './defaultfm'
 import { checkForUpdates, initUpdates, installUpdate, updateState } from './updater'
@@ -423,6 +424,15 @@ function registerIpc(): void {
   ipc.handle('thumb:get', (_e, req: ThumbRequest) => getThumb(req))
   ipc.handle('thumb:cancel', (_e, keys: string[]) => cancelThumbs(keys))
 
+  // ---- what the preview asks about a file (inspect.ts) ----
+  ipc.handle('inspect:details', (_e, req: { key: string; path: string }) => inspect.details(req))
+  ipc.handle('inspect:image', (_e, req: { key: string; path: string; px: number }) => inspect.image(req))
+  ipc.handle('inspect:imageExts', () => inspect.imageExts())
+  ipc.handle('inspect:exe', (_e, p: string) => inspect.exe(p))
+  ipc.handle('inspect:certs', (_e, p: string) => inspect.certs(p))
+  ipc.handle('inspect:shortcut', (_e, p: string) => inspect.shortcut(p))
+  ipc.handle('inspect:bytes', wrap((p: string, n: number) => inspect.bytes(p, n)))
+
   // ---- shell ----
   ipc.handle('shell:open', wrap((p: string) => shellx.openPath(p)))
   ipc.handle('shell:openInExplorer', wrap((p: string) => shellx.openInExplorer(p)))
@@ -507,6 +517,27 @@ function registerIpc(): void {
   ipc.handle('archive:unzip', (e, req: { id: string; zip: string; destDir: string; overwrite: boolean }) => {
     void (isZip(req.zip) ? unzip(req, e.sender) : extract7z(req, e.sender))
   })
+  // the preview's look inside: 7-Zip for its formats, yauzl for zip and the formats built on it (jar, apk, docx…)
+  ipc.handle(
+    'archive:entries',
+    wrap(async (req: { id: string; path: string; max: number }) => {
+      const state = { cancelled: false }
+      let run: { cancel(): void } | null = null
+      const off = registerJob(req.id, () => {
+        state.cancelled = true
+        run?.cancel()
+      })
+      try {
+        const max = Math.max(1, Math.min(req.max, 5000))
+        return SEVEN_ZIP_EXTS.has(path.extname(req.path).toLowerCase())
+          ? await entries7z(req.path, max, (r) => (run = r))
+          : await zipEntries(req.path, max, state)
+      } finally {
+        off()
+      }
+    })
+  )
+  ipc.handle('archive:readParts', wrap((p: string, names: string[], n: number) => readZipParts(p, names, n)))
 
   // ---- app ----
   let repaired = false
@@ -605,15 +636,27 @@ function decodeText(buf: Buffer, truncated: boolean): { text: string; binary: bo
     }
     body = buf.subarray(0, cut)
   }
+  let decoded: { text: string; encoding: string }
   try {
-    return { text: new TextDecoder('utf-8', { fatal: true }).decode(body), binary: false, encoding: 'UTF-8' }
+    decoded = { text: new TextDecoder('utf-8', { fatal: true }).decode(body), encoding: 'UTF-8' }
   } catch {
-    try {
-      return { text: new TextDecoder('shift_jis').decode(buf), binary: false, encoding: 'Shift_JIS' }
-    } catch {
-      return { text: buf.toString('latin1'), binary: false, encoding: 'Latin-1' }
-    }
+    // Shift_JIS decoding never fails (bad bytes become U+FFFD): any binary without a NUL up front would pass as text
+    decoded = { text: new TextDecoder('shift_jis').decode(buf), encoding: 'Shift_JIS' }
   }
+  if (garbled(decoded.text)) return { text: '', binary: true, encoding: '' }
+  return { ...decoded, binary: false }
+}
+
+/** Text that is really binary: replacement characters or control codes (other than tab, line breaks, form feed,
+ *  escape) in more than 1 of every 100 of its first 8,000 characters. */
+function garbled(text: string): boolean {
+  const n = Math.min(text.length, 8000)
+  let bad = 0
+  for (let i = 0; i < n; i++) {
+    const c = text.charCodeAt(i)
+    if (c === 0xfffd || (c < 0x20 && c !== 9 && c !== 10 && c !== 13 && c !== 12 && c !== 11 && c !== 27) || c === 0x7f) bad++
+  }
+  return n > 0 && bad > n / 100
 }
 
 // 1x1 transparent PNG (startDrag requires a non-empty icon)

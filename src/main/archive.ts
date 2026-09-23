@@ -4,7 +4,7 @@ import { pipeline } from 'node:stream/promises'
 import { app, WebContents } from 'electron'
 import yazl from 'yazl'
 import yauzl from 'yauzl'
-import type { OpProgress } from '@shared/types'
+import type { ArchiveEntry, ArchiveListing, OpProgress, ZipPart } from '@shared/types'
 import { t } from '@shared/i18n'
 import { describeError } from './listing'
 import { registerJob } from './fsops'
@@ -211,6 +211,101 @@ function nextEntry(z: yauzl.ZipFile): Promise<yauzl.Entry | null> {
 }
 function entryStream(z: yauzl.ZipFile, e: yauzl.Entry): Promise<NodeJS.ReadableStream> {
   return new Promise((resolve, reject) => z.openReadStream(e, (err, s) => (err ? reject(err) : resolve(s))))
+}
+
+/** The items of a zip (or a zip-based format: jar, apk, docx…) for the preview: the first `max`, and the totals. */
+export async function zipEntries(zip: string, max: number, state: { cancelled: boolean }): Promise<ArchiveListing | null> {
+  const z = await openZip(zip)
+  try {
+    const entries: ArchiveEntry[] = []
+    let count = 0
+    let totalSize = 0
+    for (let e = await nextEntry(z); e; e = await nextEntry(z)) {
+      if (state.cancelled) return null
+      count++
+      totalSize += e.uncompressedSize
+      if (entries.length >= max) continue
+      const name = entryName(e)
+      entries.push({
+        path: name.replace(/\/+$/, ''),
+        isDir: name.endsWith('/'),
+        size: e.uncompressedSize,
+        packed: e.compressedSize,
+        mtime: e.getLastModDate().getTime(),
+        encrypted: (e.generalPurposeBitFlag & 1) !== 0
+      })
+    }
+    return { entries, count, totalSize, truncated: count > entries.length }
+  } finally {
+    z.close()
+  }
+}
+
+const PART_IMAGE: Record<string, string> = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.bmp': 'image/bmp', '.webp': 'image/webp', '.svg': 'image/svg+xml'
+}
+const PART_MAX = 16 * 1024 * 1024
+const PARTS_TOTAL = 48 * 1024 * 1024
+
+/** An entry's bytes, or null past `limit` (the entry lied about its size, or is simply too big to show). */
+async function readEntry(s: NodeJS.ReadableStream, limit: number): Promise<Buffer | null> {
+  const chunks: Buffer[] = []
+  let n = 0
+  for await (const c of s as AsyncIterable<Buffer>) {
+    n += c.length
+    if (n > limit) {
+      ;(s as NodeJS.ReadableStream & { destroy?: () => void }).destroy?.()
+      return null
+    }
+    chunks.push(c)
+  }
+  return Buffer.concat(chunks)
+}
+
+/**
+ * Named parts of a zip-based document (word/document.xml, xl/sharedStrings.xml, the EPUB's cover…) for the preview.
+ * Names match as OPC does, ignoring case. Pictures come back as data URLs, everything else as text; each part at most
+ * `maxBytes` (16 MB) and 48 MB together — an entry whose data runs past its declared size stops there (yauzl checks).
+ */
+export async function readZipParts(zip: string, names: string[], maxBytes: number): Promise<Record<string, ZipPart>> {
+  const want = new Map<string, string>() // lower-case → the name as asked for
+  for (const n of names.slice(0, 400)) want.set(n.toLowerCase(), n)
+  const limit = Math.max(1, Math.min(Number.isFinite(maxBytes) ? maxBytes : PART_MAX, PART_MAX))
+  let budget = PARTS_TOTAL
+  const out: Record<string, ZipPart> = {}
+  const z = await openZip(zip)
+  try {
+    for (let e = await nextEntry(z); e && want.size; e = await nextEntry(z)) {
+      const key = entryName(e).toLowerCase()
+      const asked = want.get(key)
+      if (asked === undefined) continue
+      want.delete(key)
+      if (e.uncompressedSize > limit || e.uncompressedSize > budget) {
+        out[asked] = { tooBig: true }
+        continue
+      }
+      let buf: Buffer | null
+      try {
+        buf = await readEntry(await entryStream(z, e), Math.min(limit, budget))
+      } catch {
+        out[asked] = { missing: true } // encrypted, or a broken entry
+        continue
+      }
+      if (!buf) {
+        out[asked] = { tooBig: true }
+        continue
+      }
+      budget -= buf.length
+      const mime = PART_IMAGE[path.extname(key)]
+      if (mime) out[asked] = { dataUrl: `data:${mime};base64,${buf.toString('base64')}` }
+      else if (buf[0] === 0xff && buf[1] === 0xfe) out[asked] = { text: buf.subarray(2).toString('utf16le') }
+      else out[asked] = { text: new TextDecoder('utf-8').decode(buf) } // drops a UTF-8 BOM
+    }
+  } finally {
+    z.close()
+  }
+  for (const n of want.values()) out[n] = { missing: true }
+  return out
 }
 
 /** Names at the top of the archive and the number of entries (without extracting anything). */

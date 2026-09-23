@@ -136,7 +136,6 @@ export const renderer: Record<string, Phrase> = {
   状態: 'Status',
   '表示する（ダウンロードされます）': 'Show it (this downloads it)',
   クラウドにのみあるファイルです: 'This file exists only in the cloud',
-  画像を読み込めませんでした: "Couldn't load the image",
   寸法: 'Dimensions',
   読み込めませんでした: "Couldn't load it",
   '… 先頭 256 KB のみ表示': '… showing the first 256 KB only',

@@ -181,6 +181,95 @@ export interface ThumbResult {
   fallback?: boolean
 }
 
+/** One of the details Explorer's details pane shows for a file (its type's own list), formatted by Windows. */
+export interface FileDetail {
+  /** canonical property name: System.Media.Duration, System.Photo.CameraModel, … */
+  key: string
+  /** in Windows' display language */
+  label: string
+  value: string
+  /** a date: its value (epoch ms), written the app's own way instead of Windows' */
+  ms?: number
+}
+
+/** A picture decoded by the PC's WIC codecs (HEIC, RAW, TIFF…) for the preview. */
+export interface DecodedImage {
+  url?: string
+  /** the picture's own size, upright (orientation applied) */
+  w?: number
+  h?: number
+  /** pages / frames in the file (a multi-page TIFF) */
+  frames?: number
+  /** no codec on this PC, or it would not decode */
+  none?: boolean
+  cancelled?: boolean
+  /** the helper is not running */
+  fallback?: boolean
+}
+
+/** A program's version resource, CPU and signature (exe / dll / sys / msi …). */
+export interface ExeInfo {
+  version?: {
+    description: string | null
+    product: string | null
+    company: string | null
+    fileVersion: string | null
+    productVersion: string | null
+    copyright: string | null
+    originalName: string | null
+  }
+  pe?: { machine: string; subsystem: 'gui' | 'console' | 'native' | 'efi' | null; dotnet: boolean }
+  /** status: valid / none / untrusted / expired / revoked / bad / error:XXXXXXXX */
+  signature: { status: string; signer: string | null; via: 'embedded' | 'catalog' | null }
+}
+
+export interface CertInfo {
+  subject: string
+  subjectFull: string
+  issuer: string
+  issuerFull: string
+  notBefore: number
+  notAfter: number
+  thumbprint: string
+  serial: string
+  algorithm: string
+}
+
+/** A `.lnk`: where it points, also when that is gone (a broken shortcut still says where it went). */
+export interface ShortcutInfo {
+  target: string
+  args: string
+  exists: boolean
+  isDir: boolean
+}
+
+export interface ArchiveEntry {
+  /** with "/" between folders, as stored */
+  path: string
+  isDir: boolean
+  size: number
+  packed?: number
+  mtime?: number
+  encrypted?: boolean
+}
+
+export interface ArchiveListing {
+  entries: ArchiveEntry[]
+  /** every item, also past the ones returned */
+  count: number
+  totalSize: number
+  truncated: boolean
+}
+
+/** A part read out of a zip-based document (docx, xlsx, epub…): text, or an image as a data URL. */
+export interface ZipPart {
+  text?: string
+  dataUrl?: string
+  missing?: boolean
+  /** larger than the limit asked for: not read */
+  tooBig?: boolean
+}
+
 /** The real shell context menu for items (`paths`, one folder) or a folder's background (`dir`). */
 export interface NativeMenuRequest {
   paths?: string[]
@@ -264,6 +353,20 @@ export interface ExploreApi {
     /** Drop queued requests whose rows scrolled away. */
     cancel(keys: string[]): Promise<void>
   }
+  /** What the preview asks about a file beyond its bytes (the helper's Windows APIs). */
+  inspect: {
+    /** Explorer's details for it; null when unavailable or cancelled (`key` cancels through `thumb.cancel`) */
+    details(req: { key: string; path: string }): Promise<FileDetail[] | null>
+    /** A picture Chromium cannot draw, decoded to fit `px` device pixels (`key` cancels through `thumb.cancel`) */
+    image(req: { key: string; path: string; px: number }): Promise<DecodedImage>
+    /** Extensions the PC's WIC codecs decode (".heic", ".cr3", …); a fixed list when the helper is unavailable */
+    imageExts(): Promise<string[]>
+    exe(path: string): Promise<ExeInfo | null>
+    certs(path: string): Promise<{ certs: CertInfo[]; count: number } | null>
+    shortcut(path: string): Promise<ShortcutInfo | null>
+    /** The first `maxBytes` of a file (a font for the preview), at most 64 MB */
+    bytes(path: string, maxBytes: number): Promise<Uint8Array>
+  }
   shell: {
     open(path: string): Promise<string>
     /** A folder in Explorer itself — not the folders' default verb, which may be Explore Me. */
@@ -318,6 +421,10 @@ export interface ExploreApi {
     list(zip: string): Promise<{ names: string[]; count: number }>
     /** Extract a zip (yauzl) or another archive (7-Zip) into `destDir`; progress on `fs:progress`. */
     unzip(req: { id: string; zip: string; destDir: string; overwrite: boolean }): Promise<void>
+    /** The items of an archive (zip and zip-based formats, or 7-Zip's), the first `max`; cancel with `fs.cancel(id)` */
+    entries(req: { id: string; path: string; max: number }): Promise<ArchiveListing | null>
+    /** Named entries of a zip-based document, each at most `maxBytes` (images as data URLs, the rest as text) */
+    readParts(path: string, names: string[], maxBytes: number): Promise<Record<string, ZipPart>>
   }
   app: {
     /** folders / files passed on the command line (this launch and any second launch before the page was ready) */

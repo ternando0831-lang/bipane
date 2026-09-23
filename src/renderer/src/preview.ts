@@ -1,21 +1,20 @@
-import type { Entry } from '@shared/types'
+import type { Entry, FileDetail } from '@shared/types'
 import { t } from '@shared/i18n'
+import { formatKind } from '@shared/formats'
 import { api } from './api'
-import { fileUrl, formatDate, formatSize, IMAGE_EXT, parentOf, typeLabel, VIDEO_EXT } from './format'
+import { fileUrl, formatDate, formatSize, parentOf, typeLabel } from './format'
 import { iconEl } from './icons'
 import { folderSize, onSizeUpdate, requestSize } from './dirsize'
 import { renderMarkdown } from './markdown'
 import { settings } from './state'
 import { EASE, motionOk } from './motion'
-
-const MARKDOWN_EXT = new Set(['.md', '.markdown'])
-const AUDIO_EXT = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac'])
-const TEXT_EXT = new Set([
-  '.txt', '.md', '.markdown', '.json', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.css', '.scss', '.html', '.htm',
-  '.xml', '.yml', '.yaml', '.toml', '.ini', '.cfg', '.conf', '.log', '.csv', '.tsv', '.bat', '.cmd', '.ps1', '.sh',
-  '.py', '.rb', '.php', '.java', '.kt', '.c', '.h', '.cpp', '.hpp', '.cs', '.go', '.rs', '.sql', '.env', '.gitignore',
-  '.editorconfig', '.svg', '.vue', '.svelte', '.lua', '.r', '.pl', '.swift', '.gradle', '.properties'
-])
+import { button, el, type ViewCtx } from './viewers/ctx'
+import { font, playable, unplayable, wicImage } from './viewers/media'
+import { archive } from './viewers/archive'
+import { docx, pptx, xlsx } from './viewers/office'
+import { epub, odf } from './viewers/books'
+import { cert, exe, internetShortcut, shortcut } from './viewers/info'
+import { csv, html, json, notebook, rtf } from './viewers/textual'
 
 /**
  * A Markdown link / image target as a local path: relative to the document's folder, or an absolute drive path.
@@ -42,12 +41,11 @@ function localTarget(dir: string, href: string): string | null {
   return dir.endsWith('\\') ? dir + h : dir + '\\' + h
 }
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
-  const e = document.createElement(tag)
-  if (cls) e.className = cls
-  if (text !== undefined) e.textContent = text
-  return e
-}
+/** Windows' details that repeat what the preview already says (name, type, size, modified, where). */
+const DETAIL_SKIP = new Set([
+  'System.ItemNameDisplay', 'System.FileName', 'System.ItemTypeText', 'System.ItemType', 'System.Size', 'System.DateModified',
+  'System.ItemFolderPathDisplay', 'System.ItemPathDisplay', 'System.DateAccessed', 'System.FileAttributes'
+])
 
 export class Preview {
   private head = el('div', 'pv-head')
@@ -55,6 +53,10 @@ export class Preview {
   private meta = el('div', 'pv-meta')
   private current: Entry | null = null
   private seq = 0
+  /** what to undo when the preview moves on (a listing to cancel, a font to drop) */
+  private leaving: Array<() => void> = []
+  /** the helper's queue keys of this file's requests (cancelled when the preview moves on) */
+  private keys: string[] = []
   /** a link in a Markdown document points at a local file / folder: show it in the list */
   onReveal: ((path: string) => void) | null = null
 
@@ -140,12 +142,25 @@ export class Preview {
     void this.show(this.current, true)
   }
 
+  /** Leave the file on show: cancel what it still has running, undo what it added to the page. */
+  private moveOn(): void {
+    for (const fn of this.leaving.splice(0)) {
+      try {
+        fn()
+      } catch {
+        /* best effort */
+      }
+    }
+    if (this.keys.length) void api.thumb.cancel(this.keys.splice(0))
+  }
+
   async show(e: Entry | null, force = false): Promise<void> {
     const same = !!e && !!this.current && e.path === this.current.path && e.mtime === this.current.mtime && e.size === this.current.size
     if (!force && (same || (!e && !this.current))) return
     this.current = e
     if (!this.visible) return
     const my = ++this.seq
+    this.moveOn()
     this.releaseMedia()
     this.released = false
     this.head.replaceChildren()
@@ -160,7 +175,11 @@ export class Preview {
     this.head.append(iconEl(e), el('div', 'pv-name', e.name))
     if (!e.isDir) this.head.append(el('span', 'pv-size', formatSize(e.size)))
     const rows = el('div', 'pv-rows')
-    const addRow = (k: string, v: string): void => {
+    const shownKeys = new Set<string>()
+    // a row for a Windows property (`key`) appears once: from the viewer or from Windows' details, whichever is first
+    const addRow = (k: string, v: string, key?: string): void => {
+      if (key && shownKeys.has(key)) return
+      if (key) shownKeys.add(key)
       rows.append(el('div', 'pv-k', k), el('div', 'pv-v', v))
     }
     addRow(t('種類'), typeLabel(e)) // Windows' own type name, as in the 種類 column
@@ -169,164 +188,275 @@ export class Preview {
     this.meta.append(rows)
 
     if (e.isDir) {
-      // a look inside: its first items (the listing reads names only — nothing is downloaded or opened)
-      const inside = el('div', 'pv-folder')
-      this.stage.append(inside)
-      void api.fs.list(e.path).then((r) => {
-        if (my !== this.seq) return
-        if (r.error) return void inside.append(el('div', 'pv-empty', r.error))
-        const items = r.entries
-          .filter((x) => !x.system && (settings.showHidden || !x.hidden))
-          .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
-        if (!items.length) return void inside.append(el('div', 'pv-empty', t('このフォルダーは空です')))
-        const SHOW = 200
-        for (const x of items.slice(0, SHOW)) {
-          const row = el('div', 'pv-folder-row' + (x.hidden ? ' hidden' : ''))
-          row.append(iconEl(x), el('span', 'pv-folder-name', x.name))
-          inside.append(row)
-        }
-        if (items.length > SHOW) inside.append(el('div', 'pv-more', t('…他 {n} 件', { n: (items.length - SHOW).toLocaleString() })))
-        addRow(t('項目'), t('{n} 個の項目', { n: items.length.toLocaleString() }))
-      })
-      // size on demand: counting a big tree costs time, so it is a button until asked
-      const s = folderSize(e.path)
-      this.sizeCell = el('div', 'pv-v')
-      if (s)
-        this.sizeCell.textContent = t('{size}{ellipsis}（ファイル {files}、フォルダー {dirs}）', {
-          size: formatSize(s.bytes),
-          ellipsis: s.done ? '' : '…',
-          files: s.files.toLocaleString(),
-          dirs: s.dirs.toLocaleString()
-        })
-      else {
-        const btn = el('button', 'pv-btn', t('計算する'))
-        btn.addEventListener('click', () => {
-          requestSize(e.path, true)
-          this.sizeCell.textContent = t('計算中…')
-        })
-        this.sizeCell.append(btn)
-      }
-      rows.append(el('div', 'pv-k', t('サイズ')), this.sizeCell)
+      this.showFolder(e, my, rows, addRow)
       return
     }
     if (e.cloud) addRow(t('状態'), CLOUD_LABEL[e.cloud])
+    const ctx = this.context(e, my, addRow)
     if (e.cloud === 1 && !this.download.has(e.path.toLowerCase())) {
-      // online-only: reading it for a preview would download it. Show what Windows has cached, and ask.
+      // online-only: reading it for a preview (or for its details) would download it. Show what Windows has cached,
+      // and ask.
       const box = el('div', 'pv-empty pv-cloud')
-      const btn = el('button', 'pv-btn', t('表示する（ダウンロードされます）'))
-      btn.addEventListener('click', () => {
-        this.download.add(e.path.toLowerCase())
-        void this.show(e, true)
-      })
-      box.append(el('div', '', t('クラウドにのみあるファイルです')), btn)
+      box.append(
+        el('div', '', t('クラウドにのみあるファイルです')),
+        button(t('表示する（ダウンロードされます）'), () => {
+          this.download.add(e.path.toLowerCase())
+          void this.show(e, true)
+        })
+      )
       this.stage.append(box)
-      void this.shellThumb(e, my, null)
+      void this.shellThumb(e, my, null, 300)
       return
     }
-    if (IMAGE_EXT.has(e.ext)) {
-      const img = el('img', 'pv-image')
-      img.alt = e.name
-      img.src = fileUrl(e.path)
-      img.addEventListener('load', () => {
-        if (my === this.seq) addRow(t('寸法'), `${img.naturalWidth} × ${img.naturalHeight}`)
-      })
-      img.addEventListener('error', () => {
-        if (my === this.seq) this.stage.replaceChildren(el('div', 'pv-empty', t('画像を読み込めませんでした')))
-      })
-      img.addEventListener('dblclick', () => void api.shell.open(e.path))
-      this.stage.append(img)
-      return
+    // Windows' own details (duration, camera, author…) come in beside whatever the viewer shows
+    void this.details(e, my, addRow, shownKeys)
+    await this.render(ctx)
+  }
+
+  /** The viewer for the file's kind; anything unknown is looked at: text, or Windows' thumbnail. */
+  private async render(ctx: ViewCtx): Promise<void> {
+    const e = ctx.e
+    switch (formatKind(e.ext)) {
+      case 'image':
+        return this.image(ctx)
+      case 'wic':
+        return wicImage(ctx)
+      case 'video':
+        return playable(ctx, true)
+      case 'audio':
+        return playable(ctx, false)
+      case 'media':
+        return unplayable(ctx)
+      case 'pdf': {
+        // Chromium's built-in viewer (webPreferences.plugins); the frame owns the keyboard while focused
+        const f = el('iframe', 'pv-pdf')
+        f.src = fileUrl(e.path) + '#toolbar=0'
+        f.tabIndex = -1
+        this.stage.append(f)
+        return
+      }
+      case 'markdown':
+        return this.markdown(ctx)
+      case 'html':
+        return html(ctx)
+      case 'font':
+        return font(ctx)
+      case 'archive':
+        return archive(ctx)
+      case 'office':
+        return /^\.(docx|docm|dotx|dotm)$/.test(e.ext) ? docx(ctx) : /^\.xl/.test(e.ext) ? xlsx(ctx) : pptx(ctx)
+      case 'odf':
+        return odf(ctx)
+      case 'epub':
+        return epub(ctx)
+      case 'exe':
+        return exe(ctx)
+      case 'shortcut':
+        return shortcut(ctx)
+      case 'url':
+        return internetShortcut(ctx)
+      case 'csv':
+        return csv(ctx)
+      case 'rtf':
+        return rtf(ctx)
+      case 'cert':
+        if (await cert(ctx)) return
+        break
+      case 'json':
+        if (await json(ctx)) return
+        break
+      case 'ipynb':
+        if (await notebook(ctx)) return
+        break
     }
-    if (VIDEO_EXT.has(e.ext) || AUDIO_EXT.has(e.ext)) {
-      const m = el(VIDEO_EXT.has(e.ext) ? 'video' : 'audio', 'pv-media') as HTMLMediaElement
-      m.controls = true
-      m.preload = 'metadata'
-      m.src = fileUrl(e.path)
-      this.stage.append(m)
-      return
+    if (ctx.alive()) await this.text(ctx)
+  }
+
+  private context(e: Entry, my: number, addRow: (k: string, v: string, key?: string) => void): ViewCtx {
+    const alive = (): boolean => my === this.seq
+    return {
+      e,
+      stage: this.stage,
+      head: this.head,
+      row: (k, v, key) => {
+        if (alive()) addRow(k, v, key)
+      },
+      alive,
+      onLeave: (fn) => {
+        if (alive()) this.leaving.push(fn)
+        else fn()
+      },
+      fallback: async (note, open, extra) => {
+        if (!alive()) return
+        const box = el('div', 'pv-fallback')
+        if (note) box.append(el('div', 'pv-empty', note))
+        if (extra) box.append(extra)
+        if (open) box.append(button(t('既定のアプリで開く'), () => void api.shell.open(e.path)))
+        this.stage.append(box)
+        await this.shellThumb(e, my, null, this.stagePx(), box)
+      },
+      toggle: (a, b) => {
+        b.hidden = true
+        const btn = button(t('ソース'), () => {
+          const raw = !b.hidden
+          b.hidden = raw
+          a.hidden = !raw
+          btn.textContent = raw ? t('ソース') : t('整形')
+        }, 'pv-btn pv-toggle')
+        this.head.append(btn)
+      },
+      px: () => this.stagePx(),
+      key: (tag) => {
+        const k = `pv|${tag}|${e.path.toLowerCase()}|${e.mtime}|${my}`
+        this.keys.push(k)
+        return k
+      },
+      reveal: (p) => this.onReveal?.(p)
     }
-    if (e.ext === '.pdf') {
-      // Chromium's built-in viewer (webPreferences.plugins); the frame owns the keyboard while focused
-      const f = el('iframe', 'pv-pdf')
-      f.src = fileUrl(e.path) + '#toolbar=0'
-      f.tabIndex = -1
-      this.stage.append(f)
-      return
-    }
-    if (MARKDOWN_EXT.has(e.ext)) {
-      try {
-        const r = await api.fs.readHead(e.path, 256 * 1024)
-        if (my !== this.seq) return
-        const dir = parentOf(e.path) ?? ''
-        const rendered = renderMarkdown(r.text, {
-          resolve: (href) => {
-            if (/^data:image\//i.test(href)) return href
-            const p = localTarget(dir, href)
-            return p ? fileUrl(p) : null // web images are blocked by the CSP anyway; network paths never load
-          },
-          onLink: (href) => {
-            if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
-              window.open(href) // main hands it to the browser / mail app
-              return
-            }
-            // a file next to the document: show it in the list, never run it (a README linking to setup.exe
-            // must not start it on one click)
-            const p = localTarget(dir, href)
-            if (p) this.onReveal?.(p)
+  }
+
+  /** The stage's longer side in device pixels (what a decoded picture / Windows' thumbnail should be made at). */
+  private stagePx(): number {
+    const r = this.stage.getBoundingClientRect()
+    const css = Math.max(r.width, r.height, 240)
+    return Math.round(Math.min(css * (window.devicePixelRatio || 1), 2560))
+  }
+
+  /** Pictures Chromium draws; one it cannot after all (a broken or unusual variant) goes to Windows' codecs. */
+  private image(ctx: ViewCtx): void {
+    const e = ctx.e
+    const img = el('img', 'pv-image')
+    img.alt = e.name
+    img.src = fileUrl(e.path)
+    img.addEventListener('load', () => ctx.row(t('寸法'), `${img.naturalWidth} × ${img.naturalHeight}`, 'System.Image.Dimensions'))
+    img.addEventListener('error', () => {
+      if (!ctx.alive()) return
+      img.remove()
+      void wicImage(ctx)
+    })
+    img.addEventListener('dblclick', () => void api.shell.open(e.path))
+    this.stage.append(img)
+  }
+
+  private async markdown(ctx: ViewCtx): Promise<void> {
+    const e = ctx.e
+    try {
+      const r = await api.fs.readHead(e.path, 256 * 1024)
+      if (!ctx.alive()) return
+      const dir = parentOf(e.path) ?? ''
+      const rendered = renderMarkdown(r.text, {
+        resolve: (href) => {
+          if (/^data:image\//i.test(href)) return href
+          const p = localTarget(dir, href)
+          return p ? fileUrl(p) : null // web images are blocked by the CSP anyway; network paths never load
+        },
+        onLink: (href) => {
+          if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
+            window.open(href) // main hands it to the browser / mail app
+            return
           }
-        })
-        const source = el('pre', 'pv-text', r.text)
-        source.hidden = true
-        this.stage.append(rendered, source)
-        if (r.truncated) this.stage.append(el('div', 'pv-more', t('… 先頭 256 KB のみ表示')))
-        // ソース / 整形 toggle in the header
-        const toggle = el('button', 'pv-btn pv-toggle', t('ソース'))
-        toggle.addEventListener('click', () => {
-          const raw = !source.hidden
-          source.hidden = raw
-          rendered.hidden = !raw
-          toggle.textContent = raw ? t('ソース') : t('整形')
-        })
-        this.head.append(toggle)
-      } catch {
-        if (my === this.seq) this.stage.append(el('div', 'pv-empty', t('読み込めませんでした')))
-      }
-      return
-    }
-    if (TEXT_EXT.has(e.ext) || !e.ext || e.size < 256 * 1024) {
-      try {
-        const r = await api.fs.readHead(e.path, 64 * 1024)
-        if (my !== this.seq) return
-        if (r.binary) {
-          this.stage.append(el('div', 'pv-empty', t('バイナリファイル')))
-          return
+          // a file next to the document: show it in the list, never run it (a README linking to setup.exe
+          // must not start it on one click)
+          const p = localTarget(dir, href)
+          if (p) ctx.reveal(p)
         }
-        const pre = el('pre', 'pv-text', r.text)
-        this.stage.append(pre)
-        if (r.encoding && r.encoding !== 'UTF-8') addRow(t('文字コード'), r.encoding)
-        if (r.truncated) this.stage.append(el('div', 'pv-more', t('… 先頭 64 KB のみ表示')))
-      } catch {
-        if (my === this.seq) this.stage.append(el('div', 'pv-empty', t('読み込めませんでした')))
-      }
+      })
+      const source = el('pre', 'pv-text', r.text)
+      this.stage.append(rendered, source)
+      if (r.truncated) this.stage.append(el('div', 'pv-more', t('… 先頭 256 KB のみ表示')))
+      ctx.toggle(rendered, source)
+    } catch {
+      if (ctx.alive()) this.stage.append(el('div', 'pv-empty', t('読み込めませんでした')))
+    }
+  }
+
+  /** Whatever it is called, text shows as text; anything else gets Windows' thumbnail and details. */
+  private async text(ctx: ViewCtx): Promise<void> {
+    try {
+      const r = await api.fs.readHead(ctx.e.path, 64 * 1024)
+      if (!ctx.alive()) return
+      if (r.binary) return ctx.fallback(t('プレビューに対応していない形式です'))
+      this.stage.append(el('pre', 'pv-text', r.text))
+      if (r.encoding && r.encoding !== 'UTF-8') ctx.row(t('文字コード'), r.encoding)
+      if (r.truncated) this.stage.append(el('div', 'pv-more', t('… 先頭 64 KB のみ表示')))
+    } catch {
+      if (ctx.alive()) this.stage.append(el('div', 'pv-empty', t('読み込めませんでした')))
+    }
+  }
+
+  /** Windows' details for the file (Explorer's details pane), under the preview's own rows. */
+  private async details(e: Entry, my: number, addRow: (k: string, v: string, key?: string) => void, shown: Set<string>): Promise<void> {
+    const key = `pv|details|${e.path.toLowerCase()}|${e.mtime}|${my}`
+    this.keys.push(key)
+    let list: FileDetail[] | null
+    try {
+      list = await api.inspect.details({ key, path: e.path })
+    } catch {
       return
     }
-    // anything else: Windows' own thumbnail (Office documents, PSD, 3D models… whatever has a handler)
-    await this.shellThumb(e, my, t('プレビューに対応していない形式です'))
+    if (my !== this.seq || !list) return
+    for (const d of list) {
+      if (DETAIL_SKIP.has(d.key)) continue
+      // the viewer said it already (a picture's size): Windows' frame size says the same for videos
+      if ((d.key === 'System.Video.FrameWidth' || d.key === 'System.Video.FrameHeight') && shown.has('System.Image.Dimensions')) continue
+      addRow(d.label, d.ms !== undefined ? formatDate(d.ms) : d.value, d.key)
+    }
+  }
+
+  private showFolder(e: Entry, my: number, rows: HTMLElement, addRow: (k: string, v: string) => void): void {
+    // a look inside: its first items (the listing reads names only — nothing is downloaded or opened)
+    const inside = el('div', 'pv-folder')
+    this.stage.append(inside)
+    void api.fs.list(e.path).then((r) => {
+      if (my !== this.seq) return
+      if (r.error) return void inside.append(el('div', 'pv-empty', r.error))
+      const items = r.entries
+        .filter((x) => !x.system && (settings.showHidden || !x.hidden))
+        .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
+      if (!items.length) return void inside.append(el('div', 'pv-empty', t('このフォルダーは空です')))
+      const SHOW = 200
+      for (const x of items.slice(0, SHOW)) {
+        const row = el('div', 'pv-folder-row' + (x.hidden ? ' hidden' : ''))
+        row.append(iconEl(x), el('span', 'pv-folder-name', x.name))
+        inside.append(row)
+      }
+      if (items.length > SHOW) inside.append(el('div', 'pv-more', t('…他 {n} 件', { n: (items.length - SHOW).toLocaleString() })))
+      addRow(t('項目'), t('{n} 個の項目', { n: items.length.toLocaleString() }))
+    })
+    // size on demand: counting a big tree costs time, so it is a button until asked
+    const s = folderSize(e.path)
+    this.sizeCell = el('div', 'pv-v')
+    if (s)
+      this.sizeCell.textContent = t('{size}{ellipsis}（ファイル {files}、フォルダー {dirs}）', {
+        size: formatSize(s.bytes),
+        ellipsis: s.done ? '' : '…',
+        files: s.files.toLocaleString(),
+        dirs: s.dirs.toLocaleString()
+      })
+    else {
+      this.sizeCell.append(
+        button(t('計算する'), () => {
+          requestSize(e.path, true)
+          this.sizeCell.textContent = t('計算中…')
+        })
+      )
+    }
+    rows.append(el('div', 'pv-k', t('サイズ')), this.sizeCell)
   }
 
   /** Online-only files the user chose to open here anyway (this session). */
   private download = new Set<string>()
 
-  /** The shell thumbnail in the stage; `fallback` text (or nothing) when there is none. */
-  private async shellThumb(e: Entry, my: number, fallback: string | null): Promise<void> {
-    const px = Math.round(300 * (window.devicePixelRatio || 1))
+  /** Windows' thumbnail at `px` device pixels in the stage (before `before`, or first); `fallback` text when there is none. */
+  private async shellThumb(e: Entry, my: number, fallback: string | null, px: number, before?: HTMLElement): Promise<void> {
     const r = await api.thumb.get({ key: `pv|${e.path.toLowerCase()}|${e.mtime}|${px}`, path: e.path, px, cacheOnly: e.cloud === 1 })
     if (my !== this.seq) return
     if (r.url) {
       const img = el('img', 'pv-image')
       img.alt = e.name
       img.src = r.url
-      this.stage.prepend(img)
+      if (before) before.prepend(img)
+      else this.stage.prepend(img)
     } else if (fallback) this.stage.append(el('div', 'pv-empty', fallback))
   }
 }

@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { app, WebContents } from 'electron'
-import type { OpProgress } from '@shared/types'
+import type { ArchiveEntry, ArchiveListing, OpProgress } from '@shared/types'
 import { t } from '@shared/i18n'
 import { safeName, STREAM_EXTS } from '@shared/archives'
 import { describeError } from './listing'
@@ -31,7 +31,7 @@ interface Result {
   extracted?: string[]
 }
 
-interface Run {
+export interface Run {
   result: Promise<Result>
   cancel(): void
 }
@@ -73,6 +73,14 @@ interface Item {
   size: number
   encrypted: boolean
   link: boolean
+  packed?: number
+  /** "2026-09-23 21:10:00" (local time, as 7-Zip prints it) → epoch ms */
+  mtime?: number
+}
+
+const modified = (s: string | undefined): number | undefined => {
+  const m = s && /^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)/.exec(s)
+  return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() : undefined
 }
 
 /** `7z l -slt`: one "Key = value" block per item after the "----------" line. */
@@ -91,7 +99,9 @@ function parseList(out: string[]): Item[] {
       isDir: cur['Folder'] === '+' || /^D/.test(attr) || mode.startsWith('d'),
       size: Number(cur['Size']) || 0,
       encrypted: cur['Encrypted'] === '+',
-      link: mode.startsWith('l') || !!cur['Symbolic Link'] || !!cur['Link'] || !!cur['Hard Link']
+      link: mode.startsWith('l') || !!cur['Symbolic Link'] || !!cur['Link'] || !!cur['Hard Link'],
+      packed: cur['Packed Size'] ? Number(cur['Packed Size']) || 0 : undefined,
+      mtime: modified(cur['Modified'])
     })
     cur = {}
   }
@@ -149,6 +159,22 @@ export async function list7z(archive: string): Promise<{ names: string[]; count:
   const items = (await listItems(archive)) ?? []
   const top = new Set(items.map((i) => topOf(i.path)).filter(Boolean))
   return { names: [...top], count: items.length }
+}
+
+/** The items for the preview: the first `max`, and the totals; null when cancelled (`track` gets the run). */
+export async function entries7z(archive: string, max: number, track?: (r: Run) => void): Promise<ArchiveListing | null> {
+  const items = await listItems(archive, track)
+  if (!items) return null
+  const entries: ArchiveEntry[] = items.slice(0, max).map((i) => ({
+    path: i.path.replace(/\\/g, '/'),
+    isDir: i.isDir,
+    size: i.size,
+    packed: i.packed,
+    mtime: i.mtime,
+    encrypted: i.encrypted
+  }))
+  const totalSize = items.reduce((s, i) => s + (i.isDir ? 0 : i.size), 0)
+  return { entries, count: items.length, totalSize, truncated: items.length > entries.length }
 }
 
 type Send = (p: Partial<OpProgress>) => void

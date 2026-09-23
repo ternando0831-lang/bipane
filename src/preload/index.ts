@@ -62,6 +62,15 @@ const api: ExploreApi = {
     get: (req) => invoke('thumb:get', req),
     cancel: (keys) => invoke('thumb:cancel', keys)
   },
+  inspect: {
+    details: (req) => invoke('inspect:details', req),
+    image: (req) => invoke('inspect:image', req),
+    imageExts: () => invoke('inspect:imageExts'),
+    exe: (p) => invoke('inspect:exe', p),
+    certs: (p) => invoke('inspect:certs', p),
+    shortcut: (p) => invoke('inspect:shortcut', p),
+    bytes: (p, n) => invoke('inspect:bytes', p, n)
+  },
   shell: {
     open: (p) => invoke('shell:open', p),
     openInExplorer: (p) => invoke('shell:openInExplorer', p),
@@ -96,7 +105,9 @@ const api: ExploreApi = {
   archive: {
     zip: (req) => invoke('archive:zip', req),
     list: (z) => invoke('archive:list', z),
-    unzip: (req) => invoke('archive:unzip', req)
+    unzip: (req) => invoke('archive:unzip', req),
+    entries: (req) => invoke('archive:entries', req),
+    readParts: (p, names, n) => invoke('archive:readParts', p, names, n)
   },
   app: {
     launchPaths: () => invoke('app:launchPaths'),

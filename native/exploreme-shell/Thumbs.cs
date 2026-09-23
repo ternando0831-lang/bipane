@@ -11,16 +11,21 @@ using System.Threading;
 
 namespace ShellHost {
   static class Thumbs {
-    class Job { public long Id; public string Key; public string Path; public int Px; public bool CacheOnly; public bool IsIcon; public string Mode; public DateTime Queued; }
+    /// <summary>Op: "thumb" (shell thumbnail), "image" (WicImage), "details" (Props) — icons use Mode instead.</summary>
+    class Job { public long Id; public string Key; public string Path; public int Px; public bool CacheOnly; public bool IsIcon; public string Mode; public string Op; public DateTime Queued; }
 
     static readonly object gate = new object();
+    /// <summary>shell thumbnails and pictures decoded for the preview (both read and decode files)</summary>
     static readonly List<Job> thumbQueue = new List<Job>();
+    /// <summary>the preview's details (property handlers): their own worker so they never wait behind a screen of
+    /// thumbnails, and a stuck handler is replaced by the watchdog like any other</summary>
+    static readonly List<Job> infoQueue = new List<Job>();
     /// <summary>type icons (by extension, no disk access): always quick</summary>
     static readonly List<Job> iconQueue = new List<Job>();
     /// <summary>an item's own icon (drives, shortcuts, customised folders) reads the item: a disconnected network drive
     /// can hold it for many seconds, so these wait in their own line and never hold up the list's type icons</summary>
     static readonly List<Job> fileIconQueue = new List<Job>();
-    enum Kind { Thumb, Icon, FileIcon }
+    enum Kind { Thumb, Icon, FileIcon, Info }
     static readonly HashSet<string> cancelled = new HashSet<string>();
     static readonly Dictionary<string, string> iconPngByIndex = new Dictionary<string, string>();
     /// <summary>when each worker picked up its current job (watchdog)</summary>
@@ -32,6 +37,7 @@ namespace ShellHost {
       for (int i = 0; i < workers; i++) StartWorker(Kind.Thumb);
       StartWorker(Kind.Icon);
       StartWorker(Kind.FileIcon);
+      StartWorker(Kind.Info);
       var dog = new Thread(Watchdog);
       dog.IsBackground = true;
       dog.Start();
@@ -66,11 +72,12 @@ namespace ShellHost {
       lock (gate) { (j.Mode == "file" ? fileIconQueue : iconQueue).Add(j); Monitor.PulseAll(gate); }
     }
 
-    public static void Enqueue(long id, Args a) {
-      var j = new Job { Id = id, Key = a.StrOr("key", ""), Path = a.Str("path"), Px = a.Int("px", 96), CacheOnly = a.Bool("cacheOnly"), Queued = DateTime.UtcNow };
+    /// <summary>`op`: "thumb" / "image" go to the thumbnail workers, "details" to the info worker.</summary>
+    public static void Enqueue(long id, Args a, string op) {
+      var j = new Job { Id = id, Key = a.StrOr("key", ""), Path = a.Str("path"), Px = a.Int("px", 96), CacheOnly = a.Bool("cacheOnly"), Op = op, Queued = DateTime.UtcNow };
       lock (gate) {
         cancelled.Remove(j.Key);
-        thumbQueue.Add(j);
+        (op == "details" ? infoQueue : thumbQueue).Add(j);
         Monitor.PulseAll(gate);
       }
     }
@@ -79,21 +86,24 @@ namespace ShellHost {
       lock (gate) {
         foreach (var k in keys) cancelled.Add(k);
         // answer queued ones right away so the main process does not keep them pending
-        for (int i = thumbQueue.Count - 1; i >= 0; i--) {
-          if (cancelled.Contains(thumbQueue[i].Key)) {
-            Program.Reply(thumbQueue[i].Id, "{\"cancelled\":true}");
-            thumbQueue.RemoveAt(i);
+        foreach (var q in new[] { thumbQueue, infoQueue }) {
+          for (int i = q.Count - 1; i >= 0; i--) {
+            if (cancelled.Contains(q[i].Key)) {
+              cancelled.Remove(q[i].Key);
+              Program.Reply(q[i].Id, "{\"cancelled\":true}");
+              q.RemoveAt(i);
+            }
           }
         }
       }
     }
 
     static void WorkerLoop(Kind kind) {
-      bool icons = kind != Kind.Thumb;
+      bool icons = kind == Kind.Icon || kind == Kind.FileIcon;
       while (true) {
         Job j;
         lock (gate) {
-          var q = kind == Kind.Thumb ? thumbQueue : kind == Kind.Icon ? iconQueue : fileIconQueue;
+          var q = kind == Kind.Thumb ? thumbQueue : kind == Kind.Info ? infoQueue : kind == Kind.Icon ? iconQueue : fileIconQueue;
           while (q.Count == 0) Monitor.Wait(gate);
           // newest first: while scrolling, the rows on screen are the ones asked for last
           int idx = icons ? 0 : q.Count - 1;
@@ -103,7 +113,7 @@ namespace ShellHost {
           busySince[Thread.CurrentThread] = DateTime.UtcNow;
         }
         try {
-          Program.Reply(j.Id, icons ? IconJson(j) : ThumbJson(j));
+          Program.Reply(j.Id, icons ? IconJson(j) : j.Op == "image" ? WicImage.Render(j.Path, j.Px) : j.Op == "details" ? Props.Get(j.Path) : ThumbJson(j));
         } catch (Exception e) {
           Program.Fail(j.Id, e);
         }

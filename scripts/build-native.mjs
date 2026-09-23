@@ -37,6 +37,8 @@ const args = [
   '-r:System.Drawing.dll',
   '-r:System.Web.Extensions.dll',
   '-r:System.Data.dll',
+  // WPF's imaging classes (WicImage.cs: HEIC, RAW, TIFF… through the PC's WIC codecs); part of .NET Framework 4.8
+  ...['PresentationCore', 'WindowsBase', 'System.Xaml'].map((n) => `-r:${path.join(framework, n === 'System.Xaml' ? '' : 'WPF', n + '.dll')}`),
   // Windows Runtime (the share sheet, ShareSheet.cs): the OS's own metadata and the .NET Framework bridges, both
   // present on every Windows 10 / 11 — no Windows SDK needed
   ...['Windows.ApplicationModel', 'Windows.Storage', 'Windows.Foundation'].map((n) => `-r:${path.join(winmd, n + '.winmd')}`),

@@ -245,8 +245,8 @@ export function fileUrl(p: string): string {
   return 'file:///' + encodeURI(p.replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F')
 }
 
-export const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico', '.avif', '.jfif'])
-export const VIDEO_EXT = new Set(['.mp4', '.webm', '.mkv', '.mov', '.m4v'])
+/** What the page can draw / play itself (the icon view's fallback when the helper is not running). */
+export { IMAGE_EXTS as IMAGE_EXT, VIDEO_EXTS as VIDEO_EXT } from '@shared/formats'
 
 /** A minimal Entry for things that are not from a listing (cards, tray, suggestions): enough for an icon. */
 export function stubEntry(path: string, isDir: boolean, mtime = 0, ownIcon = false): Entry {

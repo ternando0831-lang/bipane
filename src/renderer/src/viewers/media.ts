@@ -1,0 +1,113 @@
+import { t } from '@shared/i18n'
+import { api } from '../api'
+import { fileUrl } from '../format'
+import { el, type ViewCtx } from './ctx'
+
+const CANNOT_PLAY = (): string => t('このアプリでは再生できない形式です')
+
+/**
+ * Video / audio Chromium may play. Tried first: when it cannot (the container or codec is not in Chromium, or a video
+ * decodes with no picture — Theora, HEVC without the hardware), the player goes and Windows' thumbnail and details
+ * stand in, with a button to open it in its own app.
+ */
+export function playable(ctx: ViewCtx, video: boolean): void {
+  const player = (tag: 'video' | 'audio'): HTMLMediaElement => {
+    const m = el(tag, 'pv-media')
+    m.controls = true
+    m.preload = 'metadata'
+    m.src = fileUrl(ctx.e.path)
+    return m
+  }
+  // let go of the file before the element leaves (it stays locked otherwise)
+  const drop = (m: HTMLMediaElement): void => {
+    m.pause()
+    m.removeAttribute('src')
+    m.load()
+    m.remove()
+  }
+  let gaveUp = false
+  const giveUp = (m: HTMLMediaElement): void => {
+    drop(m)
+    if (gaveUp) return
+    gaveUp = true
+    if (ctx.alive()) void ctx.fallback(CANNOT_PLAY(), true)
+  }
+  const m = player(video ? 'video' : 'audio')
+  m.addEventListener('error', () => giveUp(m))
+  // a video with no picture Chromium can decode (Theora, HEVC without the hardware) — or a sound-only .mp4: the
+  // sound may still play, under Windows' thumbnail
+  if (m instanceof HTMLVideoElement)
+    m.addEventListener('loadedmetadata', () => {
+      if (m.videoWidth || !ctx.alive()) return
+      drop(m)
+      const a = player('audio')
+      a.addEventListener('error', () => {
+        const box = a.closest('.pv-fallback') // the sound will not play either: this box gives way to the plain one
+        giveUp(a)
+        box?.remove()
+      })
+      void ctx.fallback(t('映像はこのアプリでは再生できません（音声は再生できます）'), true, a)
+    })
+  ctx.stage.append(m)
+}
+
+/** Media Chromium does not play at all (avi, wmv, wma…): Windows' thumbnail and details straight away. */
+export function unplayable(ctx: ViewCtx): Promise<void> {
+  return ctx.fallback(CANNOT_PLAY(), true)
+}
+
+/** A picture only Windows' codecs can decode (HEIC, camera RAW, TIFF, JPEG XR, DDS…), decoded to fit the stage. */
+export async function wicImage(ctx: ViewCtx): Promise<void> {
+  const r = await api.inspect.image({ key: ctx.key('img'), path: ctx.e.path, px: ctx.px() })
+  if (!ctx.alive() || r.cancelled) return
+  if (!r.url) return ctx.fallback(t('この形式の画像を表示できませんでした'))
+  const img = el('img', 'pv-image')
+  img.alt = ctx.e.name
+  img.src = r.url
+  img.addEventListener('dblclick', () => void api.shell.open(ctx.e.path))
+  ctx.stage.append(img)
+  if (r.w && r.h) ctx.row(t('寸法'), `${r.w} × ${r.h}`, 'System.Image.Dimensions')
+  if (r.frames && r.frames > 1) ctx.row(t('ページ'), t('{n} ページ（1 ページ目を表示）', { n: r.frames }))
+}
+
+const FONT_SIZES = [12, 18, 24, 36, 48, 72]
+
+/**
+ * A font's own glyphs at several sizes, like Windows' font viewer. The bytes come over IPC and load as a FontFace
+ * (Chromium's sanitizer rejects a broken font); it is dropped again when the preview moves on.
+ */
+export async function font(ctx: ViewCtx): Promise<void> {
+  let face: FontFace
+  const family = `pv-font-${Math.random().toString(36).slice(2)}`
+  try {
+    const data = await api.inspect.bytes(ctx.e.path, 64 * 1024 * 1024)
+    if (!ctx.alive()) return
+    face = new FontFace(family, data as Uint8Array<ArrayBuffer>)
+    await face.load()
+  } catch {
+    if (ctx.alive()) await ctx.fallback(t('フォントを読み込めませんでした'))
+    return
+  }
+  if (!ctx.alive()) return
+  document.fonts.add(face)
+  ctx.onLeave(() => document.fonts.delete(face))
+  const box = el('div', 'pv-doc pv-font')
+  box.style.fontFamily = `"${family}"`
+  const block = (text: string, size: number): HTMLElement => {
+    const d = el('div', 'pv-font-line', text)
+    d.style.fontSize = `${size}px`
+    return d
+  }
+  box.append(
+    block('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 20),
+    block('abcdefghijklmnopqrstuvwxyz', 20),
+    block('0123456789 .,:;!?()[]{}&@#%$*+-=/', 20),
+    block('あいうえお アイウエオ 永東京', 20)
+  )
+  for (const s of FONT_SIZES) {
+    const row = el('div', 'pv-font-size')
+    row.append(el('span', 'pv-font-pt', String(s)), block('The quick brown fox jumps over the lazy dog. 1234567890', s))
+    box.append(row)
+  }
+  ctx.stage.append(box)
+}

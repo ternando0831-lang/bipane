@@ -2556,9 +2556,13 @@ export class PaneView {
           if (url === 'fallback') this.pageThumb(e, put)
           else put(url)
         }
-        const now = shellThumb(e, size.thumb, this.thumbOwner, later)
-        if (now === 'fallback') this.pageThumb(e, put)
-        else if (now) put(now, false)
+        // Windows makes no thumbnail for SVG: the page draws it (as an image it runs no script and loads nothing)
+        if (e.ext === '.svg' && e.cloud !== 1) put(fileUrl(e.path), false)
+        else {
+          const now = shellThumb(e, size.thumb, this.thumbOwner, later)
+          if (now === 'fallback') this.pageThumb(e, put)
+          else if (now) put(now, false)
+        }
       }
       const nm = h('div', 'name', {}, displayName(e))
       this.cloudBadge(nm, e)
