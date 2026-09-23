@@ -25,8 +25,8 @@ namespace ShellHost {
 
     public static HostError ErrorFor(int code, string path) {
       switch (code) {
-        case 2: case 3: case 53: case 67: case 161: return new HostError("ENOENT", "not found: " + path);
-        case 5: return new HostError("EACCES", "access denied: " + path);
+        case 2: case 3: case 53: case 67: case 161: case 1203: return new HostError("ENOENT", "not found: " + path);
+        case 5: case 1244: case 1326: return new HostError("EACCES", "access denied: " + path);
         case 21: return new HostError("ENOTREADY", "device not ready: " + path);
         case 32: return new HostError("EBUSY", "in use: " + path);
         case 267: return new HostError("ENOTDIR", "not a directory: " + path);
@@ -40,6 +40,7 @@ namespace ShellHost {
     /// With dirsOnly only directories are returned (folder tree).
     /// </summary>
     public static string List(string dir, bool dirsOnly) {
+      if (IsServerRoot(dir)) return Shares(dir.TrimEnd('\\'));
       string pattern = LongPath(dir.EndsWith("\\") ? dir + "*" : dir + "\\*");
       WIN32_FIND_DATAW fd;
       IntPtr h = Win.FindFirstFileExW(pattern, FindExInfoBasic, out fd, dirsOnly ? 1 : FindExSearchNameMatch, IntPtr.Zero, FIND_FIRST_EX_LARGE_FETCH);
@@ -77,6 +78,73 @@ namespace ShellHost {
         if (last != 18 && last != 0) throw ErrorFor(last, dir);
       } finally {
         Win.FindClose(h);
+      }
+      sb.Append("]}");
+      return sb.ToString();
+    }
+
+    /// <summary>`\\server` (no share): not a folder FindFirstFile can open.</summary>
+    public static bool IsServerRoot(string p) {
+      if (!p.StartsWith(@"\\") || p.StartsWith(@"\\?\") || p.StartsWith(@"\\.\")) return false;
+      string rest = p.Substring(2).TrimEnd('\\');
+      return rest.Length > 0 && rest.IndexOf('\\') < 0;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    class NETRESOURCE {
+      public int dwScope, dwType, dwDisplayType, dwUsage;
+      public string lpLocalName, lpRemoteName, lpComment, lpProvider;
+    }
+    [DllImport("mpr.dll", CharSet = CharSet.Unicode)]
+    static extern int WNetOpenEnumW(int scope, int type, int usage, NETRESOURCE container, out IntPtr handle);
+    [DllImport("mpr.dll", CharSet = CharSet.Unicode)]
+    static extern int WNetEnumResourceW(IntPtr handle, ref int count, IntPtr buffer, ref int size);
+    [DllImport("mpr.dll")] static extern int WNetCloseEnum(IntPtr handle);
+
+    /// <summary>
+    /// The disk shares of `\\server`, as folder rows — what Explorer shows there. Goes through the network providers,
+    /// so SMB servers and `\\wsl.localhost` (its distributions) both work; hidden `$` shares are not listed.
+    /// </summary>
+    static string Shares(string server) {
+      const int RESOURCE_GLOBALNET = 2, RESOURCETYPE_DISK = 1, RESOURCEUSAGE_CONTAINER = 2, RESOURCEDISPLAYTYPE_SERVER = 2;
+      var container = new NETRESOURCE {
+        dwScope = RESOURCE_GLOBALNET, dwType = RESOURCETYPE_DISK, dwDisplayType = RESOURCEDISPLAYTYPE_SERVER,
+        dwUsage = RESOURCEUSAGE_CONTAINER, lpRemoteName = server
+      };
+      IntPtr h;
+      int err = WNetOpenEnumW(RESOURCE_GLOBALNET, RESOURCETYPE_DISK, 0, container, out h);
+      if (err != 0) throw ErrorFor(err, server);
+      var sb = new StringBuilder("{\"entries\":[");
+      bool first = true;
+      int size = 64 * 1024;
+      IntPtr buf = Marshal.AllocHGlobal(size);
+      try {
+        int itemSize = Marshal.SizeOf(typeof(NETRESOURCE));
+        while (true) {
+          int count = -1, got = size;
+          err = WNetEnumResourceW(h, ref count, buf, ref got);
+          if (err == 259) break; // ERROR_NO_MORE_ITEMS
+          if (err == 234) { // ERROR_MORE_DATA: one entry larger than the buffer
+            Marshal.FreeHGlobal(buf);
+            size = Math.Max(got, size * 2);
+            buf = Marshal.AllocHGlobal(size);
+            continue;
+          }
+          if (err != 0) throw ErrorFor(err, server);
+          for (int i = 0; i < count; i++) {
+            var r = (NETRESOURCE)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + (long)i * itemSize), typeof(NETRESOURCE));
+            if (r.dwType != RESOURCETYPE_DISK || string.IsNullOrEmpty(r.lpRemoteName)) continue;
+            string name = r.lpRemoteName.TrimEnd('\\');
+            name = name.Substring(name.LastIndexOf('\\') + 1);
+            if (name.Length == 0) continue;
+            if (!first) sb.Append(',');
+            first = false;
+            sb.Append('[').Append(J.Q(name)).Append(',').Append(Win.FILE_ATTRIBUTE_DIRECTORY).Append(",0,0,0,0]");
+          }
+        }
+      } finally {
+        Marshal.FreeHGlobal(buf);
+        WNetCloseEnum(h);
       }
       sb.Append("]}");
       return sb.ToString();

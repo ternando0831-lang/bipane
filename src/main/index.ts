@@ -251,6 +251,13 @@ function registerIpc(): void {
       })
       if (s === '~' || s.startsWith('~\\')) s = app.getPath('home') + s.slice(1)
       if (/^[A-Za-z]:$/.test(s)) s += '\\'
+      // `\\server` alone lists its shares; path.resolve would read it as `\server` on the current drive
+      const server = s.match(/^\\\\([^\\?.][^\\]*)\\?$/)
+      if (server) {
+        const root = '\\\\' + server[1]
+        const l = await listDir(root)
+        return { path: root, kind: l.error ? 'missing' : 'dir' }
+      }
       const full = s ? path.resolve(base, s) : base
       try {
         const st = await fs.stat(full)

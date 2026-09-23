@@ -84,7 +84,9 @@ export function parentOf(p: string): string | null {
   if (isHomePath(p)) return null
   const m = p.match(/^([A-Za-z]:\\)(.*)$/)
   if (!m) {
-    // UNC: \\server\share\dir
+    // UNC: \\server\share\dir; a share's parent is its server (which lists the shares)
+    const share = p.match(/^(\\\\[^\\]+)\\[^\\]+\\?$/)
+    if (share) return share[1]
     const u = p.match(/^(\\\\[^\\]+\\[^\\]+\\)(.*)$/)
     if (!u || !u[2]) return null
     const parts = u[2].replace(/\\$/, '').split('\\')
@@ -104,7 +106,8 @@ export function joinPath(dir: string, name: string): string {
 export function normalizePath(p: string): string {
   let s = p.trim().replace(/\//g, '\\').replace(/"/g, '')
   if (/^[A-Za-z]:$/.test(s)) s += '\\'
-  if (s.length > 3 && s.endsWith('\\') && !s.startsWith('\\\\')) s = s.slice(0, -1)
+  // `C:\` keeps its backslash; `\\server\share\` and `\\server\` don't (so they compare equal to the bare forms)
+  if (s.length > 3 && s.endsWith('\\') && !/^[A-Za-z]:\\$/.test(s)) s = s.slice(0, -1)
   return s
 }
 
@@ -127,11 +130,14 @@ export function breadcrumbs(p: string): Array<{ label: string; path: string }> {
     }
     return out
   }
-  const u = p.match(/^(\\\\[^\\]+\\[^\\]+)\\?(.*)$/)
+  // UNC: the server (its share list), then the share and the folders below it
+  const server = p.match(/^\\\\([^\\]+)\\?$/)
+  if (server) return [{ label: '\\\\' + server[1], path: '\\\\' + server[1] }]
+  const u = p.match(/^((\\\\[^\\]+)\\([^\\]+))\\?(.*)$/)
   if (u) {
-    out.push({ label: u[1], path: u[1] + '\\' })
+    out.push({ label: u[2], path: u[2] }, { label: u[3], path: u[1] })
     let cur = u[1]
-    for (const part of u[2].split('\\').filter(Boolean)) {
+    for (const part of u[4].split('\\').filter(Boolean)) {
       cur = joinPath(cur, part)
       out.push({ label: part, path: cur })
     }
