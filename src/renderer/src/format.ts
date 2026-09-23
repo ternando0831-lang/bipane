@@ -1,4 +1,5 @@
 import type { Entry } from '@shared/types'
+import { intlLocale, t } from '@shared/i18n'
 
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -13,19 +14,23 @@ export function formatSize(bytes: number): string {
   return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`
 }
 
-// Explorer's Japanese short form: 2026/09/23 6:09
-const dateFmt = new Intl.DateTimeFormat('ja-JP', {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: 'numeric',
-  minute: '2-digit',
-  hour12: false
-})
+// Explorer's short form: 2026/09/23 6:09 (Japanese) / 9/23/2026 6:09 AM (English, en-US Explorer's own format).
+// Built lazily on first use (not at module load) so it always sees the language the page ended up in.
+let dateFmt: Intl.DateTimeFormat | null = null
+function getDateFmt(): Intl.DateTimeFormat {
+  if (!dateFmt) {
+    dateFmt =
+      intlLocale() === 'ja-JP'
+        ? new Intl.DateTimeFormat('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit', hour: 'numeric', minute: '2-digit', hour12: false })
+        : new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true })
+  }
+  return dateFmt
+}
 
 export function formatDate(ms: number): string {
   if (!ms) return ''
-  return dateFmt.format(new Date(ms))
+  // en-US puts a comma between date and time; English Explorer does not ("9/15/2026 11:23 PM")
+  return getDateFmt().format(new Date(ms)).replace(', ', ' ')
 }
 
 /** Explorer's type names by extension ('' = folder), filled from each listing (`DirListing.types`). */
@@ -35,11 +40,11 @@ export function rememberTypeNames(types: Record<string, string> | undefined): vo
 }
 
 export function typeLabel(e: Entry): string {
-  if (e.isDir) return e.isLink ? 'リンク' : (typeNames.get('') ?? 'ファイル フォルダー')
+  if (e.isDir) return e.isLink ? t('リンク') : (typeNames.get('') ?? t('ファイル フォルダー'))
   const known = typeNames.get(e.ext)
   if (known) return known
-  if (!e.ext) return 'ファイル'
-  return e.ext.slice(1).toUpperCase() + ' ファイル'
+  if (!e.ext) return t('ファイル')
+  return t('{ext} ファイル', { ext: e.ext.slice(1).toUpperCase() })
 }
 
 const collator = new Intl.Collator(['ja', 'en'], { numeric: true, sensitivity: 'base' })
@@ -111,7 +116,7 @@ export function isHomePath(p: string): boolean {
 
 export function breadcrumbs(p: string): Array<{ label: string; path: string }> {
   const out: Array<{ label: string; path: string }> = []
-  if (isHomePath(p)) return [{ label: 'ホーム', path: HOME_PATH }]
+  if (isHomePath(p)) return [{ label: t('ホーム'), path: HOME_PATH }]
   const m = p.match(/^([A-Za-z]:\\)(.*)$/)
   if (m) {
     out.push({ label: m[1].slice(0, 2), path: m[1] })
@@ -136,7 +141,7 @@ export function breadcrumbs(p: string): Array<{ label: string; path: string }> {
 }
 
 export function baseName(p: string): string {
-  if (isHomePath(p)) return 'ホーム'
+  if (isHomePath(p)) return t('ホーム')
   const s = p.replace(/\\$/, '')
   const i = s.lastIndexOf('\\')
   return i >= 0 ? s.slice(i + 1) || s : s
@@ -166,15 +171,21 @@ export function isInsideOf(child: string, parent: string): boolean {
   return c.startsWith(root)
 }
 
+/** True when every path already lives directly in `dest` — the silent "nothing to do" case of transferProblem,
+ *  broken out so callers can tell it apart from a real problem without comparing translated message text. */
+export function isSameFolderTransfer(paths: string[], dest: string): boolean {
+  return paths.every((p) => isSamePath(parentOf(p) ?? '', dest))
+}
+
 /**
  * Why a copy / move of `paths` into `dest` makes no sense, or null when it is fine.
  * Shared by list drops, sidebar drops and the tray so every entry point rejects the same cases.
  */
 export function transferProblem(paths: string[], dest: string): string | null {
-  if (!paths.length) return '項目がありません'
-  if (paths.every((p) => isSamePath(parentOf(p) ?? '', dest))) return '同じフォルダーです'
+  if (!paths.length) return t('項目がありません')
+  if (isSameFolderTransfer(paths, dest)) return t('同じフォルダーです')
   const self = paths.find((p) => isInsideOf(dest, p))
-  if (self) return `フォルダーを自分自身の中には入れられません: ${baseName(self)}`
+  if (self) return t('フォルダーを自分自身の中には入れられません: {name}', { name: baseName(self) })
   return null
 }
 
@@ -182,15 +193,15 @@ const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
 
 /** Windows file-name rules. Returns a Japanese reason, or null when the name is acceptable. */
 export function validateName(name: string): string | null {
-  if (!name) return '名前を入力してください'
-  if (name === '.' || name === '..') return 'その名前は使えません'
+  if (!name) return t('名前を入力してください')
+  if (name === '.' || name === '..') return t('その名前は使えません')
   const bad = name.match(/[\\/:*?"<>|]/)
-  if (bad) return `使えない文字が含まれています: ${bad[0]}`
+  if (bad) return t('使えない文字が含まれています: {ch}', { ch: bad[0] })
   // eslint-disable-next-line no-control-regex
-  if (/[\x00-\x1f]/.test(name)) return '制御文字は使えません'
-  if (/[. ]$/.test(name)) return '末尾のピリオドや空白は使えません'
-  if (RESERVED_NAMES.test(name)) return `${name.split('.')[0].toUpperCase()} は Windows の予約名です`
-  if (name.length > 255) return '名前が長すぎます'
+  if (/[\x00-\x1f]/.test(name)) return t('制御文字は使えません')
+  if (/[. ]$/.test(name)) return t('末尾のピリオドや空白は使えません')
+  if (RESERVED_NAMES.test(name)) return t('{name} は Windows の予約名です', { name: name.split('.')[0].toUpperCase() })
+  if (name.length > 255) return t('名前が長すぎます')
   return null
 }
 

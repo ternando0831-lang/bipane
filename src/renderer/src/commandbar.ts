@@ -4,6 +4,7 @@ import { copyToClipboard } from './ops'
 import type { PaneView } from './pane'
 import { COLUMNS, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
 import { api } from './api'
+import { t } from '@shared/i18n'
 
 export interface CommandHost {
   active(): PaneView
@@ -31,62 +32,62 @@ export class CommandBar {
     private host: CommandHost
   ) {
     const p = (): PaneView => host.active()
-    this.menuButton('new', G.add, '新規作成', '新規作成', () => [
-      { label: 'フォルダー', icon: G.newFolder, shortcut: 'Ctrl+Shift+N', action: () => void p().createFolder() },
-      { label: 'テキスト ドキュメント', icon: G.newFile, action: () => void p().createFile() }
+    this.menuButton('new', G.add, t('新規作成'), t('新規作成'), () => [
+      { label: t('フォルダー'), icon: G.newFolder, shortcut: 'Ctrl+Shift+N', action: () => void p().createFolder() },
+      { label: t('テキスト ドキュメント'), icon: G.newFile, action: () => void p().createFile() }
     ])
     this.sep()
-    this.button('cut', G.cut, '切り取り  Ctrl+X', () => void copyToClipboard(p().selectedPaths, true))
-    this.button('copy', G.copy, 'コピー  Ctrl+C', () => void copyToClipboard(p().selectedPaths, false))
-    this.button('paste', G.paste, '貼り付け  Ctrl+V', () => void p().paste())
-    this.button('rename', G.rename, '名前の変更  F2', () => void p().rename())
-    this.button('delete', G.delete, '削除  Delete', () => void p().deleteSelected(false))
+    this.button('cut', G.cut, t('切り取り') + '  Ctrl+X', () => void copyToClipboard(p().selectedPaths, true))
+    this.button('copy', G.copy, t('コピー') + '  Ctrl+C', () => void copyToClipboard(p().selectedPaths, false))
+    this.button('paste', G.paste, t('貼り付け') + '  Ctrl+V', () => void p().paste())
+    this.button('rename', G.rename, t('名前の変更') + '  F2', () => void p().rename())
+    this.button('delete', G.delete, t('削除') + '  Delete', () => void p().deleteSelected(false))
     this.sep()
-    this.menuButton('sort', G.sort, '並べ替え', '並べ替え', () => {
-      const t = p().tab
+    this.menuButton('sort', G.sort, t('並べ替え'), t('並べ替え'), () => {
+      const tab = p().tab
       return [
-        ...SORT_KEYS.map((k) => ({ label: COLUMNS[k].label, checked: t.sortKey === k, action: () => p().sortBy(k, t.sortAsc) })),
+        ...SORT_KEYS.map((k) => ({ label: COLUMNS[k].label, checked: tab.sortKey === k, action: () => p().sortBy(k, tab.sortAsc) })),
         { separator: true },
-        { label: '昇順', checked: t.sortAsc, action: () => p().sortBy(t.sortKey, true) },
-        { label: '降順', checked: !t.sortAsc, action: () => p().sortBy(t.sortKey, false) }
+        { label: t('昇順'), checked: tab.sortAsc, action: () => p().sortBy(tab.sortKey, true) },
+        { label: t('降順'), checked: !tab.sortAsc, action: () => p().sortBy(tab.sortKey, false) }
       ]
     })
-    this.menuButton('view', G.view, '表示', '表示', () => {
-      const t = p().tab
+    this.menuButton('view', G.view, t('表示'), t('表示'), () => {
+      const tab = p().tab
       return [
         ...[...VIEW_MODES].reverse().map((m) => ({
           label: VIEW_LABEL[m],
           icon: VIEW_ICON[m],
-          checked: t.view === m ? true : undefined,
+          checked: tab.view === m ? true : undefined,
           shortcut: VIEW_SHORTCUT[m],
           action: () => p().setView(m)
         })),
         { separator: true },
-        { label: '隠しファイル', checked: settings.showHidden, shortcut: 'Ctrl+H', action: () => host.setShowHidden(!settings.showHidden) },
-        { label: 'プレビュー ウィンドウ', checked: host.previewVisible(), shortcut: 'Alt+P', action: () => host.togglePreview() }
+        { label: t('隠しファイル'), checked: settings.showHidden, shortcut: 'Ctrl+H', action: () => host.setShowHidden(!settings.showHidden) },
+        { label: t('プレビュー ウィンドウ'), checked: host.previewVisible(), shortcut: 'Alt+P', action: () => host.togglePreview() }
       ]
     })
-    this.menuButton('more', G.more, '', 'その他', () => {
+    this.menuButton('more', G.more, '', t('その他'), () => {
       const pane = p()
       const sel = pane.selectedPaths
       return [
-        { label: 'すべて選択', icon: G.selectAll, shortcut: 'Ctrl+A', action: () => pane.selectAll() },
-        { label: '選択の解除', icon: G.clear, shortcut: 'Ctrl+Shift+A', action: () => pane.deselectAll() },
-        { label: '選択の切り替え', icon: G.invert, shortcut: 'Ctrl+I', action: () => pane.invertSelection() },
+        { label: t('すべて選択'), icon: G.selectAll, shortcut: 'Ctrl+A', action: () => pane.selectAll() },
+        { label: t('選択の解除'), icon: G.clear, shortcut: 'Ctrl+Shift+A', action: () => pane.deselectAll() },
+        { label: t('選択の切り替え'), icon: G.invert, shortcut: 'Ctrl+I', action: () => pane.invertSelection() },
         { separator: true },
-        { label: 'パスのコピー', icon: G.link, shortcut: 'Ctrl+Shift+C', action: () => void api.shell.copyText(sel.join('\r\n') || pane.tab.path) },
-        { label: '圧縮して zip にする', icon: G.zip, disabled: !sel.length, action: () => void pane.zipSelected() },
-        { label: 'フォルダーのサイズを計算', icon: G.size, shortcut: 'Alt+S', disabled: !sel.length, action: () => pane.computeSelectedSizes() },
-        { label: 'ターミナルで開く', icon: G.terminal, shortcut: 'Ctrl+`', action: () => void api.shell.openTerminal(pane.tab.path) },
+        { label: t('パスのコピー'), icon: G.link, shortcut: 'Ctrl+Shift+C', action: () => void api.shell.copyText(sel.join('\r\n') || pane.tab.path) },
+        { label: t('圧縮して zip にする'), icon: G.zip, disabled: !sel.length, action: () => void pane.zipSelected() },
+        { label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: 'Alt+S', disabled: !sel.length, action: () => pane.computeSelectedSizes() },
+        { label: t('ターミナルで開く'), icon: G.terminal, shortcut: 'Ctrl+`', action: () => void api.shell.openTerminal(pane.tab.path) },
         { separator: true },
-        { label: 'プロパティ', icon: G.properties, shortcut: 'Alt+Enter', action: () => pane.showProperties() },
-        { label: '設定', icon: G.settings, shortcut: 'Ctrl+,', action: () => host.openSettings() }
+        { label: t('プロパティ'), icon: G.properties, shortcut: 'Alt+Enter', action: () => pane.showProperties() },
+        { label: t('設定'), icon: G.settings, shortcut: 'Ctrl+,', action: () => host.openSettings() }
       ]
     })
     // Explore Me's own: the two-pane transfers (only while two panes are shown)
     this.dual.push(this.sep())
-    this.dual.push(this.button('toOtherCopy', G.toOtherCopy, '反対側へコピー  Shift+F5', () => void p().transferToOther('copy'), '反対側へコピー'))
-    this.dual.push(this.button('toOtherMove', G.toOtherMove, '反対側へ移動  Shift+F6', () => void p().transferToOther('move'), '反対側へ移動'))
+    this.dual.push(this.button('toOtherCopy', G.toOtherCopy, t('反対側へコピー') + '  Shift+F5', () => void p().transferToOther('copy'), t('反対側へコピー')))
+    this.dual.push(this.button('toOtherMove', G.toOtherMove, t('反対側へ移動') + '  Shift+F6', () => void p().transferToOther('move'), t('反対側へ移動')))
     // buttons are not focus stops: keyboard focus stays in the file list
     root.addEventListener('mousedown', (e) => {
       if ((e.target as HTMLElement).closest('button')) e.preventDefault()

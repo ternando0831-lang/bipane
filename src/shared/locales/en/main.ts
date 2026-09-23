@@ -1,0 +1,41 @@
+// Main-process text: file-operation errors and progress notes. English follows the wording of Windows' own
+// system messages ("Access is denied", "The path was not found") wherever it says the same thing.
+import type { Phrase } from '../../i18n'
+import { plural } from '../../plural'
+
+export const main: Record<string, Phrase> = {
+  // describeError (listing.ts) — Node error codes
+  パスが見つかりません: 'The path was not found',
+  アクセスが拒否されました: 'Access is denied',
+  ファイルが使用中です: 'The file is in use by another program',
+  同じ名前が既に存在します: 'An item with the same name already exists',
+  フォルダが空ではありません: 'The folder is not empty',
+  名前または引数が正しくありません: 'The name or argument is not valid',
+  フォルダではありません: 'Not a folder',
+  フォルダです: 'This is a folder',
+  空き容量が足りません: 'There is not enough free space',
+  ドライブをまたぐ操作に失敗しました: 'The operation failed across drives',
+  デバイスの準備ができていません: 'The device is not ready',
+  '応答がありません（ネットワークや外付けドライブを確認してください）': 'Not responding (check the network or an external drive)',
+  'ごみ箱に移動できませんでした ({code})': 'Could not move to the Recycle Bin ({code})',
+  // drive type labels (listing.ts)
+  'リムーバブル ディスク': 'Removable disk',
+  'ネットワーク ドライブ': 'Network drive',
+  'CD ドライブ': 'CD drive',
+  'RAM ディスク': 'RAM disk',
+  'ローカル ディスク': 'Local disk',
+  // fsops.ts
+  一意な名前を作れませんでした: 'Could not create a unique name',
+  '項目を数えています…': 'Counting items…',
+  フォルダを自分自身の中にはコピーできません: 'A folder cannot be copied into itself',
+  フォルダを自分自身の中には移動できません: 'A folder cannot be moved into itself',
+  種類が異なる同名の項目があります: 'An item with the same name but a different type already exists',
+  '{name}: シンボリック リンク／ジャンクションはコピーしません': '{name}: symbolic links / junctions are not copied',
+  ドライブのルートは削除できません: 'A drive root cannot be deleted',
+  '{n} 件を削除できませんでした\n{list}': (v) => `Could not delete ${plural(v['n'] ?? '', 'item')}\n${v['list']}`,
+  // archive.ts
+  '{name}: シンボリック リンク／ジャンクションは含めません': '{name}: symbolic links / junctions are not included',
+  '{name}: 展開先の外を指しているため展開しません': '{name}: not extracted, it points outside the destination folder',
+  '{name}: パスワード付きの項目は展開できません': '{name}: password-protected items cannot be extracted',
+  '{name}: シンボリック リンクは展開しません': '{name}: symbolic links are not extracted'
+}

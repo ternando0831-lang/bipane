@@ -1,4 +1,5 @@
 import type { Entry, QuickPlace } from '@shared/types'
+import { t } from '@shared/i18n'
 import { api } from './api'
 import { HomeView } from './home'
 import { alert, confirm, isDialogOpen, prompt } from './dialog'
@@ -135,7 +136,7 @@ export function dropEffectFor(e: DragEvent): 'copy' | 'move' {
 }
 
 function confirmMany(n: number): Promise<boolean> {
-  return confirm('まとめて開く', `${n} 個のファイルをそれぞれのアプリで開きます。よろしいですか？`, '開く')
+  return confirm(t('まとめて開く'), t('{n} 個のファイルをそれぞれのアプリで開きます。よろしいですか？', { n }), t('開く'))
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(
@@ -197,8 +198,8 @@ export class PaneView {
   private suggestTimer: ReturnType<typeof setTimeout> | null = null
   private toolLeft = h('div', 'tools')
   private filterWrap = h('div', 'filterwrap')
-  private filterInput = h('input', 'filter-input', { placeholder: '絞り込み', spellcheck: 'false' })
-  private filterMode = h('button', 'filter-mode', { title: 'このフォルダーの絞り込み / サブフォルダーも検索 の切替  Ctrl+Shift+F' })
+  private filterInput = h('input', 'filter-input', { placeholder: t('絞り込み'), spellcheck: 'false' })
+  private filterMode = h('button', 'filter-mode', { title: t('このフォルダーの絞り込み / サブフォルダーも検索 の切替') + '  Ctrl+Shift+F' })
   private statusText = h('div', 'sb-text')
   private statusViews = h('div', 'sb-views')
   private header = h('div', 'list-header')
@@ -233,7 +234,7 @@ export class PaneView {
       },
       openFile: (p) =>
         void api.shell.open(p).then((err) => {
-          if (err) void alert('開けませんでした', err)
+          if (err) void alert(t('開けませんでした'), err)
         }),
       toggleFavorite: (p) => this.host.toggleFavorite(p),
       removeRecent: (p) => this.host.removeRecent(p),
@@ -332,10 +333,10 @@ export class PaneView {
       return b
     }
     this.toolLeft.append(
-      mkBtn(ICON.back, '戻る  Alt+←', () => this.back()),
-      mkBtn(ICON.fwd, '進む  Alt+→', () => this.forward()),
-      mkBtn(ICON.up, '上へ  Backspace', () => this.up()),
-      mkBtn(ICON.refresh, '更新  Ctrl+R', () => this.refresh())
+      mkBtn(ICON.back, t('戻る') + '  Alt+←', () => this.back()),
+      mkBtn(ICON.fwd, t('進む') + '  Alt+→', () => this.forward()),
+      mkBtn(ICON.up, t('上へ') + '  Backspace', () => this.up()),
+      mkBtn(ICON.refresh, t('更新') + '  Ctrl+R', () => this.refresh())
     )
     // address box (breadcrumbs / typed path) and, on its right, the search box — Explorer's address row
     const address = h('div', 'address')
@@ -351,8 +352,8 @@ export class PaneView {
     })
     this.scroller.append(this.spacer, this.rows, this.empty)
     // status bar: counts on the left, the two layout toggles on the right (like Explorer)
-    for (const [mode, title] of [['details', '詳細  Ctrl+Shift+6'], ['large', '大アイコン  Ctrl+Shift+2']] as const) {
-      const b = h('button', 'sb-view', { title, 'data-mode': mode }, svg(ICON[mode]))
+    for (const [mode, label, shortcut] of [['details', '詳細', 'Ctrl+Shift+6'], ['large', '大アイコン', 'Ctrl+Shift+2']] as const) {
+      const b = h('button', 'sb-view', { title: t(label) + '  ' + shortcut, 'data-mode': mode }, svg(ICON[mode]))
       b.addEventListener('click', () => this.setView(mode))
       this.statusViews.append(b)
     }
@@ -370,7 +371,7 @@ export class PaneView {
         if ((e.target as HTMLElement).classList.contains('col-grip')) return
         this.setSort(key)
       })
-      const grip = h('div', 'col-grip', { title: 'ドラッグで幅を変更（ダブルクリックで既定）' })
+      const grip = h('div', 'col-grip', { title: t('ドラッグで幅を変更（ダブルクリックで既定）') })
       grip.addEventListener('mousedown', (e) => this.beginColumnResize(e, key))
       grip.addEventListener('dblclick', (e) => {
         e.stopPropagation()
@@ -416,7 +417,7 @@ export class PaneView {
     items.push(
       { separator: true },
       {
-        label: '列幅をリセット',
+        label: t('列幅をリセット'),
         disabled: !Object.keys(settings.columns.widths).length,
         action: () => {
           settings.columns.widths = {}
@@ -583,10 +584,10 @@ export class PaneView {
       e.preventDefault()
       const p = c.dataset['path']!
       showMenu(e.clientX, e.clientY, [
-        { label: '新しいタブで開く', action: () => this.openTab(p) },
-        { label: '反対側のペインで開く', action: () => this.host.other(this).navigate(p) },
+        { label: t('新しいタブで開く'), action: () => this.openTab(p) },
+        { label: t('反対側のペインで開く'), action: () => this.host.other(this).navigate(p) },
         { separator: true },
-        { label: 'パスをコピー', action: () => api.shell.copyText(p) }
+        { label: t('パスをコピー'), action: () => api.shell.copyText(p) }
       ])
     })
     this.pathInput.addEventListener('keydown', (e) => {
@@ -672,16 +673,16 @@ export class PaneView {
       if (t && e.button === 1) this.closeTab(Number(t.dataset['i']))
     })
     this.tabBar.addEventListener('contextmenu', (e) => {
-      const t = (e.target as HTMLElement).closest<HTMLElement>('.tab')
-      if (!t) return
+      const tabEl = (e.target as HTMLElement).closest<HTMLElement>('.tab')
+      if (!tabEl) return
       e.preventDefault()
-      const i = Number(t.dataset['i'])
+      const i = Number(tabEl.dataset['i'])
       showMenu(e.clientX, e.clientY, [
-        { label: 'タブを複製', action: () => this.openTab(this.tabs[i].path) },
-        { label: '反対側のペインで開く', action: () => this.host.other(this).openTab(this.tabs[i].path) },
+        { label: t('タブを複製'), action: () => this.openTab(this.tabs[i].path) },
+        { label: t('反対側のペインで開く'), action: () => this.host.other(this).openTab(this.tabs[i].path) },
         { separator: true },
-        { label: 'タブを閉じる', shortcut: 'Ctrl+W', action: () => this.closeTab(i) },
-        { label: '他のタブを閉じる', disabled: this.tabs.length < 2, action: () => this.closeOthers(i) }
+        { label: t('タブを閉じる'), shortcut: 'Ctrl+W', action: () => this.closeTab(i) },
+        { label: t('他のタブを閉じる'), disabled: this.tabs.length < 2, action: () => this.closeOthers(i) }
       ])
     })
 
@@ -1066,10 +1067,10 @@ export class PaneView {
       if (!isSamePath(r.path, this.tab.path)) void this.navigate(r.path)
     } else if (r.kind === 'file') {
       void api.shell.open(r.path).then((err) => {
-        if (err) void alert('開けませんでした', err)
+        if (err) void alert(t('開けませんでした'), err)
       })
     } else {
-      await alert('パスが見つかりません', r.path)
+      await alert(t('パスが見つかりません'), r.path)
     }
   }
 
@@ -1155,14 +1156,14 @@ export class PaneView {
   }
   /** Reflect the current tab's filter / search mode in the box (class, placeholder, icon, value). */
   private applySearchMode(force = false): void {
-    const t = this.tab
-    const on = !!t?.searchMode
+    const tab = this.tab
+    const on = !!tab?.searchMode
     this.filterWrap.classList.toggle('search', on)
-    const where = t && !this.isHome ? baseName(t.path) : ''
-    this.filterInput.placeholder = on ? `${where} とサブフォルダーを検索（Enter）` : `${where} を絞り込み`
+    const where = tab && !this.isHome ? baseName(tab.path) : ''
+    this.filterInput.placeholder = on ? t('{where} とサブフォルダーを検索（Enter）', { where }) : t('{where} を絞り込み', { where })
     this.filterMode.replaceChildren(svg(on ? ICON.subfolders : ICON.search))
     // while the user is typing in the box, leave the text alone — unless the tab underneath changed
-    if (t && (force || document.activeElement !== this.filterInput)) this.filterInput.value = on ? (t.search?.query ?? '') : t.filter
+    if (tab && (force || document.activeElement !== this.filterInput)) this.filterInput.value = on ? (tab.search?.query ?? '') : tab.filter
   }
   toggleSearchMode(): void {
     const t = this.tab
@@ -1361,7 +1362,7 @@ export class PaneView {
     }
     const openFile = (): void => {
       void api.shell.open(e.path).then((err) => {
-        if (err) void alert('開けませんでした', err)
+        if (err) void alert(t('開けませんでした'), err)
       })
     }
     if (e.ext === '.lnk') {
@@ -1393,33 +1394,34 @@ export class PaneView {
   async createFolder(): Promise<void> {
     if (this.isHome) return
     const dir = this.tab.path
-    const name = await prompt('新しいフォルダー', '新しいフォルダー', undefined, validateName)
+    const name = await prompt(t('新しいフォルダー'), t('新しいフォルダー'), undefined, validateName)
     if (!name) return
     try {
       await api.fs.mkdir(joinPath(dir, name))
-      pushUndo({ kind: 'create', path: joinPath(dir, name), isDir: true, label: '新しいフォルダー: ' + name })
+      pushUndo({ kind: 'create', path: joinPath(dir, name), isDir: true, label: t('新しいフォルダー: {name}', { name }) })
       if (this.tab.path === dir) {
         await this.refresh(false)
         this.focusName(name)
       }
     } catch (e) {
-      await alert('作成できませんでした', (e as Error).message)
+      await alert(t('作成できませんでした'), (e as Error).message)
     }
   }
   async createFile(): Promise<void> {
     if (this.isHome) return
     const dir = this.tab.path
-    const name = await prompt('新しいファイル', '新しいテキスト.txt', [0, '新しいテキスト'.length], validateName)
+    const base = t('新しいテキスト')
+    const name = await prompt(t('新しいファイル'), `${base}.txt`, [0, base.length], validateName)
     if (!name) return
     try {
       await api.fs.createFile(joinPath(dir, name))
-      pushUndo({ kind: 'create', path: joinPath(dir, name), isDir: false, label: '新しいファイル: ' + name })
+      pushUndo({ kind: 'create', path: joinPath(dir, name), isDir: false, label: t('新しいファイル: {name}', { name }) })
       if (this.tab.path === dir) {
         await this.refresh(false)
         this.focusName(name)
       }
     } catch (e) {
-      await alert('作成できませんでした', (e as Error).message)
+      await alert(t('作成できませんでした'), (e as Error).message)
     }
   }
   /** F2: one item edits its name in place; several open the batch dialog. */
@@ -1502,7 +1504,7 @@ export class PaneView {
     const why = validateName(name)
     if (why) {
       ed.done = true // the alert steals focus → blur → must not commit again
-      await alert('その名前は使えません', why)
+      await alert(t('その名前は使えません'), why)
       const i = this.view.findIndex((x) => x.path === ed.path)
       this.editing = null
       ed.input.remove()
@@ -1521,14 +1523,14 @@ export class PaneView {
       this.host.releasePreview()
       const to = joinPath(parentOf(ed.path) ?? this.tab.path, name)
       await api.fs.rename(ed.path, to)
-      pushUndo({ kind: 'rename', items: [{ from: ed.path, to }], label: '名前の変更: ' + oldName })
+      pushUndo({ kind: 'rename', items: [{ from: ed.path, to }], label: t('名前の変更: {name}', { name: oldName }) })
       this.host.pathRenamed(ed.path, to)
       await this.refresh(false)
       this.focusName(name)
       return true
     } catch (err) {
       this.host.resumePreview()
-      await alert('名前を変更できませんでした', (err as Error).message)
+      await alert(t('名前を変更できませんでした'), (err as Error).message)
       await this.refresh(false)
       return false
     }
@@ -1546,13 +1548,16 @@ export class PaneView {
     } catch (err) {
       done = ((err as { done?: RenamePair[] }).done ?? []) as RenamePair[]
       this.host.resumePreview()
-      await alert('名前を変更できませんでした', `${done.length} / ${pairs.length} 件まで完了\n${(err as Error).message}`)
+      await alert(
+        t('名前を変更できませんでした'),
+        t('{done} / {total} 件まで完了\n{message}', { done: done.length, total: pairs.length, message: (err as Error).message })
+      )
     }
-    if (done.length) pushUndo({ kind: 'rename', items: done.map((p) => ({ from: p.from, to: p.to })), label: `名前の変更 ${done.length} 件` })
-    const t = this.tab
-    await this.afterOp(t, dir, () => {
+    if (done.length) pushUndo({ kind: 'rename', items: done.map((p) => ({ from: p.from, to: p.to })), label: t('名前の変更 {n} 件', { n: done.length }) })
+    const tab = this.tab
+    await this.afterOp(tab, dir, () => {
       const renamed = new Set(done.map((p) => p.to.toLowerCase()))
-      t.selected = new Set(this.view.filter((e) => renamed.has(e.path.toLowerCase())).map((e) => e.path))
+      tab.selected = new Set(this.view.filter((e) => renamed.has(e.path.toLowerCase())).map((e) => e.path))
       this.renderList()
     })
   }
@@ -1586,16 +1591,19 @@ export class PaneView {
     const paths = this.selectedPaths
     if (!paths.length) return
     if (!this.host.otherVisible()) {
-      await alert('2画面モードで使えます', '右上のレイアウトボタン（Ctrl+Shift+D）で2画面にすると、反対側へのコピー／移動ができます。')
+      await alert(
+        t('2画面モードで使えます'),
+        t('右上のレイアウトボタン（Ctrl+Shift+D）で2画面にすると、反対側へのコピー／移動ができます。')
+      )
       return
     }
     const other = this.host.other(this)
     if (other.isHome) {
-      await alert('反対側はホーム画面です', '反対側のペインでフォルダーを開いてから実行してください。')
+      await alert(t('反対側はホーム画面です'), t('反対側のペインでフォルダーを開いてから実行してください。'))
       return
     }
     if (isSamePath(other.tab.path, this.tab.path)) {
-      await alert('同じフォルダーです', '反対側のペインが同じフォルダーを表示しています。')
+      await alert(t('同じフォルダーです'), t('反対側のペインが同じフォルダーを表示しています。'))
       return
     }
     if (await copyOrMove(kind, paths, other.tab.path)) {
@@ -1611,12 +1619,12 @@ export class PaneView {
   async zipSelected(): Promise<void> {
     const paths = this.selectedPaths
     if (!paths.length || this.isHome) return
-    const t = this.tab
-    const dir = t.path
+    const tab = this.tab
+    const dir = tab.path
     const out = await zipPaths(paths, dir)
     if (!out) return
-    pushUndo({ kind: 'archive', path: out, isDir: false, label: '圧縮: ' + baseName(out), again: () => zipPaths(paths, dir) })
-    await this.afterOp(t, dir, () => this.focusName(baseName(out)))
+    pushUndo({ kind: 'archive', path: out, isDir: false, label: t('圧縮: {name}', { name: baseName(out) }), again: () => zipPaths(paths, dir) })
+    await this.afterOp(tab, dir, () => this.focusName(baseName(out)))
   }
   /** ここに展開 / 反対側のペインに展開 */
   async unzipSelected(toOther: boolean): Promise<void> {
@@ -1624,7 +1632,7 @@ export class PaneView {
     if (!e || e.ext !== '.zip') return
     const target = toOther ? this.host.other(this) : this
     if (toOther && (!this.host.otherVisible() || target.isHome)) {
-      await alert('反対側のペインにフォルダーがありません', '2 画面にして反対側でフォルダーを開いてから実行してください。')
+      await alert(t('反対側のペインにフォルダーがありません'), t('2 画面にして反対側でフォルダーを開いてから実行してください。'))
       return
     }
     const targetTab = target.tab
@@ -1637,7 +1645,7 @@ export class PaneView {
         kind: 'archive',
         path: r.folder,
         isDir: true,
-        label: '展開: ' + baseName(e.path),
+        label: t('展開: {name}', { name: baseName(e.path) }),
         again: () => unzipInto(e.path, dest).then((x) => x?.folder ?? null)
       })
     await target.afterOp(targetTab, dest, () => target.focusName(baseName(r.folder)))
@@ -1962,40 +1970,40 @@ export class PaneView {
     const dual = this.host.otherVisible()
     // Windows 11: the everyday commands as an icon row on top, the rest below, Windows' full menu last
     const iconRow: MenuIconButton[] = [
-      { icon: G.cut, title: '切り取り  Ctrl+X', action: () => void copyToClipboard(this.selectedPaths, true) },
-      { icon: G.copy, title: 'コピー  Ctrl+C', action: () => void copyToClipboard(this.selectedPaths, false) },
-      { icon: G.rename, title: sel.length > 1 ? 'まとめて名前を変更  F2' : '名前の変更  F2', action: () => void this.rename() },
-      { icon: G.delete, title: '削除  Delete', action: () => void this.deleteSelected(false) }
+      { icon: G.cut, title: t('切り取り') + '  Ctrl+X', action: () => void copyToClipboard(this.selectedPaths, true) },
+      { icon: G.copy, title: t('コピー') + '  Ctrl+C', action: () => void copyToClipboard(this.selectedPaths, false) },
+      { icon: G.rename, title: (sel.length > 1 ? t('まとめて名前を変更') : t('名前の変更')) + '  F2', action: () => void this.rename() },
+      { icon: G.delete, title: t('削除') + '  Delete', action: () => void this.deleteSelected(false) }
     ]
     const items: MenuItem[] = [
-      { label: '開く', icon: G.open, shortcut: 'Enter', action: () => this.openSelected() },
-      ...(one && !one.isDir ? [{ label: 'プログラムから開く', icon: G.openWith, action: () => void api.shell.openWith(one.path) }] : []),
+      { label: t('開く'), icon: G.open, shortcut: 'Enter', action: () => this.openSelected() },
+      ...(one && !one.isDir ? [{ label: t('プログラムから開く'), icon: G.openWith, action: () => void api.shell.openWith(one.path) }] : []),
       ...(one && one.isDir
         ? [
-            { label: '新しいタブで開く', icon: G.newTab, shortcut: 'Ctrl+Shift+Enter', action: () => void this.openTab(one.path) },
-            ...(dual ? [{ label: '反対側のペインで開く', icon: G.otherPane, shortcut: 'Ctrl+Enter', action: () => void this.host.other(this).navigate(one.path) }] : [])
+            { label: t('新しいタブで開く'), icon: G.newTab, shortcut: 'Ctrl+Shift+Enter', action: () => void this.openTab(one.path) },
+            ...(dual ? [{ label: t('反対側のペインで開く'), icon: G.otherPane, shortcut: 'Ctrl+Enter', action: () => void this.host.other(this).navigate(one.path) }] : [])
           ]
         : []),
       { separator: true },
       ...(dual
         ? [
-            { label: '反対側へコピー', icon: G.toOtherCopy, shortcut: 'Shift+F5', action: () => void this.transferToOther('copy') },
-            { label: '反対側へ移動', icon: G.toOtherMove, shortcut: 'Shift+F6', action: () => void this.transferToOther('move') }
+            { label: t('反対側へコピー'), icon: G.toOtherCopy, shortcut: 'Shift+F5', action: () => void this.transferToOther('copy') },
+            { label: t('反対側へ移動'), icon: G.toOtherMove, shortcut: 'Shift+F6', action: () => void this.transferToOther('move') }
           ]
         : []),
       {
-        label: sel.every((e) => inTray(e.path)) ? '仮置きから外す' : '仮置きに入れる',
+        label: sel.every((e) => inTray(e.path)) ? t('仮置きから外す') : t('仮置きに入れる'),
         icon: G.tray,
         shortcut: 'Ctrl+S',
         action: () => this.host.trayToggle(this.selectedPaths)
       },
       ...(one && one.isDir
-        ? [{ label: isFavorite(one.path) ? 'ピン留めを外す' : 'ナビゲーションにピン留め', icon: G.star, action: () => this.host.toggleFavorite(one.path) }]
+        ? [{ label: isFavorite(one.path) ? t('ピン留めを外す') : t('ナビゲーションにピン留め'), icon: G.star, action: () => this.host.toggleFavorite(one.path) }]
         : []),
       ...(one && one.isDir
         ? [
             {
-              label: 'このフォルダーに貼り付け',
+              label: t('このフォルダーに貼り付け'),
               icon: G.paste,
               action: () =>
                 void pasteInto(one.path).then((ok) => {
@@ -2005,52 +2013,52 @@ export class PaneView {
           ]
         : []),
       { separator: true },
-      { label: '圧縮して zip にする', icon: G.zip, action: () => void this.zipSelected() },
+      { label: t('圧縮して zip にする'), icon: G.zip, action: () => void this.zipSelected() },
       ...(one && one.ext === '.zip'
         ? [
-            { label: 'ここに展開', icon: G.zip, action: () => void this.unzipSelected(false) },
-            ...(dual ? [{ label: '反対側のペインに展開', icon: G.zip, action: () => void this.unzipSelected(true) }] : [])
+            { label: t('ここに展開'), icon: G.zip, action: () => void this.unzipSelected(false) },
+            ...(dual ? [{ label: t('反対側のペインに展開'), icon: G.zip, action: () => void this.unzipSelected(true) }] : [])
           ]
         : []),
-      ...(sel.some((e) => e.isDir) ? [{ label: 'フォルダーのサイズを計算', icon: G.size, shortcut: 'Alt+S', action: () => this.computeSelectedSizes() }] : []),
-      { label: 'パスのコピー', icon: G.link, shortcut: 'Ctrl+Shift+C', action: () => void api.shell.copyText(this.selectedPaths.join('\r\n')) },
-      ...(one && one.isDir ? [{ label: 'ターミナルで開く', icon: G.terminal, action: () => void api.shell.openTerminal(one.path) }] : []),
-      { label: '完全に削除', icon: G.delete, shortcut: 'Shift+Delete', danger: true, action: () => void this.deleteSelected(true) },
-      { label: 'プロパティ', icon: G.properties, shortcut: 'Alt+Enter', action: () => this.showProperties() },
+      ...(sel.some((e) => e.isDir) ? [{ label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: 'Alt+S', action: () => this.computeSelectedSizes() }] : []),
+      { label: t('パスのコピー'), icon: G.link, shortcut: 'Ctrl+Shift+C', action: () => void api.shell.copyText(this.selectedPaths.join('\r\n')) },
+      ...(one && one.isDir ? [{ label: t('ターミナルで開く'), icon: G.terminal, action: () => void api.shell.openTerminal(one.path) }] : []),
+      { label: t('完全に削除'), icon: G.delete, shortcut: 'Shift+Delete', danger: true, action: () => void this.deleteSelected(true) },
+      { label: t('プロパティ'), icon: G.properties, shortcut: 'Alt+Enter', action: () => this.showProperties() },
       { separator: true },
-      { label: 'その他のオプションを確認', icon: G.moreOptions, shortcut: 'Shift+F10', action: () => void this.showNativeMenu(x, y, false) }
+      { label: t('その他のオプションを確認'), icon: G.moreOptions, shortcut: 'Shift+F10', action: () => void this.showNativeMenu(x, y, false) }
     ]
     showMenu(x, y, items, iconRow)
   }
   private showBackgroundMenu(x: number, y: number): void {
     const p = this.tab.path
-    const t = this.tab
+    const tab = this.tab
     const u = undoLabel()
     const r = redoLabel()
     showMenu(
       x,
       y,
       [
-        ...[...VIEW_MODES].reverse().map((m) => ({ label: VIEW_LABEL[m], icon: G[m], checked: t.view === m ? true : undefined, action: () => this.setView(m) })),
+        ...[...VIEW_MODES].reverse().map((m) => ({ label: VIEW_LABEL[m], icon: G[m], checked: tab.view === m ? true : undefined, action: () => this.setView(m) })),
         { separator: true },
-        { label: '新しいフォルダー', icon: G.newFolder, shortcut: 'Ctrl+Shift+N', action: () => void this.createFolder() },
-        { label: '新しいテキスト ドキュメント', icon: G.newFile, action: () => void this.createFile() },
+        { label: t('新しいフォルダー'), icon: G.newFolder, shortcut: 'Ctrl+Shift+N', action: () => void this.createFolder() },
+        { label: t('新しいテキスト ドキュメント'), icon: G.newFile, action: () => void this.createFile() },
         { separator: true },
-        { label: u ? `元に戻す: ${u}` : '元に戻す', icon: G.undo, shortcut: 'Ctrl+Z', disabled: !u, action: () => this.host.undo() },
-        { label: r ? `やり直す: ${r}` : 'やり直す', icon: G.redo, shortcut: 'Ctrl+Y', disabled: !r, action: () => this.host.redo() },
+        { label: u ? t('元に戻す: {label}', { label: u }) : t('元に戻す'), icon: G.undo, shortcut: 'Ctrl+Z', disabled: !u, action: () => this.host.undo() },
+        { label: r ? t('やり直す: {label}', { label: r }) : t('やり直す'), icon: G.redo, shortcut: 'Ctrl+Y', disabled: !r, action: () => this.host.redo() },
         { separator: true },
-        { label: '最新の情報に更新', icon: G.refresh, shortcut: 'F5', action: () => void this.refresh() },
-        { label: '隠しファイル', icon: G.hidden, checked: settings.showHidden, shortcut: 'Ctrl+H', action: () => this.host.setShowHidden(!settings.showHidden) },
-        { label: isFavorite(p) ? 'ピン留めを外す' : 'ナビゲーションにピン留め', icon: G.star, shortcut: 'Ctrl+D', action: () => this.host.toggleFavorite(p) },
-        { label: 'ペインの同期ナビゲーション', icon: G.link, checked: settings.syncNav, shortcut: 'Ctrl+Shift+S', action: () => this.host.setSyncNav(!settings.syncNav) },
-        { label: 'パスのコピー', icon: G.link, action: () => void api.shell.copyText(p) },
-        { label: 'ターミナルで開く', icon: G.terminal, shortcut: 'Ctrl+`', action: () => void api.shell.openTerminal(p) },
-        { label: 'エクスプローラーで開く', icon: G.explorer, action: () => void api.shell.open(p) },
-        { label: 'プロパティ', icon: G.properties, shortcut: 'Alt+Enter', action: () => void api.shell.properties([p]) },
+        { label: t('最新の情報に更新'), icon: G.refresh, shortcut: 'F5', action: () => void this.refresh() },
+        { label: t('隠しファイル'), icon: G.hidden, checked: settings.showHidden, shortcut: 'Ctrl+H', action: () => this.host.setShowHidden(!settings.showHidden) },
+        { label: isFavorite(p) ? t('ピン留めを外す') : t('ナビゲーションにピン留め'), icon: G.star, shortcut: 'Ctrl+D', action: () => this.host.toggleFavorite(p) },
+        { label: t('ペインの同期ナビゲーション'), icon: G.link, checked: settings.syncNav, shortcut: 'Ctrl+Shift+S', action: () => this.host.setSyncNav(!settings.syncNav) },
+        { label: t('パスのコピー'), icon: G.link, action: () => void api.shell.copyText(p) },
+        { label: t('ターミナルで開く'), icon: G.terminal, shortcut: 'Ctrl+`', action: () => void api.shell.openTerminal(p) },
+        { label: t('エクスプローラーで開く'), icon: G.explorer, action: () => void api.shell.open(p) },
+        { label: t('プロパティ'), icon: G.properties, shortcut: 'Alt+Enter', action: () => void api.shell.properties([p]) },
         { separator: true },
-        { label: 'その他のオプションを確認', icon: G.moreOptions, shortcut: 'Shift+F10', action: () => void this.showNativeMenu(x, y, false, true) }
+        { label: t('その他のオプションを確認'), icon: G.moreOptions, shortcut: 'Shift+F10', action: () => void this.showNativeMenu(x, y, false, true) }
       ],
-      [{ icon: G.paste, title: '貼り付け  Ctrl+V', action: () => void this.paste() }]
+      [{ icon: G.paste, title: t('貼り付け') + '  Ctrl+V', action: () => void this.paste() }]
     )
   }
 
@@ -2074,10 +2082,10 @@ export class PaneView {
       ? await api.shell.nativeMenu({ dir: this.tab.path, x, y, extended })
       : await api.shell.nativeMenu({ paths: sel.map((e) => e.path), x, y, extended, isDir: !!one?.isDir })
     if (r.unavailable) {
-      await alert('Windows のメニューを表示できません', '補助プロセスが動いていません。アプリを再起動してください。')
+      await alert(t('Windows のメニューを表示できません'), t('補助プロセスが動いていません。アプリを再起動してください。'))
       return
     }
-    if (r.error) await alert('コマンドを実行できませんでした', r.error)
+    if (r.error) await alert(t('コマンドを実行できませんでした'), r.error)
     if (r.handled === false && r.verb) {
       switch (r.verb) {
         case 'rename':
@@ -2128,11 +2136,11 @@ export class PaneView {
   }
   renderTabs(): void {
     this.tabBar.replaceChildren()
-    this.tabs.forEach((t, i) => {
-      const label = t.path.length <= 3 ? t.path.slice(0, 2) : baseName(t.path)
-      const tab = h('div', 'tab' + (i === this.active ? ' current' : ''), { 'data-i': String(i), title: t.path })
+    this.tabs.forEach((tb, i) => {
+      const label = tb.path.length <= 3 ? tb.path.slice(0, 2) : baseName(tb.path)
+      const tab = h('div', 'tab' + (i === this.active ? ' current' : ''), { 'data-i': String(i), title: tb.path })
       tab.append(h('span', 'tab-label', {}, label))
-      const x = h('button', 'tab-close', { title: '閉じる' }, svg(ICON.close, 12))
+      const x = h('button', 'tab-close', { title: t('閉じる') }, svg(ICON.close, 12))
       x.addEventListener('click', (e) => {
         e.stopPropagation()
         this.closeTab(i)
@@ -2141,7 +2149,7 @@ export class PaneView {
       tab.addEventListener('click', () => this.switchTab(i))
       this.tabBar.append(tab)
     })
-    const add = h('button', 'tab-add', { title: '新しいタブ（ホーム）  Ctrl+T' }, svg(ICON.plus, 12))
+    const add = h('button', 'tab-add', { title: t('新しいタブ（ホーム）') + '  Ctrl+T' }, svg(ICON.plus, 12))
     add.addEventListener('click', () => void this.openTab(HOME_PATH))
     this.tabBar.append(add)
   }
@@ -2205,27 +2213,27 @@ export class PaneView {
     })
   }
   renderList(): void {
-    const t = this.tab
+    const tab = this.tab
     const v = this.view
     const { cols, cellH } = this.layout()
     this.spacer.style.height = Math.ceil(v.length / cols) * cellH + 'px'
-    this.empty.textContent = t.error
-      ? t.error
-      : t.loading
-        ? '読み込み中…'
+    this.empty.textContent = tab.error
+      ? tab.error
+      : tab.loading
+        ? t('読み込み中…')
         : v.length
           ? ''
-          : t.search
-            ? t.search.running
-              ? '検索中…'
-              : t.search.error
-                ? `検索できませんでした: ${t.search.error}`
-                : '見つかりませんでした'
-            : t.filter
-              ? '一致する項目がありません'
-              : 'このフォルダーは空です'
-    this.empty.classList.toggle('error', !!t.error)
-    this.empty.classList.toggle('loading', t.loading && !t.error && !v.length)
+          : tab.search
+            ? tab.search.running
+              ? t('検索中…')
+              : tab.search.error
+                ? t('検索できませんでした: {error}', { error: tab.search.error })
+                : t('見つかりませんでした')
+            : tab.filter
+              ? t('一致する項目がありません')
+              : t('このフォルダーは空です')
+    this.empty.classList.toggle('error', !!tab.error)
+    this.empty.classList.toggle('loading', tab.loading && !tab.error && !v.length)
     this.empty.style.display = v.length ? 'none' : ''
     this.renderRows()
     this.renderStatus()
@@ -2351,16 +2359,18 @@ export class PaneView {
     pruneThumbs(this.thumbOwner, live)
   }
   renderStatus(): void {
-    const t = this.tab
+    const tab = this.tab
     const v = this.view
     const sel = this.selectedEntries
     let text: string
-    if (t.search) {
-      text = `検索 "${t.search.query}": ${v.length} 件` + (t.search.running ? ' …' : t.search.truncated ? '（上限で打ち切り）' : ` / ${t.search.scanned.toLocaleString()} 項目を走査`)
+    if (tab.search) {
+      text =
+        t('検索 "{query}": {n} 件', { query: tab.search.query, n: v.length }) +
+        (tab.search.running ? ' …' : tab.search.truncated ? t('（上限で打ち切り）') : t(' / {n} 項目を走査', { n: tab.search.scanned.toLocaleString() }))
     } else {
       // Explorer's wording: "10 個の項目"
-      text = `${v.length.toLocaleString()} 個の項目`
-      if (t.filter) text += `（${t.entries.filter((e) => !e.system && (settings.showHidden || !e.hidden)).length.toLocaleString()} 個中）`
+      text = t('{n} 個の項目', { n: v.length.toLocaleString() })
+      if (tab.filter) text += t('（{n} 個中）', { n: tab.entries.filter((e) => !e.system && (settings.showHidden || !e.hidden)).length.toLocaleString() })
     }
     this.statusText.replaceChildren(h('span', '', {}, text))
     if (sel.length) {
@@ -2380,7 +2390,7 @@ export class PaneView {
           if (!s.done) pending = true
         }
       }
-      let label = `${sel.length.toLocaleString()} 個の項目を選択`
+      let label = t('{n} 個の項目を選択', { n: sel.length.toLocaleString() })
       if (size || pending) label += `  ${formatSize(size)}${pending ? '…' : ''}${unknown ? '+' : ''}`
       this.statusText.append(h('span', 'sel', {}, label))
     }

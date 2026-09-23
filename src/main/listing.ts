@@ -3,6 +3,7 @@ import path from 'node:path'
 import { app, shell } from 'electron'
 import { execFile } from 'node:child_process'
 import type { CloudState, DirListing, DriveInfo, Entry, QuickPlace, RecentFile } from '@shared/types'
+import { t } from '@shared/i18n'
 import * as host from './shellhost'
 
 const HIDDEN_NAMES = new Set([
@@ -210,41 +211,51 @@ export function describeError(err: unknown): string {
   const e = err as NodeJS.ErrnoException
   switch (e?.code) {
     case 'ENOENT':
-      return 'パスが見つかりません'
+      return t('パスが見つかりません')
     case 'EACCES':
     case 'EPERM':
-      return 'アクセスが拒否されました'
+      return t('アクセスが拒否されました')
     case 'EBUSY':
-      return 'ファイルが使用中です'
+      return t('ファイルが使用中です')
     case 'EEXIST':
-      return '同じ名前が既に存在します'
+      return t('同じ名前が既に存在します')
     case 'ENOTEMPTY':
-      return 'フォルダが空ではありません'
+      return t('フォルダが空ではありません')
     case 'EINVAL':
-      return '名前または引数が正しくありません'
+      return t('名前または引数が正しくありません')
     case 'ENOTDIR':
-      return 'フォルダではありません'
+      return t('フォルダではありません')
     case 'EISDIR':
-      return 'フォルダです'
+      return t('フォルダです')
     case 'ENOSPC':
-      return '空き容量が足りません'
+      return t('空き容量が足りません')
     case 'EXDEV':
-      return 'ドライブをまたぐ操作に失敗しました'
+      return t('ドライブをまたぐ操作に失敗しました')
     case 'ENOTREADY':
-      return 'デバイスの準備ができていません'
+      return t('デバイスの準備ができていません')
     case 'ETIMEDOUT':
-      return '応答がありません（ネットワークや外付けドライブを確認してください）'
+      return t('応答がありません（ネットワークや外付けドライブを確認してください）')
+    case 'ETRASH':
+      return t('ごみ箱に移動できませんでした ({code})', { code: e?.message ?? '' })
     default:
       return e?.message ?? String(err)
   }
 }
 
-const DRIVE_TYPE_LABEL: Record<number, string> = {
-  2: 'リムーバブル ディスク',
-  3: 'ローカル ディスク',
-  4: 'ネットワーク ドライブ',
-  5: 'CD ドライブ',
-  6: 'RAM ディスク'
+/** Windows' own drive-type label (used when the drive has no volume name). */
+function driveTypeLabel(type: number): string {
+  switch (type) {
+    case 2:
+      return t('リムーバブル ディスク')
+    case 4:
+      return t('ネットワーク ドライブ')
+    case 5:
+      return t('CD ドライブ')
+    case 6:
+      return t('RAM ディスク')
+    default:
+      return t('ローカル ディスク')
+  }
 }
 
 let driveCache: { at: number; drives: DriveInfo[] } | null = null
@@ -257,7 +268,7 @@ export async function listDrives(): Promise<DriveInfo[]> {
       // empty card readers / optical drives without media are not worth a row
       const drives = r
         .filter((d) => d.ready || d.type === 4)
-        .map((d) => ({ path: d.path, label: d.label || DRIVE_TYPE_LABEL[d.type] || 'ローカル ディスク', total: d.total, free: d.free }))
+        .map((d) => ({ path: d.path, label: d.label || driveTypeLabel(d.type), total: d.total, free: d.free }))
       driveCache = { at: Date.now(), drives }
       return drives
     } catch (err) {
@@ -288,7 +299,7 @@ export async function listDrives(): Promise<DriveInfo[]> {
     const arr = Array.isArray(parsed) ? parsed : [parsed]
     for (const d of arr) {
       info.set(`${d.DeviceID}\\`, {
-        label: d.VolumeName || DRIVE_TYPE_LABEL[Number(d.DriveType)] || 'ローカル ディスク',
+        label: d.VolumeName || driveTypeLabel(Number(d.DriveType)),
         total: Number(d.Size) || 0,
         free: Number(d.FreeSpace) || 0
       })
@@ -298,7 +309,7 @@ export async function listDrives(): Promise<DriveInfo[]> {
   }
   const drives = present.map((p) => {
     const i = info.get(p)
-    return { path: p, label: i?.label || 'ローカル ディスク', total: i?.total ?? 0, free: i?.free ?? 0 }
+    return { path: p, label: i?.label || t('ローカル ディスク'), total: i?.total ?? 0, free: i?.free ?? 0 }
   })
   driveCache = { at: Date.now(), drives }
   return drives
@@ -375,13 +386,13 @@ export function quickPlaces(): QuickPlace[] {
     }
   }
   const items: Array<[QuickPlace['kind'], string, string | null]> = [
-    ['home', 'ホーム', get('home')],
-    ['desktop', 'デスクトップ', get('desktop')],
-    ['documents', 'ドキュメント', get('documents')],
-    ['downloads', 'ダウンロード', get('downloads')],
-    ['pictures', 'ピクチャ', get('pictures')],
-    ['music', 'ミュージック', get('music')],
-    ['videos', 'ビデオ', get('videos')]
+    ['home', t('ホーム'), get('home')],
+    ['desktop', t('デスクトップ'), get('desktop')],
+    ['documents', t('ドキュメント'), get('documents')],
+    ['downloads', t('ダウンロード'), get('downloads')],
+    ['pictures', t('ピクチャ'), get('pictures')],
+    ['music', t('ミュージック'), get('music')],
+    ['videos', t('ビデオ'), get('videos')]
   ]
   return items.filter(([, , p]) => !!p).map(([kind, name, p]) => ({ kind, name, path: p! }))
 }

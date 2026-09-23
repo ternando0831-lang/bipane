@@ -1,4 +1,5 @@
 import type { Entry } from '@shared/types'
+import { t } from '@shared/i18n'
 import { modal } from './dialog'
 import { validateName } from './format'
 
@@ -102,9 +103,9 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[]): Pr
       else {
         let why = validateName(name)
         const key = name.toLowerCase()
-        if (!why && (taken.get(dirOf(e) + key) ?? 0) > 1) why = '同じ名前が重複します'
+        if (!why && (taken.get(dirOf(e) + key) ?? 0) > 1) why = t('同じ名前が重複します')
         // untouched items of the folder the dialog was opened on (other folders are checked when renaming)
-        if (!why && dirOf(e) === siblingDir && others.has(key)) why = '既にある名前です'
+        if (!why && dirOf(e) === siblingDir && others.has(key)) why = t('既にある名前です')
         if (why) {
           row.classList.add('conflict')
           row.append(el('span', 'rn-why', why))
@@ -114,21 +115,21 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[]): Pr
       preview.append(row)
     })
     pairs = out
-    summary.textContent = `${out.length} 件変更` + (problems ? ` ／ ${problems} 件に問題` : '')
+    summary.textContent = problems ? t('{n} 件変更 ／ {p} 件に問題', { n: out.length, p: problems }) : t('{n} 件変更', { n: out.length })
     summary.classList.toggle('bad', problems > 0)
     if (okBtn) okBtn.disabled = problems > 0 || out.length === 0
   }
 
   const r = await modal({
-    title: `まとめて名前を変更（${entries.length} 件）`,
+    title: t('まとめて名前を変更（{n} 件）', { n: entries.length }),
     wide: true,
     body: (c) => {
       const tabs = el('div', 'rn-modes')
       const panels: Record<Mode, HTMLElement> = { seq: el('div', 'rn-panel'), replace: el('div', 'rn-panel'), affix: el('div', 'rn-panel') }
       const labels: Array<[Mode, string]> = [
-        ['seq', '連番'],
-        ['replace', '検索と置換'],
-        ['affix', '前後に追加']
+        ['seq', t('連番')],
+        ['replace', t('検索と置換')],
+        ['affix', t('前後に追加')]
       ]
       const setMode = (m: Mode): void => {
         mode = m
@@ -154,17 +155,23 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[]): Pr
         return w
       }
       const numbers = el('div', 'rn-inline')
-      numbers.append(field('開始', f.start), field('桁数', f.digits))
-      panels.seq.append(field('パターン（{name} = 元の名前, {n} = 番号）', f.pattern), numbers)
-      panels.replace.append(field('検索', f.search), field('置換', f.replace), check('正規表現', f.regex), check('大文字と小文字を区別', f.caseSensitive), check('拡張子も対象', f.withExt))
-      panels.affix.append(field('先頭に追加', f.prefix), field('末尾に追加（拡張子の前）', f.suffix))
+      numbers.append(field(t('開始'), f.start), field(t('桁数'), f.digits))
+      panels.seq.append(field(t('パターン（{name} = 元の名前, {n} = 番号）'), f.pattern), numbers)
+      panels.replace.append(
+        field(t('検索'), f.search),
+        field(t('置換'), f.replace),
+        check(t('正規表現'), f.regex),
+        check(t('大文字と小文字を区別'), f.caseSensitive),
+        check(t('拡張子も対象'), f.withExt)
+      )
+      panels.affix.append(field(t('先頭に追加'), f.prefix), field(t('末尾に追加（拡張子の前）'), f.suffix))
       c.append(tabs, panels.seq, panels.replace, panels.affix, preview, summary)
       for (const i of Object.values(f)) i.addEventListener('input', compute)
       setMode('seq')
     },
     buttons: [
-      { label: 'キャンセル', value: 'cancel' },
-      { label: '変更', value: 'ok', primary: true }
+      { label: t('キャンセル'), value: 'cancel' },
+      { label: t('変更'), value: 'ok', primary: true }
     ],
     isDisabled: (v) => v === 'ok' && (problems > 0 || pairs.length === 0),
     initialFocus: () => {

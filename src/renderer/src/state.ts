@@ -1,12 +1,14 @@
+import { t, type LangSetting } from '@shared/i18n'
 import type { Entry } from '@shared/types'
 import type { SortKey } from './format'
 import { uid } from './format'
+import { langSetting } from './lang'
 
 /** How a folder is laid out: detail rows, compact multi-column list, or a thumbnail grid (medium / large). */
 export type ViewMode = 'details' | 'list' | 'icons' | 'large'
 /** order of the view menus and Ctrl+wheel steps (smallest → largest) */
 export const VIEW_MODES: ViewMode[] = ['details', 'list', 'icons', 'large']
-export const VIEW_LABEL: Record<ViewMode, string> = { details: '詳細', list: '一覧', icons: '中アイコン', large: '大アイコン' }
+export const VIEW_LABEL: Record<ViewMode, string> = { details: t('詳細'), list: t('一覧'), icons: t('中アイコン'), large: t('大アイコン') }
 /** grid views that show thumbnails */
 export function isIconView(v: ViewMode): boolean {
   return v === 'icons' || v === 'large'
@@ -95,12 +97,12 @@ export type StartupMode = 'home' | 'restore'
 export type ColumnKey = SortKey
 // Explorer's order and widths (measured at 125%: 名前 ~240, 更新日時 ~144, 種類 ~120, サイズ ~80 DIP)
 export const COLUMNS: Record<ColumnKey, { label: string; width: number; optional: boolean }> = {
-  name: { label: '名前', width: 280, optional: false },
-  mtime: { label: '更新日時', width: 144, optional: true },
-  ext: { label: '種類', width: 150, optional: true },
-  size: { label: 'サイズ', width: 84, optional: true },
-  birthtime: { label: '作成日時', width: 144, optional: true },
-  attrs: { label: '属性', width: 60, optional: true }
+  name: { label: t('名前'), width: 280, optional: false },
+  mtime: { label: t('更新日時'), width: 144, optional: true },
+  ext: { label: t('種類'), width: 150, optional: true },
+  size: { label: t('サイズ'), width: 84, optional: true },
+  birthtime: { label: t('作成日時'), width: 144, optional: true },
+  attrs: { label: t('属性'), width: 60, optional: true }
 }
 export const COLUMN_ORDER: ColumnKey[] = ['name', 'mtime', 'ext', 'size', 'birthtime', 'attrs']
 export const DEFAULT_COLUMNS: ColumnKey[] = ['name', 'mtime', 'ext', 'size']
@@ -154,6 +156,8 @@ export interface Settings {
   /** view mode chosen per folder, keyed by lower-cased path */
   folderViews: Record<string, ViewMode>
   startup: StartupMode
+  /** UI language: follow Windows, or fixed (applied at the next page load, see lang.ts) */
+  lang: LangSetting
 }
 
 export const RECENT_MAX = 10
@@ -168,7 +172,8 @@ export const settings: Settings = {
   tray: [],
   syncNav: false,
   folderViews: {},
-  startup: 'home'
+  startup: 'home',
+  lang: langSetting
 }
 
 const sameKey = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
@@ -236,6 +241,7 @@ export interface PersistedState {
   syncNav?: boolean
   folderViews?: Record<string, ViewMode>
   startup?: StartupMode
+  lang?: LangSetting
 }
 
 function sanitizeFolderViews(v: unknown): Record<string, ViewMode> {
@@ -305,7 +311,8 @@ export function loadPersisted(): PersistedState | null {
       tray: stringList(s.tray, TRAY_MAX),
       syncNav: !!s.syncNav,
       folderViews: sanitizeFolderViews(s.folderViews),
-      startup: s.startup === 'restore' ? 'restore' : 'home'
+      startup: s.startup === 'restore' ? 'restore' : 'home',
+      lang: s.lang === 'ja' || s.lang === 'en' ? s.lang : 'auto'
     }
   } catch {
     return null

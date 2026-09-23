@@ -5,6 +5,7 @@ import { app, WebContents } from 'electron'
 import yazl from 'yazl'
 import yauzl from 'yauzl'
 import type { OpProgress } from '@shared/types'
+import { t } from '@shared/i18n'
 import { describeError } from './listing'
 import { registerJob } from './fsops'
 
@@ -42,7 +43,7 @@ async function collect(sources: string[], state: { cancelled: boolean }, notes: 
     if (state.cancelled) return
     const st = await fs.lstat(abs)
     if (st.isSymbolicLink()) {
-      notes.push(`${rel}: シンボリック リンク／ジャンクションは含めません`)
+      notes.push(t('{name}: シンボリック リンク／ジャンクションは含めません', { name: rel }))
       return
     }
     if (st.isDirectory()) {
@@ -67,7 +68,7 @@ export async function zipPaths(req: { id: string; sources: string[]; out: string
   let done = 0
   let total = 0
   try {
-    send({ current: '項目を数えています…' })
+    send({ current: t('項目を数えています…') })
     const items = await collect(req.sources, state, notes)
     total = items.length
     if (state.cancelled) {
@@ -257,12 +258,12 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
         send({ done, total, current: name })
       }
       if (!rel) {
-        notes.push(`${name}: 展開先の外を指しているため展開しません`)
+        notes.push(t('{name}: 展開先の外を指しているため展開しません', { name }))
         continue
       }
       const target = path.join(root, rel)
       if (!target.toLowerCase().startsWith(root.toLowerCase() + path.sep)) {
-        notes.push(`${name}: 展開先の外を指しているため展開しません`)
+        notes.push(t('{name}: 展開先の外を指しているため展開しません', { name }))
         continue
       }
       if (name.endsWith('/')) {
@@ -270,11 +271,11 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
         continue
       }
       if (e.isEncrypted()) {
-        notes.push(`${name}: パスワード付きの項目は展開できません`)
+        notes.push(t('{name}: パスワード付きの項目は展開できません', { name }))
         continue
       }
       if (isSymlinkEntry(e)) {
-        notes.push(`${name}: シンボリック リンクは展開しません`)
+        notes.push(t('{name}: シンボリック リンクは展開しません', { name }))
         continue
       }
       await fs.mkdir(path.dirname(target), { recursive: true })

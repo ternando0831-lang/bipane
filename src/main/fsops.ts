@@ -2,6 +2,7 @@ import { promises as fs, watch as fsWatch, FSWatcher } from 'node:fs'
 import path from 'node:path'
 import { shell, WebContents } from 'electron'
 import type { ConflictPolicy, OpProgress, OpRequest, OpResultItem } from '@shared/types'
+import { t } from '@shared/i18n'
 import { describeError } from './listing'
 import * as host from './shellhost'
 
@@ -54,7 +55,7 @@ export async function uniqueName(target: string, isDir = false): Promise<string>
     const cand = path.join(dir, `${base} (${i})${ext}`)
     if (!(await pathExists(cand))) return cand
   }
-  throw new Error('一意な名前を作れませんでした')
+  throw new Error(t('一意な名前を作れませんでした'))
 }
 
 async function countFiles(p: string, state?: { cancelled: boolean }): Promise<number> {
@@ -97,7 +98,7 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
   const results: OpResultItem[] = []
   const errors: string[] = []
   try {
-    send({ current: '項目を数えています…' })
+    send({ current: t('項目を数えています…') })
     const counts: number[] = []
     for (const s of req.sources) counts.push(await countFiles(s, state))
     const total = counts.reduce((a, b) => a + b, 0)
@@ -129,7 +130,7 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
           continue
         }
         if (srcIsDir && isInside(path.dirname(target), src)) {
-          throw new Error(`フォルダを自分自身の中には${req.kind === 'copy' ? 'コピー' : '移動'}できません`)
+          throw new Error(req.kind === 'copy' ? t('フォルダを自分自身の中にはコピーできません') : t('フォルダを自分自身の中には移動できません'))
         }
         let overwrote = false
         let merged = false
@@ -147,7 +148,7 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
           } else {
             // overwrite: a file may replace a file and a folder may merge into a folder, nothing else
             const tst = await fs.lstat(target)
-            if (tst.isDirectory() !== srcIsDir) throw new Error('種類が異なる同名の項目があります')
+            if (tst.isDirectory() !== srcIsDir) throw new Error(t('種類が異なる同名の項目があります'))
             overwrote = true
             merged = srcIsDir
           }
@@ -185,7 +186,7 @@ async function copyOne(src: string, target: string, ctx: Ctx, deleteAfter: boole
   const st = await fs.lstat(src)
   if (st.isSymbolicLink()) {
     // never followed (a junction loop, or a link into a huge tree); say so instead of reporting a full success
-    ctx.notes.push(`${path.basename(src)}: シンボリック リンク／ジャンクションはコピーしません`)
+    ctx.notes.push(t('{name}: シンボリック リンク／ジャンクションはコピーしません', { name: path.basename(src) }))
     ctx.tick()
     return
   }
@@ -242,7 +243,7 @@ async function moveOne(src: string, target: string, ctx: Ctx, count: number): Pr
 }
 
 function assertDeletable(p: string): void {
-  if (isRootPath(p)) throw new Error('ドライブのルートは削除できません')
+  if (isRootPath(p)) throw new Error(t('ドライブのルートは削除できません'))
 }
 
 async function eachPath(paths: string[], fn: (p: string) => Promise<void>): Promise<void> {
@@ -255,7 +256,7 @@ async function eachPath(paths: string[], fn: (p: string) => Promise<void>): Prom
       errors.push(`${path.basename(p)}: ${describeError(err)}`)
     }
   }
-  if (errors.length) throw new Error(`${errors.length} 件を削除できませんでした\n${errors.slice(0, 8).join('\n')}`)
+  if (errors.length) throw new Error(t('{n} 件を削除できませんでした\n{list}', { n: errors.length, list: errors.slice(0, 8).join('\n') }))
 }
 
 /** false: the user cancelled Windows' own confirmation — not an error (items done before that are in the bin). */

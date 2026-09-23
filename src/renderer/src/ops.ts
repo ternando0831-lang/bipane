@@ -1,4 +1,5 @@
 import type { ConflictPolicy, OpProgress, OpRequest } from '@shared/types'
+import { t } from '@shared/i18n'
 import { api } from './api'
 import { alert, confirm, conflict, ProgressToast } from './dialog'
 import { baseName, isSamePath, parentOf, uid } from './format'
@@ -52,13 +53,13 @@ async function whileReleased<T>(run: () => Promise<T>, ok: (r: T) => boolean): P
 api.fs.onProgress((p) => {
   toasts.get(p.id)?.update(p.done, p.total, p.current.includes('\\') ? baseName(p.current) : p.current)
   if (p.finished) {
-    const t = toasts.get(p.id)
-    if (t) {
+    const toast = toasts.get(p.id)
+    if (toast) {
       const failed = p.errors?.length ?? 0
-      if (p.error) t.finish('エラー: ' + p.error, true)
-      else if (p.cancelled) t.finish(failed ? `中止しました（${failed} 件失敗）` : '中止しました')
-      else if (failed) t.finish(`完了（${failed} 件失敗）`, true)
-      else t.finish('完了')
+      if (p.error) toast.finish(t('エラー: {msg}', { msg: p.error }), true)
+      else if (p.cancelled) toast.finish(failed ? t('中止しました（{n} 件失敗）', { n: failed }) : t('中止しました'))
+      else if (failed) toast.finish(t('完了（{n} 件失敗）', { n: failed }), true)
+      else toast.finish(t('完了'))
     }
     toasts.delete(p.id)
     waiters.get(p.id)?.(p)
@@ -79,11 +80,14 @@ export async function runRequest(req: OpRequest, title: string, journal = true):
     // the IPC itself failed: nothing will ever arrive on fs:progress for this id
     toasts.delete(req.id)
     waiters.delete(req.id)
-    toast.finish('エラー: ' + (e as Error).message, true)
+    toast.finish(t('エラー: {msg}', { msg: (e as Error).message }), true)
     throw e
   }
   if (result.errors?.length) {
-    void alert('一部の項目を処理できませんでした', result.errors.slice(0, 12).join('\n') + (result.errors.length > 12 ? `\n…他 ${result.errors.length - 12} 件` : ''))
+    void alert(
+      t('一部の項目を処理できませんでした'),
+      result.errors.slice(0, 12).join('\n') + (result.errors.length > 12 ? '\n' + t('…他 {n} 件', { n: result.errors.length - 12 }) : '')
+    )
   }
   for (const cb of completedListeners) cb({ kind: req.kind, destDir: req.destDir, progress: result, journal })
   return result
@@ -100,7 +104,7 @@ async function runJob(id: string, title: string, start: () => Promise<void>): Pr
   } catch (e) {
     toasts.delete(id)
     waiters.delete(id)
-    toast.finish('エラー: ' + (e as Error).message, true)
+    toast.finish(t('エラー: {msg}', { msg: (e as Error).message }), true)
     throw e
   }
 }
@@ -123,7 +127,7 @@ export async function zipPaths(sources: string[], dir: string): Promise<string |
   const out = await uniquePath(dir, base, '.zip')
   const id = uid()
   try {
-    const r = await runJob(id, `圧縮: ${sources.length} 項目 → ${baseName(out)}`, () => api.archive.zip({ id, sources, out }))
+    const r = await runJob(id, t('圧縮: {n} 項目 → {name}', { n: sources.length, name: baseName(out) }), () => api.archive.zip({ id, sources, out }))
     return !r.error && !r.cancelled ? out : null
   } catch {
     return null
@@ -145,7 +149,7 @@ export async function unzipInto(zip: string, destDir: string): Promise<{ folder:
   }
   const id = uid()
   try {
-    const r = await runJob(id, `展開: ${baseName(zip)}`, () => api.archive.unzip({ id, zip, destDir: folder, overwrite }))
+    const r = await runJob(id, t('展開: {name}', { name: baseName(zip) }), () => api.archive.unzip({ id, zip, destDir: folder, overwrite }))
     return !r.error && !r.cancelled ? { folder, fresh: !overwrite } : null
   } catch {
     return null
@@ -158,7 +162,7 @@ export async function trashSilently(paths: string[]): Promise<boolean> {
   try {
     return await api.fs.trash(paths) // false: cancelled in Windows' own confirmation, nothing to report
   } catch (e) {
-    await alert('削除できませんでした', (e as Error).message)
+    await alert(t('削除できませんでした'), (e as Error).message)
     return false
   }
 }
@@ -175,7 +179,7 @@ export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destD
     try {
       conflicts = await api.fs.checkConflicts(sources, destDir)
     } catch (e) {
-      await alert('確認できませんでした', (e as Error).message)
+      await alert(t('確認できませんでした'), (e as Error).message)
       return false
     }
     if (conflicts.length) {
@@ -184,7 +188,8 @@ export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destD
       policy = c
     }
   }
-  const title = `${kind === 'copy' ? 'コピー' : '移動'}: ${sources.length} 項目 → ${baseName(destDir) || destDir}`
+  const dest = baseName(destDir) || destDir
+  const title = kind === 'copy' ? t('コピー: {n} 項目 → {dest}', { n: sources.length, dest }) : t('移動: {n} 項目 → {dest}', { n: sources.length, dest })
   const run = async (): Promise<boolean> => {
     try {
       const result = await runRequest({ id: uid(), kind, sources, destDir, policy }, title)
@@ -198,15 +203,15 @@ export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destD
 
 export async function trash(paths: string[]): Promise<boolean> {
   if (!paths.length) return false
-  const label = paths.length === 1 ? `"${baseName(paths[0])}"` : `${paths.length} 項目`
-  if (!(await confirm('ごみ箱に移動', `${label} をごみ箱に移動しますか？`, 'ごみ箱へ'))) return false
+  const message = paths.length === 1 ? t('"{name}" をごみ箱に移動しますか？', { name: baseName(paths[0]) }) : t('{n} 項目をごみ箱に移動しますか？', { n: paths.length })
+  if (!(await confirm(t('ごみ箱に移動'), message, t('ごみ箱へ')))) return false
   return whileReleased(async () => {
     try {
       // false: cancelled in Windows' own confirmation (too big for the bin) — no error, and the watcher shows
       // whatever went before the cancel
       return await api.fs.trash(paths)
     } catch (e) {
-      await alert('削除できませんでした', (e as Error).message)
+      await alert(t('削除できませんでした'), (e as Error).message)
       return false
     }
   }, (ok) => ok)
@@ -214,14 +219,17 @@ export async function trash(paths: string[]): Promise<boolean> {
 
 export async function removePermanent(paths: string[]): Promise<boolean> {
   if (!paths.length) return false
-  const label = paths.length === 1 ? `"${baseName(paths[0])}"` : `${paths.length} 項目`
-  if (!(await confirm('完全に削除', `${label} を完全に削除します。この操作は元に戻せません。`, '完全に削除', true))) return false
+  const message =
+    paths.length === 1
+      ? t('"{name}" を完全に削除します。この操作は元に戻せません。', { name: baseName(paths[0]) })
+      : t('{n} 項目を完全に削除します。この操作は元に戻せません。', { n: paths.length })
+  if (!(await confirm(t('完全に削除'), message, t('完全に削除'), true))) return false
   return whileReleased(async () => {
     try {
       await api.fs.remove(paths)
       return true
     } catch (e) {
-      await alert('削除できませんでした', (e as Error).message)
+      await alert(t('削除できませんでした'), (e as Error).message)
       return false
     }
   }, (ok) => ok)
@@ -274,7 +282,7 @@ export async function copyToClipboard(paths: string[], cut: boolean): Promise<vo
   try {
     await api.shell.copyFiles(paths, cut)
   } catch (e) {
-    await alert('クリップボードに入れられませんでした', (e as Error).message)
+    await alert(t('クリップボードに入れられませんでした'), (e as Error).message)
   }
 }
 

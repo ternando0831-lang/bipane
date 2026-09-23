@@ -1,4 +1,5 @@
 import type { ConflictPolicy } from '@shared/types'
+import { t } from '@shared/i18n'
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag)
@@ -128,8 +129,8 @@ export async function prompt(
       if (validate) input.addEventListener('input', check)
     },
     buttons: [
-      { label: 'キャンセル', value: 'cancel' },
-      { label: 'OK', value: 'ok', primary: true }
+      { label: t('キャンセル'), value: 'cancel' },
+      { label: t('OK'), value: 'ok', primary: true }
     ],
     isDisabled: (v) => v === 'ok' && !!problem,
     initialFocus: () => {
@@ -146,12 +147,12 @@ export async function prompt(
   return r === 'ok' ? input.value : null
 }
 
-export async function confirm(title: string, message: string, okLabel = 'OK', danger = false): Promise<boolean> {
+export async function confirm(title: string, message: string, okLabel = t('OK'), danger = false): Promise<boolean> {
   const r = await modal({
     title,
     body: (c) => c.append(el('p', 'dialog-text', message)),
     buttons: [
-      { label: 'キャンセル', value: 'cancel' },
+      { label: t('キャンセル'), value: 'cancel' },
       { label: okLabel, value: 'ok', primary: true, danger }
     ]
   })
@@ -162,25 +163,25 @@ export async function alert(title: string, message: string): Promise<void> {
   await modal({
     title,
     body: (c) => c.append(el('p', 'dialog-text', message)),
-    buttons: [{ label: 'OK', value: 'ok', primary: true }]
+    buttons: [{ label: t('OK'), value: 'ok', primary: true }]
   })
 }
 
 export async function conflict(names: string[], destDir: string): Promise<ConflictPolicy | null> {
   const r = await modal({
-    title: '同じ名前の項目があります',
+    title: t('同じ名前の項目があります'),
     body: (c) => {
-      c.append(el('p', 'dialog-text', `${destDir} に既に存在します:`))
+      c.append(el('p', 'dialog-text', t('{dest} に既に存在します:', { dest: destDir })))
       const ul = el('ul', 'dialog-list')
       for (const n of names.slice(0, 8)) ul.append(el('li', '', n))
-      if (names.length > 8) ul.append(el('li', 'muted', `…他 ${names.length - 8} 件`))
+      if (names.length > 8) ul.append(el('li', 'muted', t('…他 {n} 件', { n: names.length - 8 })))
       c.append(ul)
     },
     buttons: [
-      { label: '上書き', value: 'overwrite', primary: true, danger: true },
-      { label: '両方残す', value: 'rename' },
-      { label: 'スキップ', value: 'skip' },
-      { label: 'キャンセル', value: 'cancel' }
+      { label: t('上書き'), value: 'overwrite', primary: true, danger: true },
+      { label: t('両方残す'), value: 'rename' },
+      { label: t('スキップ'), value: 'skip' },
+      { label: t('キャンセル'), value: 'cancel' }
     ]
   })
   return r === 'cancel' ? null : (r as ConflictPolicy)
@@ -203,7 +204,7 @@ export class ProgressToast {
   constructor(title: string, onCancel: () => void) {
     const head = el('div', 'toast-head')
     head.append(el('span', '', title))
-    const x = el('button', 'toast-cancel', '中止')
+    const x = el('button', 'toast-cancel', t('中止'))
     x.addEventListener('click', onCancel)
     head.append(x)
     const track = el('div', 'toast-track')

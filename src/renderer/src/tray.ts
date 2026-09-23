@@ -1,3 +1,4 @@
+import { t } from '@shared/i18n'
 import { api } from './api'
 import { baseName, parentOf, stubEntry } from './format'
 import { iconEl } from './icons'
@@ -34,7 +35,7 @@ export class TrayPanel {
   private isDir = new Map<string, boolean>()
 
   constructor(private host: TrayHost) {
-    this.head.append('仮置き ', this.count)
+    this.head.append(t('仮置き') + ' ', this.count)
     const actions = el('tray-actions')
     const mk = (label: string, title: string, fn: () => void): HTMLButtonElement => {
       const b = document.createElement('button')
@@ -45,9 +46,9 @@ export class TrayPanel {
       return b
     }
     actions.append(
-      mk('移動', 'アクティブなペインのフォルダーへ移動', () => this.host.transfer('move', this.validPaths())),
-      mk('コピー', 'アクティブなペインのフォルダーへコピー', () => this.host.transfer('copy', this.validPaths())),
-      mk('クリア', 'すべて外す', () => this.clear())
+      mk(t('移動'), t('アクティブなペインのフォルダーへ移動'), () => this.host.transfer('move', this.validPaths())),
+      mk(t('コピー'), t('アクティブなペインのフォルダーへコピー'), () => this.host.transfer('copy', this.validPaths())),
+      mk(t('クリア'), t('すべて外す'), () => this.clear())
     )
     this.root.append(this.head, actions, this.list)
     // files dropped onto the section are parked
@@ -130,7 +131,7 @@ export class TrayPanel {
     this.root.classList.toggle('empty', items.length === 0)
     this.list.replaceChildren()
     if (!items.length) {
-      this.list.append(el('side-hint', 'Ctrl+S で選択中の項目をここに'))
+      this.list.append(el('side-hint', t('Ctrl+S で選択中の項目をここに')))
       return
     }
     for (const p of items) {
@@ -145,7 +146,7 @@ export class TrayPanel {
       row.append(text)
       const x = document.createElement('button')
       x.className = 'tray-x'
-      x.title = '仮置きから外す'
+      x.title = t('仮置きから外す')
       x.textContent = '×'
       x.addEventListener('click', (e) => {
         e.stopPropagation()
@@ -161,12 +162,12 @@ export class TrayPanel {
       row.addEventListener('contextmenu', (e) => {
         e.preventDefault()
         showMenu(e.clientX, e.clientY, [
-          { label: '場所を開く', disabled: missing, action: () => this.host.reveal(p) },
+          { label: t('場所を開く'), disabled: missing, action: () => this.host.reveal(p) },
           { separator: true },
-          { label: 'この項目だけ移動', disabled: missing, action: () => this.host.transfer('move', [p]) },
-          { label: 'この項目だけコピー', disabled: missing, action: () => this.host.transfer('copy', [p]) },
+          { label: t('この項目だけ移動'), disabled: missing, action: () => this.host.transfer('move', [p]) },
+          { label: t('この項目だけコピー'), disabled: missing, action: () => this.host.transfer('copy', [p]) },
           { separator: true },
-          { label: '仮置きから外す', action: () => this.remove([p]) }
+          { label: t('仮置きから外す'), action: () => this.remove([p]) }
         ])
       })
       this.list.append(row)

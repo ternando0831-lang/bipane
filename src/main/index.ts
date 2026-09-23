@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { resolveLang, setLang } from '@shared/i18n'
 import type { IconRequest, NativeMenuRequest, NativeMenuResult, OpRequest, SearchRequest, StatInfo, ThumbRequest } from '@shared/types'
 import { listDir, listDrives, listSubdirs, quickPlaces, recentFiles, describeError } from './listing'
 import { cancelOp, checkConflicts, closeAllWatchers, releaseWatches, removePaths, runOp, setWatchForeground, trashPaths, unwatchDir, watchDir } from './fsops'
@@ -379,6 +380,9 @@ function registerIpc(): void {
   })
 
   // ---- app ----
+  ipc.on('app:setLang', (_e, lang: unknown) => {
+    if (lang === 'ja' || lang === 'en') setLang(lang)
+  })
   ipc.handle('app:launchPaths', () => {
     rendererBooted = true
     return launchQueue.splice(0)
@@ -458,6 +462,8 @@ if (!app.requestSingleInstanceLock()) {
 app.setAppUserModelId('dev.terua.exploreme')
 
 app.whenReady().then(() => {
+  // until the page says which language it chose (Settings may fix one), follow Windows' display language
+  setLang(resolveLang('auto', app.getPreferredSystemLanguages()[0] ?? app.getLocale()))
   Menu.setApplicationMenu(null)
   shellhost.warmUp() // the first listing should not pay for starting the helper
   registerIpc()

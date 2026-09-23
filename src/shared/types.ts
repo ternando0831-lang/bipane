@@ -288,11 +288,12 @@ export interface ExploreApi {
     unzip(req: { id: string; zip: string; destDir: string; overwrite: boolean }): Promise<void>
   }
   app: {
-    /** Path passed on the command line of this launch (consumed once), or null. */
     /** folders / files passed on the command line (this launch and any second launch before the page was ready) */
     launchPaths(): Promise<string[]>
     /** A second launch of the app asked us to open this path. */
     onOpenPath(cb: (p: string) => void): () => void
+    /** the page's UI language, so the main process speaks the same one (its error messages) */
+    setLang(lang: 'ja' | 'en'): void
   }
   pathsFromFiles(files: File[]): string[]
 }

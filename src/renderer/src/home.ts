@@ -1,4 +1,5 @@
 import type { DriveInfo, QuickPlace, RecentFile } from '@shared/types'
+import { t } from '@shared/i18n'
 import { api } from './api'
 import { baseName, formatDate, formatSize, parentOf, stubEntry } from './format'
 import { iconEl } from './icons'
@@ -87,18 +88,18 @@ export class HomeView {
       e.preventDefault()
       const items: MenuItem[] = opts.isDir
         ? [
-            { label: '開く', action: () => open('active') },
-            { label: '新しいタブで開く', action: () => open('tab') },
-            { label: '反対側のペインで開く', action: () => open('other') },
+            { label: t('開く'), action: () => open('active') },
+            { label: t('新しいタブで開く'), action: () => open('tab') },
+            { label: t('反対側のペインで開く'), action: () => open('other') },
             { separator: true },
-            { label: isFavorite(opts.path) ? 'お気に入りから削除' : 'お気に入りに追加', action: () => this.host.toggleFavorite(opts.path) }
+            { label: isFavorite(opts.path) ? t('お気に入りから削除') : t('お気に入りに追加'), action: () => this.host.toggleFavorite(opts.path) }
           ]
         : [
-            { label: '開く', action: () => open('active') },
-            { label: 'フォルダーを開く', action: () => this.host.open(parentOf(opts.path) ?? opts.path, 'active') }
+            { label: t('開く'), action: () => open('active') },
+            { label: t('フォルダーを開く'), action: () => this.host.open(parentOf(opts.path) ?? opts.path, 'active') }
           ]
       if (opts.menu) items.push({ separator: true }, ...opts.menu)
-      items.push({ separator: true }, { label: 'プロパティ', action: () => void api.shell.properties([opts.path]) })
+      items.push({ separator: true }, { label: t('プロパティ'), action: () => void api.shell.properties([opts.path]) })
       showMenu(e.clientX, e.clientY, items)
     })
     void api.fs.exists(opts.path).then((ok) => c.classList.toggle('missing', !ok))
@@ -122,7 +123,7 @@ export class HomeView {
     const places = this.host.places()
     const quick = places.map((p) =>
       this.card({
-        label: p.kind === 'home' ? 'ユーザー フォルダー' : p.name,
+        label: p.kind === 'home' ? t('ユーザー フォルダー') : p.name,
         sub: p.path,
         path: p.path,
         isDir: true,
@@ -137,15 +138,15 @@ export class HomeView {
         path: p,
         isDir: true,
         icon: iconEl(stubEntry(p, true, 0, true), 32),
-        menu: [{ label: '最近から削除', action: () => this.host.removeRecent(p) }]
+        menu: [{ label: t('最近から削除'), action: () => this.host.removeRecent(p) }]
       })
     )
     const greeting = el('div', 'hgreet')
-    greeting.append(el('div', 'hgreet-title', 'ホーム'), el('div', 'hgreet-sub', 'よく使う場所と最近の項目'))
+    greeting.append(el('div', 'hgreet-title', t('ホーム')), el('div', 'hgreet-sub', t('よく使う場所と最近の項目')))
     const sections = [
-      this.section('クイックアクセス', PLACE_ICONS.home, quick),
-      this.section('お気に入り', ICON_STAR, favs),
-      this.section('最近のフォルダー', ICON_CLOCK, recent)
+      this.section(t('クイックアクセス'), PLACE_ICONS.home, quick),
+      this.section(t('お気に入り'), ICON_STAR, favs),
+      this.section(t('最近のフォルダー'), ICON_CLOCK, recent)
     ]
     this.root.replaceChildren(greeting, ...sections.filter((s): s is HTMLElement => !!s))
     // slower sources arrive later; ignore them if the page was rebuilt meanwhile
@@ -165,7 +166,7 @@ export class HomeView {
       const icon = iconEl(stubEntry(f.path, f.isDir, f.at), 32)
       return this.card({ label: f.name, sub: `${parentOf(f.path) ?? ''}  ·  ${formatDate(f.at)}`, path: f.path, isDir: f.isDir, icon })
     })
-    const more = [this.section('ドライブ', ICON_DRIVE, driveCards), this.section('最近使ったファイル', ICON_CLOCK, fileCards, 'hsec-files')]
+    const more = [this.section(t('ドライブ'), ICON_DRIVE, driveCards), this.section(t('最近使ったファイル'), ICON_CLOCK, fileCards, 'hsec-files')]
     this.root.append(...more.filter((s): s is HTMLElement => !!s))
   }
 }

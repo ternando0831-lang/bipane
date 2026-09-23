@@ -1,3 +1,4 @@
+import { t } from '@shared/i18n'
 import { api } from './api'
 import { alert, confirm } from './dialog'
 import { baseName, uid } from './format'
@@ -41,8 +42,14 @@ onOpCompleted((r) => {
     .filter((x) => !x.skipped)
     .map((x) => ({ from: x.src, to: x.dest, overwrote: x.overwrote, ...(x.merged ? { merged: true } : {}) }))
   if (!items.length) return
-  const what = r.kind === 'copy' ? 'コピー' : '移動'
-  const label = items.length === 1 ? `${what}: ${baseName(items[0].from)}` : `${what} ${items.length} 件`
+  const label =
+    items.length === 1
+      ? r.kind === 'copy'
+        ? t('コピー: {name}', { name: baseName(items[0].from) })
+        : t('移動: {name}', { name: baseName(items[0].from) })
+      : r.kind === 'copy'
+        ? t('コピー {n} 件', { n: items.length })
+        : t('移動 {n} 件', { n: items.length })
   pushUndo({ kind: r.kind, items, label })
 })
 
@@ -69,7 +76,7 @@ async function step(from: UndoEntry[], to: UndoEntry[], run: (e: UndoEntry) => P
   busy = true
   try {
     const r = await run(e).catch(async (err: unknown) => {
-      await alert('処理できませんでした', (err as Error).message)
+      await alert(t('処理できませんでした'), (err as Error).message)
       return 'cancelled' as const
     })
     if (r === 'done') {
@@ -92,12 +99,12 @@ async function missingOf(paths: string[]): Promise<Set<string>> {
  *  content: the user may have put their own files in it since. */
 async function binCreated(path: string, isDir: boolean, mustAsk: boolean): Promise<Outcome> {
   if (!(await api.fs.exists(path))) {
-    await alert('元に戻せませんでした', '作成した項目が見つかりません')
+    await alert(t('元に戻せませんでした'), t('作成した項目が見つかりません'))
     return 'gone'
   }
   if (isDir && mustAsk) {
     const listing = await api.fs.list(path)
-    if (listing.entries.length && !(await confirm('フォルダーは空ではありません', `${baseName(path)} の中身ごとごみ箱に移動しますか？`, 'ごみ箱へ', true)))
+    if (listing.entries.length && !(await confirm(t('フォルダーは空ではありません'), t('{name} の中身ごとごみ箱に移動しますか？', { name: baseName(path) }), t('ごみ箱へ'), true)))
       return 'cancelled'
   }
   return (await trashSilently([path])) ? 'done' : 'cancelled'
@@ -112,22 +119,22 @@ async function reverse(e: UndoEntry): Promise<Outcome> {
       const missing = await missingOf(e.items.filter((i) => !i.merged).map((i) => i.to))
       const live = e.items.filter((i) => !i.merged && !missing.has(i.to))
       if (!live.length) {
-        await alert('元に戻せませんでした', merged.length ? '既存のフォルダーと統合した移動は元に戻せません' : '移動したファイルが見つかりません')
+        await alert(t('元に戻せませんでした'), merged.length ? t('既存のフォルダーと統合した移動は元に戻せません') : t('移動したファイルが見つかりません'))
         return 'gone'
       }
       const r = await runRequest(
         { id: uid(), kind: 'move', sources: live.map((i) => i.to), targets: live.map((i) => i.from), destDir: '', policy: 'skip' },
-        '元に戻す: ' + e.label,
+        t('元に戻す: {label}', { label: e.label }),
         false
       )
       if (r.error || r.cancelled) return 'cancelled'
       const notes: string[] = []
       const blocked = r.results?.filter((x) => x.skipped).length ?? 0
-      if (blocked) notes.push(`元の場所に同じ名前の項目があるため ${blocked} 件は戻していません`)
+      if (blocked) notes.push(t('元の場所に同じ名前の項目があるため {n} 件は戻していません', { n: blocked }))
       const overwrote = e.items.filter((i) => i.overwrote && !i.merged).length
-      if (overwrote) notes.push(`上書きされていた ${overwrote} 件の元のファイルは戻せません`)
-      if (merged.length) notes.push(`既存のフォルダーと統合した ${merged.length} 件は移動先に残しました`)
-      if (notes.length) void alert('元に戻しました', notes.join('\n'))
+      if (overwrote) notes.push(t('上書きされていた {n} 件の元のファイルは戻せません', { n: overwrote }))
+      if (merged.length) notes.push(t('既存のフォルダーと統合した {n} 件は移動先に残しました', { n: merged.length }))
+      if (notes.length) void alert(t('元に戻しました'), notes.join('\n'))
       return 'done'
     }
     case 'copy': {
@@ -136,11 +143,11 @@ async function reverse(e: UndoEntry): Promise<Outcome> {
       const missing = await missingOf(fresh)
       const live = fresh.filter((p) => !missing.has(p))
       if (!live.length && !skipped) {
-        await alert('元に戻せませんでした', 'コピーしたファイルが見つかりません')
+        await alert(t('元に戻せませんでした'), t('コピーしたファイルが見つかりません'))
         return 'gone'
       }
       if (!(await trashSilently(live))) return 'cancelled'
-      if (skipped) void alert('元に戻しました', `上書きでコピーした ${skipped} 件は元のファイルに戻せないため残しました`)
+      if (skipped) void alert(t('元に戻しました'), t('上書きでコピーした {n} 件は元のファイルに戻せないため残しました', { n: skipped }))
       return 'done'
     }
     case 'create':
@@ -150,7 +157,7 @@ async function reverse(e: UndoEntry): Promise<Outcome> {
     case 'rename':
       return renameSteps(
         e.items.map((i) => ({ from: i.to, to: i.from })),
-        '元に戻せませんでした'
+        t('元に戻せませんでした')
       )
   }
 }
@@ -163,7 +170,7 @@ async function forward(e: UndoEntry): Promise<Outcome> {
       if (!items.length) return 'gone'
       const r = await runRequest(
         { id: uid(), kind: e.kind, sources: items.map((i) => i.from), targets: items.map((i) => i.to), destDir: '', policy: 'skip' },
-        'やり直す: ' + e.label,
+        t('やり直す: {label}', { label: e.label }),
         false
       )
       return !r.error && !r.cancelled ? 'done' : 'cancelled'
@@ -174,7 +181,7 @@ async function forward(e: UndoEntry): Promise<Outcome> {
         else await api.fs.createFile(e.path)
         return 'done'
       } catch (err) {
-        await alert('やり直せませんでした', (err as Error).message)
+        await alert(t('やり直せませんでした'), (err as Error).message)
         return 'gone'
       }
     }
@@ -186,7 +193,7 @@ async function forward(e: UndoEntry): Promise<Outcome> {
       return 'done'
     }
     case 'rename':
-      return renameSteps(e.items, 'やり直せませんでした')
+      return renameSteps(e.items, t('やり直せませんでした'))
   }
 }
 
@@ -196,7 +203,7 @@ async function renameSteps(pairs: Array<{ from: string; to: string }>, failTitle
     return 'done'
   } catch (err) {
     const done = (err as { done?: unknown[] }).done?.length ?? 0
-    await alert(failTitle, (done ? `${done} / ${pairs.length} 件まで完了\n` : '') + (err as Error).message)
+    await alert(failTitle, (done ? t('{done} / {total} 件まで完了\n', { done, total: pairs.length }) : '') + (err as Error).message)
     // nothing moved: the same step can be tried again later; half done: the entry no longer describes the files
     return done ? 'gone' : 'cancelled'
   }

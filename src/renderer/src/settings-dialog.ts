@@ -1,3 +1,5 @@
+import type { LangSetting } from '@shared/i18n'
+import { t } from '@shared/i18n'
 import { modal } from './dialog'
 import { settings, type StartupMode, type Theme } from './state'
 
@@ -5,6 +7,7 @@ export interface SettingsResult {
   startup: StartupMode
   showHidden: boolean
   theme: Theme
+  lang: LangSetting
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -38,9 +41,10 @@ function radios<T extends string>(parent: HTMLElement, name: string, options: Ar
 export async function settingsDialog(): Promise<SettingsResult | null> {
   let getStartup!: () => StartupMode
   let getTheme!: () => Theme
+  let getLang!: () => LangSetting
   let hidden!: HTMLInputElement
   const r = await modal({
-    title: '設定',
+    title: t('設定'),
     body: (c) => {
       const sec = (title: string): HTMLElement => {
         const s = el('section', 'set-section')
@@ -49,37 +53,48 @@ export async function settingsDialog(): Promise<SettingsResult | null> {
         return s
       }
       getStartup = radios<StartupMode>(
-        sec('起動時'),
+        sec(t('起動時')),
         'startup',
         [
-          ['home', 'ホーム画面だけで始める', '前回のタブは開きません'],
-          ['restore', '前回のタブを復元する', '閉じたときのタブと表示中のタブをそのまま開きます']
+          ['home', t('ホーム画面だけで始める'), t('前回のタブは開きません')],
+          ['restore', t('前回のタブを復元する'), t('閉じたときのタブと表示中のタブをそのまま開きます')]
         ],
         settings.startup
       )
-      const view = sec('表示')
+      const view = sec(t('表示'))
       const row = el('label', 'set-option')
       hidden = el('input')
       hidden.type = 'checkbox'
       hidden.checked = settings.showHidden
-      row.append(hidden, el('span', 'set-option-text', '隠しファイルを表示する（Ctrl+H）'))
+      row.append(hidden, el('span', 'set-option-text', t('隠しファイルを表示する（Ctrl+H）')))
       view.append(row)
       getTheme = radios<Theme>(
-        sec('テーマ'),
+        sec(t('テーマ')),
         'theme',
         [
-          ['system', 'Windows の設定に合わせる'],
-          ['light', 'ライト'],
-          ['dark', 'ダーク']
+          ['system', t('Windows の設定に合わせる')],
+          ['light', t('ライト')],
+          ['dark', t('ダーク')]
         ],
         settings.theme
       )
+      // each language names itself, so whoever cannot read the current one still finds theirs
+      getLang = radios<LangSetting>(
+        sec(t('言語 / Language')),
+        'lang',
+        [
+          ['auto', t('Windows の表示言語に合わせる')],
+          ['ja', '日本語'],
+          ['en', 'English']
+        ],
+        settings.lang
+      )
     },
     buttons: [
-      { label: 'キャンセル', value: 'cancel' },
-      { label: 'OK', value: 'ok', primary: true }
+      { label: t('キャンセル'), value: 'cancel' },
+      { label: t('OK'), value: 'ok', primary: true }
     ]
   })
   if (r !== 'ok') return null
-  return { startup: getStartup(), showHidden: hidden.checked, theme: getTheme() }
+  return { startup: getStartup(), showHidden: hidden.checked, theme: getTheme(), lang: getLang() }
 }

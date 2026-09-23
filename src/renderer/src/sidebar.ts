@@ -1,4 +1,5 @@
 import type { DriveInfo, QuickPlace } from '@shared/types'
+import { t } from '@shared/i18n'
 import { api } from './api'
 import { HOME_PATH, isInsideOf, isSamePath, joinPath, stubEntry } from './format'
 import { iconEl } from './icons'
@@ -91,7 +92,7 @@ export class Sidebar {
     private host: SidebarHost
   ) {
     root.append(this.top, el('side-sep'), this.pinned, el('side-sep'), this.tree, el('side-sep'), host.tray.root)
-    this.top.append(this.item('ホーム', HOME_PATH, icon(PLACE_ICONS.home)))
+    this.top.append(this.item(t('ホーム'), HOME_PATH, icon(PLACE_ICONS.home)))
     // dropping folders on the pinned list pins them
     this.pinned.addEventListener('dragover', (e) => {
       if (!e.dataTransfer?.types.includes('Files') || (e.target as HTMLElement).closest('.side-item')) return
@@ -138,7 +139,7 @@ export class Sidebar {
   private item(label: string, path: string, ic: Element, opts: ItemOpts = {}): HTMLElement {
     const row = document.createElement('div')
     row.className = 'side-item' + (opts.fill !== undefined ? ' drive' : '') + (isSamePath(path, this.currentPath) ? ' current' : '') + (opts.expanded ? ' expanded' : '')
-    row.title = path === HOME_PATH ? 'ホーム' : path === PC_PATH ? 'PC' : path
+    row.title = path === HOME_PATH ? t('ホーム') : path === PC_PATH ? t('PC') : path
     row.dataset['path'] = path
     if (opts.depth !== undefined) {
       row.style.paddingLeft = 10 + opts.depth * 14 + 'px'
@@ -177,11 +178,11 @@ export class Sidebar {
       e.preventDefault()
       if (path === PC_PATH) return
       showMenu(e.clientX, e.clientY, [
-        { label: '開く', action: () => this.host.navigate(path, 'active') },
-        { label: '新しいタブで開く', action: () => this.host.navigate(path, 'tab') },
-        { label: '反対側のペインで開く', action: () => this.host.navigate(path, 'other') },
+        { label: t('開く'), action: () => this.host.navigate(path, 'active') },
+        { label: t('新しいタブで開く'), action: () => this.host.navigate(path, 'tab') },
+        { label: t('反対側のペインで開く'), action: () => this.host.navigate(path, 'other') },
         ...(opts.menu ? [{ separator: true } as MenuItem, ...opts.menu] : []),
-        ...(path === HOME_PATH ? [] : [{ separator: true } as MenuItem, { label: 'プロパティ', action: () => void api.shell.properties([path]) }])
+        ...(path === HOME_PATH ? [] : [{ separator: true } as MenuItem, { label: t('プロパティ'), action: () => void api.shell.properties([path]) }])
       ])
     })
     if (opts.folderDrop) {
@@ -219,16 +220,16 @@ export class Sidebar {
           pinned: true,
           menu: [
             {
-              label: '名前の変更…',
+              label: t('名前の変更…'),
               action: () =>
-                void prompt('ピン留めの名前', f.name).then((n) => {
+                void prompt(t('ピン留めの名前'), f.name).then((n) => {
                   if (!n) return
                   settings.favorites = settings.favorites.map((x) => (x === f ? { ...x, name: n } : x))
                   this.host.listsChanged()
                 })
             },
             {
-              label: '上へ',
+              label: t('上へ移動'),
               disabled: i === 0,
               action: () => {
                 const a = [...settings.favorites]
@@ -238,7 +239,7 @@ export class Sidebar {
               }
             },
             {
-              label: '下へ',
+              label: t('下へ移動'),
               disabled: i === list.length - 1,
               action: () => {
                 const a = [...settings.favorites]
@@ -249,7 +250,7 @@ export class Sidebar {
             },
             { separator: true },
             {
-              label: 'ピン留めを外す',
+              label: t('ピン留めを外す'),
               action: () => {
                 settings.favorites = settings.favorites.filter((x) => x !== f)
                 this.host.listsChanged()
@@ -260,7 +261,7 @@ export class Sidebar {
       )
     })
     this.pinned.replaceChildren(...rows)
-    if (!list.length) this.pinned.append(el('side-hint', 'フォルダーをここにドロップ、または Ctrl+D でピン留め'))
+    if (!list.length) this.pinned.append(el('side-hint', t('フォルダーをここにドロップ、または Ctrl+D でピン留め')))
     this.markMissing(this.pinned)
   }
 
@@ -317,7 +318,7 @@ export class Sidebar {
   private renderTree(): void {
     const rows: HTMLElement[] = []
     const pcOpen = this.expanded.has(PC_PATH)
-    rows.push(this.item('PC', PC_PATH, icon(ICON_PC), { depth: 0, expandable: true, expanded: pcOpen, onToggle: () => this.toggle(PC_PATH) }))
+    rows.push(this.item(t('PC'), PC_PATH, icon(ICON_PC), { depth: 0, expandable: true, expanded: pcOpen, onToggle: () => this.toggle(PC_PATH) }))
     if (pcOpen) {
       for (const d of this.drives) {
         const label = `${d.label} (${d.path.slice(0, 2)})`

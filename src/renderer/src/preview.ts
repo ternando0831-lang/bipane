@@ -1,4 +1,5 @@
 import type { Entry } from '@shared/types'
+import { t } from '@shared/i18n'
 import { api } from './api'
 import { fileUrl, formatDate, formatSize, IMAGE_EXT, parentOf, typeLabel, VIDEO_EXT } from './format'
 import { iconEl } from './icons'
@@ -59,7 +60,12 @@ export class Preview {
     root.append(this.head, this.stage, this.meta)
     onSizeUpdate((p, s) => {
       if (this.current?.isDir && this.current.path.toLowerCase() === p.toLowerCase()) {
-        this.sizeCell.textContent = `${formatSize(s.bytes)}${s.done ? '' : '…'}（ファイル ${s.files.toLocaleString()}、フォルダー ${s.dirs.toLocaleString()}）`
+        this.sizeCell.textContent = t('{size}{ellipsis}（ファイル {files}、フォルダー {dirs}）', {
+          size: formatSize(s.bytes),
+          ellipsis: s.done ? '' : '…',
+          files: s.files.toLocaleString(),
+          dirs: s.dirs.toLocaleString()
+        })
       }
     })
   }
@@ -104,8 +110,8 @@ export class Preview {
     this.stage.replaceChildren()
     this.meta.replaceChildren()
     if (!e) {
-      this.head.append(el('div', 'pv-name muted', 'プレビュー'))
-      this.stage.append(el('div', 'pv-empty', 'ファイルを選ぶとここにプレビューが出ます'))
+      this.head.append(el('div', 'pv-name muted', t('プレビュー')))
+      this.stage.append(el('div', 'pv-empty', t('ファイルを選ぶとここにプレビューが出ます')))
       return
     }
     // header: icon, name, size
@@ -115,38 +121,44 @@ export class Preview {
     const addRow = (k: string, v: string): void => {
       rows.append(el('div', 'pv-k', k), el('div', 'pv-v', v))
     }
-    addRow('種類', typeLabel(e)) // Windows' own type name, as in the 種類 column
-    addRow('更新', formatDate(e.mtime))
-    addRow('場所', e.path)
+    addRow(t('種類'), typeLabel(e)) // Windows' own type name, as in the 種類 column
+    addRow(t('更新日時'), formatDate(e.mtime))
+    addRow(t('場所'), e.path)
     this.meta.append(rows)
 
     if (e.isDir) {
-      this.stage.append(el('div', 'pv-empty', 'フォルダー'))
+      this.stage.append(el('div', 'pv-empty', t('フォルダー')))
       // size on demand: counting a big tree costs time, so it is a button until asked
       const s = folderSize(e.path)
       this.sizeCell = el('div', 'pv-v')
-      if (s) this.sizeCell.textContent = `${formatSize(s.bytes)}${s.done ? '' : '…'}（ファイル ${s.files.toLocaleString()}、フォルダー ${s.dirs.toLocaleString()}）`
+      if (s)
+        this.sizeCell.textContent = t('{size}{ellipsis}（ファイル {files}、フォルダー {dirs}）', {
+          size: formatSize(s.bytes),
+          ellipsis: s.done ? '' : '…',
+          files: s.files.toLocaleString(),
+          dirs: s.dirs.toLocaleString()
+        })
       else {
-        const btn = el('button', 'pv-btn', '計算する')
+        const btn = el('button', 'pv-btn', t('計算する'))
         btn.addEventListener('click', () => {
           requestSize(e.path, true)
-          this.sizeCell.textContent = '計算中…'
+          this.sizeCell.textContent = t('計算中…')
         })
         this.sizeCell.append(btn)
       }
-      rows.append(el('div', 'pv-k', 'サイズ'), this.sizeCell)
+      rows.append(el('div', 'pv-k', t('サイズ')), this.sizeCell)
       return
     }
-    if (e.cloud) addRow('状態', CLOUD_LABEL[e.cloud])
+    if (e.cloud) addRow(t('状態'), CLOUD_LABEL[e.cloud])
     if (e.cloud === 1 && !this.download.has(e.path.toLowerCase())) {
       // online-only: reading it for a preview would download it. Show what Windows has cached, and ask.
       const box = el('div', 'pv-empty pv-cloud')
-      const btn = el('button', 'pv-btn', '表示する（ダウンロードされます）')
+      const btn = el('button', 'pv-btn', t('表示する（ダウンロードされます）'))
       btn.addEventListener('click', () => {
         this.download.add(e.path.toLowerCase())
         void this.show(e, true)
       })
-      box.append(el('div', '', 'クラウドにのみあるファイルです'), btn)
+      box.append(el('div', '', t('クラウドにのみあるファイルです')), btn)
       this.stage.append(box)
       void this.shellThumb(e, my, null)
       return
@@ -156,10 +168,10 @@ export class Preview {
       img.alt = e.name
       img.src = fileUrl(e.path)
       img.addEventListener('load', () => {
-        if (my === this.seq) addRow('寸法', `${img.naturalWidth} × ${img.naturalHeight}`)
+        if (my === this.seq) addRow(t('寸法'), `${img.naturalWidth} × ${img.naturalHeight}`)
       })
       img.addEventListener('error', () => {
-        if (my === this.seq) this.stage.replaceChildren(el('div', 'pv-empty', '画像を読み込めませんでした'))
+        if (my === this.seq) this.stage.replaceChildren(el('div', 'pv-empty', t('画像を読み込めませんでした')))
       })
       img.addEventListener('dblclick', () => void api.shell.open(e.path))
       this.stage.append(img)
@@ -206,18 +218,18 @@ export class Preview {
         const source = el('pre', 'pv-text', r.text)
         source.hidden = true
         this.stage.append(rendered, source)
-        if (r.truncated) this.stage.append(el('div', 'pv-more', '… 先頭 256 KB のみ表示'))
+        if (r.truncated) this.stage.append(el('div', 'pv-more', t('… 先頭 256 KB のみ表示')))
         // ソース / 整形 toggle in the header
-        const toggle = el('button', 'pv-btn pv-toggle', 'ソース')
+        const toggle = el('button', 'pv-btn pv-toggle', t('ソース'))
         toggle.addEventListener('click', () => {
           const raw = !source.hidden
           source.hidden = raw
           rendered.hidden = !raw
-          toggle.textContent = raw ? 'ソース' : '整形'
+          toggle.textContent = raw ? t('ソース') : t('整形')
         })
         this.head.append(toggle)
       } catch {
-        if (my === this.seq) this.stage.append(el('div', 'pv-empty', '読み込めませんでした'))
+        if (my === this.seq) this.stage.append(el('div', 'pv-empty', t('読み込めませんでした')))
       }
       return
     }
@@ -226,20 +238,20 @@ export class Preview {
         const r = await api.fs.readHead(e.path, 64 * 1024)
         if (my !== this.seq) return
         if (r.binary) {
-          this.stage.append(el('div', 'pv-empty', 'バイナリファイル'))
+          this.stage.append(el('div', 'pv-empty', t('バイナリファイル')))
           return
         }
         const pre = el('pre', 'pv-text', r.text)
         this.stage.append(pre)
-        if (r.encoding && r.encoding !== 'UTF-8') addRow('文字コード', r.encoding)
-        if (r.truncated) this.stage.append(el('div', 'pv-more', '… 先頭 64 KB のみ表示'))
+        if (r.encoding && r.encoding !== 'UTF-8') addRow(t('文字コード'), r.encoding)
+        if (r.truncated) this.stage.append(el('div', 'pv-more', t('… 先頭 64 KB のみ表示')))
       } catch {
-        if (my === this.seq) this.stage.append(el('div', 'pv-empty', '読み込めませんでした'))
+        if (my === this.seq) this.stage.append(el('div', 'pv-empty', t('読み込めませんでした')))
       }
       return
     }
     // anything else: Windows' own thumbnail (Office documents, PSD, 3D models… whatever has a handler)
-    await this.shellThumb(e, my, 'プレビューに対応していない形式です')
+    await this.shellThumb(e, my, t('プレビューに対応していない形式です'))
   }
 
   /** Online-only files the user chose to open here anyway (this session). */
@@ -259,4 +271,4 @@ export class Preview {
   }
 }
 
-const CLOUD_LABEL = { 0: '', 1: 'クラウドのみ', 2: 'このデバイスで使用可能', 3: '常にこのデバイスに保持' } as const
+const CLOUD_LABEL = { 0: '', 1: t('クラウドのみ'), 2: t('このデバイスで使用可能'), 3: t('常にこのデバイスに保持') } as const

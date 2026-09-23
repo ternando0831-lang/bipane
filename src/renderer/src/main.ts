@@ -1,3 +1,6 @@
+// first: the UI language is fixed before any other module builds its labels
+import { applyStaticText } from './lang'
+import { getLang, t } from '@shared/i18n'
 import './styles.css'
 import { api } from './api'
 import { isDialogOpen } from './dialog'
@@ -5,7 +8,7 @@ import { copyOrMove, onOpCompleted, onRenamed, setFileHolder } from './ops'
 import { applyColumnStyles, PaneView, type PaneHost } from './pane'
 import { Preview } from './preview'
 import { Sidebar } from './sidebar'
-import { baseName, HOME_PATH, isHomePath, isInsideOf, isSamePath, joinPath, parentOf, sameVolume, transferProblem } from './format'
+import { baseName, HOME_PATH, isHomePath, isInsideOf, isSameFolderTransfer, isSamePath, joinPath, parentOf, sameVolume, transferProblem } from './format'
 import { isFavorite, loadPersisted, newTab, noteRecent, remapPath, rememberFolderView, savePersisted, settings, toggleFavorite, type ViewMode } from './state'
 import { settingsDialog } from './settings-dialog'
 import { alert, infoToast } from './dialog'
@@ -22,6 +25,10 @@ const titleEl = document.getElementById('title')!
 let activeIndex: 0 | 1 = 0
 let splitRatio = 0.5
 let single = false
+
+// index.html's fixed text in the chosen language, and the main process told which one that is
+applyStaticText()
+api.app.setLang(getLang())
 
 // A file dropped outside a drop zone would otherwise navigate the whole window to that file.
 window.addEventListener('dragover', (e) => e.preventDefault())
@@ -117,8 +124,8 @@ const host: PaneHost = {
   },
   trayToggle: (paths) => {
     const r = tray.toggle(paths)
-    if (r === 'added') infoToast(`仮置きに入れました: ${paths.length} 件`)
-    else if (r === 'removed') infoToast(`仮置きから外しました: ${paths.length} 件`)
+    if (r === 'added') infoToast(t('仮置きに入れました: {n} 件', { n: paths.length }))
+    else if (r === 'removed') infoToast(t('仮置きから外しました: {n} 件', { n: paths.length }))
   },
   places: () => sidebar.placesList,
   navigated: (p, from, to) => void syncOther(p, from, to),
@@ -131,7 +138,7 @@ let syncing = false
 function setSyncNav(on: boolean): void {
   settings.syncNav = on
   document.getElementById('btn-sync')!.classList.toggle('on', on)
-  infoToast(on ? '同期ナビゲーション: オン（片方のフォルダー移動に反対側が追従）' : '同期ナビゲーション: オフ')
+  infoToast(on ? t('同期ナビゲーション: オン（片方のフォルダー移動に反対側が追従）') : t('同期ナビゲーション: オフ'))
   persist()
 }
 /** Mirror a step into a subfolder / up to the parent onto the other pane when it has the same structure. */
@@ -150,7 +157,7 @@ async function syncOther(p: PaneView, from: string, to: string): Promise<void> {
   }
   if (!target || isSamePath(target, base)) return
   if (!(await api.fs.exists(target))) {
-    infoToast(`反対側に同じフォルダーがありません: ${baseName(to)}`)
+    infoToast(t('反対側に同じフォルダーがありません: {name}', { name: baseName(to) }))
     return
   }
   syncing = true
@@ -164,7 +171,7 @@ async function syncOther(p: PaneView, from: string, to: string): Promise<void> {
 function doToggleFavorite(p: string): void {
   if (isHomePath(p)) return
   const on = toggleFavorite(p, baseName(p) || p)
-  infoToast(on ? `お気に入りに追加: ${baseName(p) || p}` : `お気に入りから削除: ${baseName(p) || p}`)
+  infoToast(on ? t('お気に入りに追加: {name}', { name: baseName(p) || p }) : t('お気に入りから削除: {name}', { name: baseName(p) || p }))
   listsChanged()
 }
 
@@ -190,7 +197,7 @@ function listsChanged(): void {
 async function doUndo(isRedo: boolean): Promise<void> {
   preview.releaseMedia()
   const label = isRedo ? await redo() : await undo()
-  if (label) infoToast((isRedo ? 'やり直しました: ' : '元に戻しました: ') + label)
+  if (label) infoToast(isRedo ? t('やり直しました: {label}', { label }) : t('元に戻しました: {label}', { label }))
   for (const p of panes) void p.refresh()
 }
 let homePath = 'C:\\'
@@ -216,9 +223,18 @@ async function openSettings(): Promise<void> {
     applyTheme()
   }
   if (r.showHidden !== settings.showHidden) setShowHidden(r.showHidden)
+  const langChanged = r.lang !== settings.lang
+  settings.lang = r.lang
   persist()
+  if (langChanged) {
+    // every label is built in the language chosen at load: reload, keeping this session's tabs
+    sessionStorage.setItem(RELOAD_KEY, '1')
+    location.reload()
+    return
+  }
   active().focus()
 }
+const RELOAD_KEY = 'explore-me:reload-restore'
 
 /** Swap the two panes' tab sets (Ctrl+U). */
 function swapPanes(): void {
@@ -242,7 +258,7 @@ setFileHolder({ release: () => preview.releaseMedia(), resume: () => preview.res
 // a Markdown link to a local file shows it in the list (it is never run from a document)
 preview.onReveal = (p) =>
   void api.fs.stat(p).then(async (st) => {
-    if (!st) return infoToast(`見つかりません: ${baseName(p)}`)
+    if (!st) return infoToast(t('見つかりません: {name}', { name: baseName(p) }))
     const pane = active()
     if (st.isDir) await pane.navigate(p)
     else {
@@ -315,7 +331,8 @@ function persist(): void {
     tray: settings.tray,
     syncNav: settings.syncNav,
     folderViews: settings.folderViews,
-    startup: settings.startup
+    startup: settings.startup,
+    lang: settings.lang
   })
 }
 
@@ -358,6 +375,10 @@ async function boot(): Promise<void> {
   settings.syncNav = saved?.syncNav ?? false
   settings.folderViews = saved?.folderViews ?? {}
   settings.startup = saved?.startup ?? 'home'
+  settings.lang = saved?.lang ?? 'auto'
+  // a reload for a language switch brings the same tabs back whatever the startup setting says
+  const relaunch = sessionStorage.getItem(RELOAD_KEY) === '1'
+  sessionStorage.removeItem(RELOAD_KEY)
   // views used to be kept per tab: carry a non-default one over as that folder's own view
   for (const p of saved?.panes ?? [])
     for (const t of p.tabs) if (t.view && t.view !== 'details' && !isHomePath(t.path) && !settings.folderViews[t.path.toLowerCase()]) rememberFolderView(t.path, t.view)
@@ -379,7 +400,7 @@ async function boot(): Promise<void> {
     // (as they were — adding a home tab on top of them made the tab row grow by one per launch).
     let valid: Array<{ path: string; view?: ViewMode }> = [{ path: HOME_PATH }]
     let activeTab = 0
-    if (settings.startup === 'restore') {
+    if (settings.startup === 'restore' || relaunch) {
       const s = saved?.panes[i]
       const tabs = s?.tabs.filter((t) => t.path) ?? []
       // a network path that does not answer must not hold the window without tabs: keep it after a moment and let
@@ -431,12 +452,12 @@ const tray = new TrayPanel({
     const dest = active().tab.path
     if (!paths.length) return
     if (isHomePath(dest)) {
-      void alert('移動先がありません', 'アクティブなペインでフォルダーを開いてから、仮置きの「移動」「コピー」を押してください。')
+      void alert(t('移動先がありません'), t('アクティブなペインでフォルダーを開いてから、仮置きの「移動」「コピー」を押してください。'))
       return
     }
     const problem = transferProblem(paths, dest)
     if (problem) {
-      void alert('ここには入れられません', problem)
+      void alert(t('ここには入れられません'), problem)
       return
     }
     void copyOrMove(kind, paths, dest).then((ok) => {
@@ -464,9 +485,10 @@ const sidebar = new Sidebar(sideEl, {
     active().focus() // keyboard navigation continues in the list, not on the (unfocusable) sidebar
   },
   drop: (paths, dest, forceCopy) => {
+    if (isSameFolderTransfer(paths, dest)) return
     const problem = transferProblem(paths, dest)
     if (problem) {
-      if (problem !== '同じフォルダーです') void alert('ここには入れられません', problem)
+      void alert(t('ここには入れられません'), problem)
       return
     }
     void copyOrMove(forceCopy ? 'copy' : sameVolume(paths[0], dest) ? 'move' : 'copy', paths, dest).then((ok) => {
@@ -482,7 +504,7 @@ const sidebar = new Sidebar(sideEl, {
           n++
         }
       })
-      if (n) infoToast(`お気に入りに追加: ${n} 件`)
+      if (n) infoToast(t('お気に入りに追加: {n} 件', { n }))
       listsChanged()
     })
   },

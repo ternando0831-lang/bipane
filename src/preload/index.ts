@@ -84,7 +84,8 @@ const api: ExploreApi = {
   },
   app: {
     launchPaths: () => ipcRenderer.invoke('app:launchPaths'),
-    onOpenPath: on<string>('app:openPath')
+    onOpenPath: on<string>('app:openPath'),
+    setLang: (lang) => ipcRenderer.send('app:setLang', lang)
   },
   pathsFromFiles: (files) => {
     const out: string[] = []

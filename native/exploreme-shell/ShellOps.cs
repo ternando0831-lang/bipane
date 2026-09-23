@@ -185,7 +185,7 @@ namespace ShellHost {
         int rc = Win.SHFileOperationW(ref op);
         if (op.fAnyOperationsAborted) return "{\"aborted\":true}";
         // mostly Win32 codes (in use, access denied, …); 0x71+ are the legacy DE_* codes
-        if (rc != 0) throw rc < 0x70 ? Listing.ErrorFor(rc, paths[0]) : new HostError("ETRASH", "ごみ箱に移動できませんでした (0x" + rc.ToString("x") + ")");
+        if (rc != 0) throw rc < 0x70 ? Listing.ErrorFor(rc, paths[0]) : new HostError("ETRASH", "0x" + rc.ToString("x"));
         return "null";
       } finally {
         Marshal.FreeHGlobal(from);
