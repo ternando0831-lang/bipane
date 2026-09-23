@@ -228,8 +228,9 @@ export function clearClipboard(): void {
   clipboard.clear()
 }
 
-export function copyText(text: string): void {
-  clipboard.writeText(text)
+/** Electron 44+: writing the clipboard is asynchronous (it follows the W3C Clipboard API) */
+export async function copyText(text: string): Promise<void> {
+  await clipboard.writeText(text)
 }
 
 /** Resolve a `.lnk` shortcut (Windows only). */

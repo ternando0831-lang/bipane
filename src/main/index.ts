@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, shell, systemPreferences } from 'electron'
-import { promises as fs } from 'node:fs'
+import { existsSync, promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -133,8 +133,9 @@ function createWindow(): void {
   }, 3000)
   win.webContents.on('did-fail-load', (_e, code, desc, url) => console.error('[load failed]', code, desc, url))
   win.webContents.on('did-finish-load', () => console.log('[loaded]', win?.webContents.getURL()))
-  win.webContents.on('console-message', (_e, level, message, line, source) => {
-    if (level >= 2) console.error(`[renderer] ${message} (${source}:${line})`)
+  // warnings and errors of the page reach the log (Electron 35+: the details are on the event object)
+  win.webContents.on('console-message', (d) => {
+    if (d.level === 'warning' || d.level === 'error') console.error(`[renderer] ${d.message} (${d.sourceId}:${d.lineNumber})`)
   })
   win.webContents.on('render-process-gone', (_e, d) => console.error('[renderer gone]', d.reason))
   win.on('maximize', () => win?.webContents.send('win:maximized', true))
@@ -229,8 +230,8 @@ function openSettingsWindow(section: string): void {
       e.preventDefault()
     }
   })
-  sw.webContents.on('console-message', (_e, level, message, line, source) => {
-    if (level >= 2) console.error(`[settings] ${message} (${source}:${line})`)
+  sw.webContents.on('console-message', (d) => {
+    if (d.level === 'warning' || d.level === 'error') console.error(`[settings] ${d.message} (${d.sourceId}:${d.lineNumber})`)
   })
   sw.webContents.on('will-navigate', (e, url) => {
     if (url !== sw.webContents.getURL()) e.preventDefault()
@@ -569,7 +570,10 @@ function registerIpc(): void {
   ipc.on('prefs:openWindow', (_e, section: unknown) => openSettingsWindow(typeof section === 'string' ? section.slice(0, 40) : ''))
   ipc.handle('prefs:pickFolder', async (e) => {
     const owner = BrowserWindow.fromWebContents(e.sender)
-    const opts: Electron.OpenDialogOptions = { properties: ['openDirectory'] }
+    // start where the setting points (Electron 43+ would otherwise open Downloads)
+    const current = (prefsCache as { startupFolder?: unknown } | null)?.startupFolder
+    const defaultPath = typeof current === 'string' && current && existsSync(current) ? current : app.getPath('home')
+    const opts: Electron.OpenDialogOptions = { properties: ['openDirectory'], defaultPath }
     const r = owner ? await dialog.showOpenDialog(owner, opts) : await dialog.showOpenDialog(opts)
     return r.canceled ? null : (r.filePaths[0] ?? null)
   })
