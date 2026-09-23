@@ -1927,6 +1927,8 @@ body.resizing * {
 }
 .pv-stage:has(.md) {
   place-items: start stretch;
+  /* the column keeps the pane's width: a long code line scrolls inside its block instead of widening the text */
+  grid-template-columns: minmax(0, 1fr);
   padding: 14px 16px;
 }
 .pv-stage:has(.pv-pdf) {

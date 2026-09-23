@@ -25,6 +25,8 @@ Electron 44 + electron-vite + TypeScript（レンダラーはフレームワー�
 - **インストール版でしか出ない不具合がある**（2026-09-23: 自動更新の読み込み失敗、配信先の自動検出、アンインストール後に残るフォルダー）。配布前は `npm run dist` → `/S` でサイレントインストール → **`--user-data-dir` を付けて起動**（付けないとユーザーの `%APPDATA%\Explore Me` を使う）→ `Uninstall Explore Me.exe /S /currentuser` まで通す。インストール先は `%LOCALAPPDATA%\Programs\Explore Me`
 - **自動更新は配信先が無くても試せる**: electron-builder の設定を一時ファイルにして `publish: { provider: 'generic', url: 'http://127.0.0.1:8765/' }` と `extraMetadata.version` を変えた 2 版を作り、新しい方のフォルダーを 127.0.0.1 だけで配る（scratchpad の `feed.mjs`）。古い方を入れて起動 → 検出・ダウンロード → 終了で更新まで確かめる
 - Git Bash から `\\server` のような引数を渡すと MSYS の変換で `\server` に化ける。UNC を引数で試すときは PowerShell ツールから渡す
+- **SendKeys は `KeyboardEvent.code` を付けない**（スキャンコード 0 で送る）。`e.code` で判定するキー（Ctrl+Shift+2/3/5/6 の表示切り替えなど）はアプリが壊れているように見える。`keybd_event` にスキャンコードを付けて送る（scratchpad の `promo/vseq.ps1`。Ctrl `0x1D`・Shift `0x2A`・数字 1〜0 は `0x02`〜`0x0B`）
+- **宣伝用の撮影**（2026-09-23、成果物は `C:\dev\Explore-me-promo`）: 見本データ（`C:\Demo` / `C:\デモ`、写真は SVG を Electron で JPEG にした自作の絵）と専用プロファイルで、状態は localStorage に仕込んでから `Storage.prototype.setItem` を空にして再読み込み（仕込んだ状態を閉じる前の保存で上書きさせない）。**ホーム画面は写さない**（Windows の最近使ったファイルと実パス＝ユーザー名・OneDrive が出る）。1 画面 → 2 画面では右がホームになるので、録画は 2 画面 → 1 画面の向きだけ。種類名は Windows の言語で出て既定アプリ名（Brave）も混じるので、英語の撮影では英語版 Windows の表記に置き換え、PC のツリー（この PC のドライブ）は畳む。録画は ffmpeg の gdigrab（`%LOCALAPPDATA%\Programs\ffmpeg\bin`、実寸で撮れる）→ パレットを作って GIF
 - **Bash ツールのヒアドキュメントでは `\\` が `\` に潰れる**（`'C:\\Windows'` が `C:Windows` になった）。バックスラッシュを含む試験用 JS は Write ツールでファイルに書く
 
 ## 補助プロセス（exploreme-shell.exe）
