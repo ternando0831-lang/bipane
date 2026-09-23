@@ -3,6 +3,7 @@
 Electron 44 + electron-vite + TypeScript（レンダラーはフレームワーク不使用）。構成は `README.md`。
 
 - **コミットメッセージは英語で書く**（2026-09-23 ユーザー指定。それ以前のコミットは日本語）。リリースノートも英語を先に書く
+- **公開リポジトリ（`ternando0831-lang/explore-me`）へのコミットには `Co-Authored-By` を付けない**（2026-09-23 ユーザー選択。GitHub の Contributors に claude が出るため。付いていた 2 件は書き換えて消した）。作者は `teru <332220552+ternando0831-lang@users.noreply.github.com>`（`git -c user.name=… -c user.email=…`）。非公開の開発リポジトリはこれまでどおり付ける
 
 ## 動作確認の手順
 
