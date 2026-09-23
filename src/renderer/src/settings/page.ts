@@ -5,7 +5,7 @@
 import { applyStaticText, langSetting } from '../lang'
 import { getLang, t } from '@shared/i18n'
 import type { UpdateState } from '@shared/types'
-import { FEEDBACK_EMAIL, type FeedbackKind } from '@shared/app-info'
+import { COPYRIGHT, FEEDBACK_EMAIL, type FeedbackKind } from '@shared/app-info'
 import '../styles.css'
 import './settings.css'
 import { api } from '../api'
@@ -744,7 +744,7 @@ function buildAbout(into: HTMLElement): void {
   const text = el('div', 's-card-text')
   text.append(el('div', 's-about-name', 'Explore Me'))
   const ver = el('div', 's-card-desc', '')
-  text.append(ver, el('div', 's-card-desc', t('Windows のための、タブと 2 画面のファイラー')))
+  text.append(ver, el('div', 's-card-desc', t('Windows のための、タブと 2 画面のファイラー')), el('div', 's-card-desc', COPYRIGHT))
   hero.append(brand, text)
   hero.dataset['search'] = 'explore me version バージョン'
   void api.app.version().then((v) => (ver.textContent = t('バージョン {version}', { version: v })))

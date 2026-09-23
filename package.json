@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "description": "A dual-pane, tabbed file explorer for Windows",
   "main": "./out/main/index.js",
-  "author": "terua",
+  "author": "ternando0831-lang",
   "private": true,
   "scripts": {
     "native": "node scripts/build-native.mjs",
@@ -35,7 +35,7 @@
   "build": {
     "appId": "dev.terua.exploreme",
     "productName": "Explore Me",
-    "copyright": "Copyright (C) 2026 terua",
+    "copyright": "Copyright (C) 2026 ternando0831-lang",
     "directories": {
       "output": "dist",
       "buildResources": "build"
