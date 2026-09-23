@@ -10,6 +10,11 @@ export default defineConfig({
   preload: { resolve: { alias: shared } },
   renderer: {
     resolve: { alias: shared },
-    build: { rollupOptions: { input: resolve(__dirname, 'src/renderer/index.html') } }
+    // the main window and the 設定 window (its own page, sharing the modules and the stylesheet)
+    build: {
+      rollupOptions: {
+        input: { index: resolve(__dirname, 'src/renderer/index.html'), settings: resolve(__dirname, 'src/renderer/settings.html') }
+      }
+    }
   }
 })

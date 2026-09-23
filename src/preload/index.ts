@@ -108,6 +108,16 @@ const api: ExploreApi = {
     onUpdateState: on<UpdateState>('app:updateState'),
     installUpdate: () => ipcRenderer.send('app:installUpdate')
   },
+  prefs: {
+    publish: (p) => ipcRenderer.send('prefs:publish', p),
+    onApply: on<unknown>('prefs:apply'),
+    get: () => invoke('prefs:get'),
+    onState: on<unknown>('prefs:state'),
+    set: (patch) => ipcRenderer.send('prefs:set', patch),
+    openWindow: (section) => ipcRenderer.send('prefs:openWindow', section ?? ''),
+    onSection: on<string>('prefs:section'),
+    pickFolder: () => invoke('prefs:pickFolder')
+  },
   pathsFromFiles: (files) => {
     const out: string[] = []
     for (const f of Array.isArray(files) ? files : []) {

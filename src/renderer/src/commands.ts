@@ -7,7 +7,9 @@ import { iconEl } from './icons'
 import { copyToClipboard } from './ops'
 import type { PaneView } from './pane'
 import { otherLanguage, type PaletteItem, type PaletteSource } from './palette'
-import { COLUMN_ORDER, COLUMNS, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
+import { COLUMN_ORDER, COLUMNS, feature, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
+import type { FeatureKey } from './prefs'
+import { keyLabel } from './keys'
 import { stubEntry } from './format'
 import { LABEL_COLORS, LABEL_NAME, setLabel, type LabelColor } from './labels'
 import { workspaces, workspaceSummary } from './workspaces'
@@ -50,7 +52,15 @@ interface Cmd {
   shortcut?: string
   /** false: shown dimmed (needs a folder, a selection, two panes …) */
   when?: () => boolean
+  /** belongs to a feature that 設定 → 機能 can switch off (then the command is gone: palette, keys) */
+  feature?: FeatureKey
   run: () => void
+}
+export type Command = Cmd
+
+/** A command that can run now: its feature is on and its condition holds. */
+export function commandReady(cmd: Cmd): boolean {
+  return (!cmd.feature || feature(cmd.feature)) && (!cmd.when || cmd.when())
 }
 
 /** Every command the palette can run. Kept next to their shortcuts so the palette doubles as a cheat sheet. */
@@ -59,7 +69,7 @@ export function commandList(c: CommandContext): Cmd[] {
   const folder = (): boolean => !a().isHome
   const sel = (): boolean => !a().isHome && a().selectedPaths.length > 0
   const list: Cmd[] = [
-    { id: 'quicklook', key: 'クイックルック', icon: G.preview, shortcut: 'Space', when: () => !!a().cursorEntry, run: () => c.quickLook() },
+    { id: 'quicklook', key: 'クイックルック', icon: G.preview, shortcut: 'Space', feature: 'quickLook', when: () => !!a().cursorEntry, run: () => c.quickLook() },
     { id: 'newFolder', key: '新しいフォルダー', icon: G.newFolder, shortcut: 'Ctrl+Shift+N', when: folder, run: () => void a().createFolder() },
     { id: 'newFile', key: '新しいテキスト ドキュメント', icon: G.newFile, when: folder, run: () => void a().createFile() },
     { id: 'rename', key: '名前の変更', icon: G.rename, shortcut: 'F2', when: sel, run: () => void a().rename() },
@@ -76,7 +86,7 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'redo', key: 'やり直す', icon: G.redo, shortcut: 'Ctrl+Y', run: () => c.redo() },
     { id: 'toOtherCopy', key: '反対側へコピー', icon: G.toOtherCopy, shortcut: 'Shift+F5', when: () => sel() && c.dual(), run: () => void a().transferToOther('copy') },
     { id: 'toOtherMove', key: '反対側へ移動', icon: G.toOtherMove, shortcut: 'Shift+F6', when: () => sel() && c.dual(), run: () => void a().transferToOther('move') },
-    { id: 'tray', key: '仮置きに入れる／外す', icon: G.tray, shortcut: 'Ctrl+S', when: sel, run: () => c.trayToggle(a().selectedPaths) },
+    { id: 'tray', key: '仮置きに入れる／外す', icon: G.tray, shortcut: 'Ctrl+S', feature: 'tray', when: sel, run: () => c.trayToggle(a().selectedPaths) },
     { id: 'pin', key: 'ナビゲーションにピン留め／外す', icon: G.star, shortcut: 'Ctrl+D', when: folder, run: () => c.toggleFavorite(a().tab.path) },
     { id: 'zip', key: '圧縮して zip にする', icon: G.zip, when: sel, run: () => void a().zipSelected() },
     { id: 'unzip', key: 'ここに展開', icon: G.zip, when: () => a().cursorEntry?.ext === '.zip', run: () => void a().unzipSelected(false) },
@@ -99,15 +109,15 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'preview', key: 'プレビュー ウィンドウの表示を切り替え', icon: G.preview, shortcut: 'Alt+P', run: () => c.togglePreview() },
     { id: 'layout', key: '2 画面と 1 画面を切り替え', icon: G.otherPane, shortcut: 'Ctrl+Shift+D', run: () => c.setSingle(c.dual()) },
     { id: 'swap', key: '左右のペインを入れ替え', icon: G.otherPane, shortcut: 'Ctrl+U', when: () => c.dual(), run: () => c.swapPanes() },
-    { id: 'sync', key: 'ペインの同期ナビゲーション', icon: G.link, shortcut: 'Ctrl+Shift+S', when: () => c.dual(), run: () => c.setSyncNav(!settings.syncNav) },
+    { id: 'sync', key: 'ペインの同期ナビゲーション', icon: G.link, shortcut: 'Ctrl+Shift+S', feature: 'syncNav', when: () => c.dual(), run: () => c.setSyncNav(!settings.syncNav) },
     { id: 'revealNav', key: 'ナビゲーション ウィンドウで表示', shortcut: 'Ctrl+Shift+E', when: folder, run: () => c.revealInNav(a().tab.path) },
-    { id: 'theme', key: 'テーマを切り替え（システム → ライト → ダーク）', icon: G.settings, shortcut: 'Ctrl+Shift+L', run: () => c.cycleTheme() },
+    { id: 'theme', key: 'テーマを切り替え（システム → ライト → ダーク）', icon: G.theme, shortcut: 'Ctrl+Shift+L', run: () => c.cycleTheme() },
     { id: 'settings', key: '設定', icon: G.settings, shortcut: 'Ctrl+,', run: () => c.openSettings() },
     { id: 'help', key: 'キーボードショートカット', shortcut: 'F1', run: () => c.toggleHelp() }
   ]
-  list.push({ id: 'wsSave', key: 'ワークスペースとして保存…', icon: G.newTab, run: () => c.saveWorkspace() })
-  list.push({ id: 'usage', key: '容量の内訳', icon: G.size, when: folder, run: () => a().toggleUsage() })
-  list.push({ id: 'flat', key: 'フラット表示', icon: G.list, when: folder, run: () => void a().toggleFlat() })
+  list.push({ id: 'wsSave', key: 'ワークスペースとして保存…', icon: G.newTab, feature: 'workspaces', run: () => c.saveWorkspace() })
+  list.push({ id: 'usage', key: '容量の内訳', icon: G.size, feature: 'usage', when: folder, run: () => a().toggleUsage() })
+  list.push({ id: 'flat', key: 'フラット表示', icon: G.list, feature: 'flat', when: folder, run: () => void a().toggleFlat() })
   // カラーラベル: put one on the selection, take it off, list a color's items
   for (const col of LABEL_COLORS) {
     list.push({
@@ -115,6 +125,7 @@ export function commandList(c: CommandContext): Cmd[] {
       key: 'ラベル',
       label: `${t('ラベル')}: ${LABEL_NAME[col]}`,
       icon: G.star,
+      feature: 'labels',
       when: sel,
       run: () => setLabel(a().selectedPaths, col)
     })
@@ -123,10 +134,11 @@ export function commandList(c: CommandContext): Cmd[] {
       key: 'ラベルの付いた項目',
       label: `${t('ラベルの付いた項目')}: ${LABEL_NAME[col]}`,
       icon: G.view,
+      feature: 'labels',
       run: () => c.showLabel(col)
     })
   }
-  list.push({ id: 'label-clear', key: 'ラベルを外す', icon: G.clear, when: sel, run: () => setLabel(a().selectedPaths, null) })
+  list.push({ id: 'label-clear', key: 'ラベルを外す', icon: G.clear, feature: 'labels', when: sel, run: () => setLabel(a().selectedPaths, null) })
   // one entry per view mode and per sort column, so "large" / "日付" find them directly
   for (const [i, m] of VIEW_MODES.entries()) {
     list.push({
@@ -156,16 +168,17 @@ export function commandList(c: CommandContext): Cmd[] {
 export function paletteSource(c: CommandContext): PaletteSource {
   return {
     items: (): PaletteItem[] => {
-      const out: PaletteItem[] = commandList(c).map((cmd) => ({
+      const cmds = commandList(c).filter((cmd) => !cmd.feature || feature(cmd.feature))
+      const out: PaletteItem[] = cmds.map((cmd) => ({
         id: 'cmd:' + cmd.id,
         label: cmd.label ?? t(cmd.key),
         icon: cmd.icon,
-        shortcut: cmd.shortcut,
+        shortcut: keyLabel(cmd.id, cmd.shortcut) || undefined,
         keywords: [...otherLanguage(cmd.key), cmd.id],
         disabled: cmd.when ? !cmd.when() : false,
         run: cmd.run
       }))
-      for (const w of workspaces()) {
+      for (const w of feature('workspaces') ? workspaces() : []) {
         out.push({
           id: 'ws:' + w.id,
           label: w.name,

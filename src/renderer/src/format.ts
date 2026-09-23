@@ -27,10 +27,38 @@ function getDateFmt(): Intl.DateTimeFormat {
   return dateFmt
 }
 
+// 設定 → 一覧の見た目 (main.ts applyListPrefs sets them)
+const formatPrefs: { size: 'auto' | 'kb'; date: 'full' | 'relative' } = { size: 'auto', date: 'full' }
+export function setFormatPrefs(p: { size: 'auto' | 'kb'; date: 'full' | 'relative' }): void {
+  formatPrefs.size = p.size
+  formatPrefs.date = p.date
+}
+/** A file's size as the サイズ column shows it: readable units, or Explorer's whole kilobytes ("2,458 KB",
+ *  rounded up, so a 1-byte file is 1 KB). Totals (folders, the selection) always use readable units. */
+export function formatFileSize(bytes: number): string {
+  if (formatPrefs.size !== 'kb') return formatSize(bytes)
+  return `${Math.ceil(bytes / 1024).toLocaleString(intlLocale())} KB`
+}
+
+let timeFmt: Intl.DateTimeFormat | null = null
 export function formatDate(ms: number): string {
   if (!ms) return ''
+  const d = new Date(ms)
+  if (formatPrefs.date === 'relative') {
+    // today / yesterday by the calendar (not "within 24 hours"), with the time; older ones keep the full date
+    const today = new Date()
+    today.setHours(0, 0, 0, 0)
+    const day = new Date(d)
+    day.setHours(0, 0, 0, 0)
+    const ago = Math.round((today.getTime() - day.getTime()) / 86_400_000)
+    if (ago === 0 || ago === 1) {
+      timeFmt ??= new Intl.DateTimeFormat(intlLocale(), { hour: 'numeric', minute: '2-digit', hour12: intlLocale() !== 'ja-JP' })
+      const time = timeFmt.format(d)
+      return ago === 0 ? t('今日 {time}', { time }) : t('昨日 {time}', { time })
+    }
+  }
   // en-US puts a comma between date and time; English Explorer does not ("9/15/2026 11:23 PM")
-  return getDateFmt().format(new Date(ms)).replace(', ', ' ')
+  return getDateFmt().format(d).replace(', ', ' ')
 }
 
 /** Explorer's type names by extension ('' = folder), filled from each listing (`DirListing.types`). */
@@ -52,10 +80,11 @@ const collator = new Intl.Collator(['ja', 'en'], { numeric: true, sensitivity: '
 /** Sortable columns of the details view (also the column identifiers for the header). */
 export type SortKey = 'name' | 'ext' | 'size' | 'mtime' | 'birthtime' | 'attrs'
 
-export function sortEntries(entries: Entry[], key: SortKey, asc: boolean): Entry[] {
+/** `foldersFirst`: Explorer's way (folders on top whatever the sort); off mixes them (設定 → 一覧の見た目). */
+export function sortEntries(entries: Entry[], key: SortKey, asc: boolean, foldersFirst = true): Entry[] {
   const dir = asc ? 1 : -1
   const cmp = (a: Entry, b: Entry): number => {
-    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1 // folders always first
+    if (foldersFirst && a.isDir !== b.isDir) return a.isDir ? -1 : 1
     let r = 0
     switch (key) {
       case 'size':

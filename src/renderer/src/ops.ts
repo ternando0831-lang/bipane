@@ -3,6 +3,7 @@ import { t } from '@shared/i18n'
 import { api } from './api'
 import { alert, confirm, conflict, ProgressToast } from './dialog'
 import { baseName, isSamePath, parentOf, uid } from './format'
+import { settings } from './state'
 
 const toasts = new Map<string, ProgressToast>()
 const waiters = new Map<string, (p: OpProgress) => void>()
@@ -204,7 +205,8 @@ export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destD
 export async function trash(paths: string[]): Promise<boolean> {
   if (!paths.length) return false
   const message = paths.length === 1 ? t('"{name}" をごみ箱に移動しますか？', { name: baseName(paths[0]) }) : t('{n} 項目をごみ箱に移動しますか？', { n: paths.length })
-  if (!(await confirm(t('ごみ箱に移動'), message, t('ごみ箱へ')))) return false
+  // 設定 → 操作: the question can be switched off (deleting for good always asks)
+  if (settings.confirmTrash && !(await confirm(t('ごみ箱に移動'), message, t('ごみ箱へ')))) return false
   return whileReleased(async () => {
     try {
       // false: cancelled in Windows' own confirmation (too big for the bin) — no error, and the watcher shows

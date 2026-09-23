@@ -1,0 +1,419 @@
+/* 設定 window (settings.html). Colors and base styles come from styles.css; this is the Windows 11 Settings layout:
+   the title row, categories on the left, setting cards on the right. */
+:root {
+  --card: #fbfbfb;
+  --card-line: #e5e5e5;
+  --card-hover: #f6f6f6;
+}
+:root[data-theme='dark'] {
+  --card: rgba(255, 255, 255, 0.051);
+  --card-line: rgba(0, 0, 0, 0.1);
+  --card-hover: rgba(255, 255, 255, 0.08);
+}
+body {
+  font-size: 13px;
+}
+body:not(.ready) .s-main {
+  visibility: hidden;
+}
+#settings {
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(220px, 300px) 1fr;
+  grid-template-rows: var(--titlebar-h) 1fr;
+}
+
+/* ---------- title row (the caption buttons are Windows', on the right) ---------- */
+.s-titlebar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-left: 16px;
+  font-size: 12px;
+  -webkit-app-region: drag;
+}
+.s-brand {
+  width: 16px;
+  height: 16px;
+}
+
+/* ---------- categories ---------- */
+.s-nav {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 4px 8px 16px 16px;
+}
+.s-search {
+  position: relative;
+  display: block;
+  margin: 4px 4px 14px 0;
+}
+.s-search input,
+.s-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 32px 0 11px;
+  border-radius: 4px;
+  border: 1px solid var(--field-line);
+  border-bottom-color: var(--field-bottom);
+  background: var(--field);
+  outline: none;
+  font-size: 13px;
+  user-select: text;
+}
+.s-input {
+  padding-right: 11px;
+}
+.s-search input:hover,
+.s-input:hover {
+  background: var(--field-hover);
+}
+.s-search input:focus,
+.s-input:focus {
+  background: var(--field-focus);
+  border-bottom: 2px solid var(--accent-fill);
+}
+.s-search input::-webkit-search-cancel-button {
+  display: none;
+}
+.s-search svg {
+  position: absolute;
+  right: 10px;
+  top: 8px;
+  width: 16px;
+  height: 16px;
+  color: var(--ink-2);
+  pointer-events: none;
+}
+.s-nav-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+}
+.s-nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 4px;
+  font-size: 13px;
+  text-align: left;
+  transition: background var(--t-fast);
+}
+.s-nav-item:hover {
+  background: var(--hover);
+}
+.s-nav-item.on {
+  background: var(--nav-sel);
+}
+.s-nav-item.on::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent-fill);
+}
+
+/* ---------- pages ---------- */
+.s-main {
+  min-height: 0;
+  overflow-y: auto;
+  outline: none;
+  padding: 0 32px 40px 28px;
+}
+.s-content {
+  max-width: 1000px;
+}
+.s-title {
+  font: 600 28px/1.3 var(--font-display);
+  margin: 6px 0 20px;
+}
+.s-page-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.s-group {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 22px 0 6px;
+}
+.s-lead {
+  margin: 0 0 10px;
+  color: var(--ink-2);
+}
+.s-empty {
+  padding: 48px 0;
+  text-align: center;
+  color: var(--ink-3);
+}
+.s-card {
+  background: var(--card);
+  border: 1px solid var(--card-line);
+  border-radius: 6px;
+}
+.s-card[hidden],
+.miss {
+  display: none !important;
+}
+.s-card-row {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-height: 68px;
+  padding: 12px 16px 12px 20px;
+}
+.s-card-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.s-card-title {
+  font-size: 14px;
+}
+.s-card-desc {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.s-card-ctl {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+.s-card-note {
+  padding: 0 20px 12px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.s-card-note:empty {
+  display: none;
+}
+/* search results: every page that has a hit, each under a smaller title */
+.searching .s-title {
+  font-size: 20px;
+  margin: 18px 0 10px;
+}
+.searching .s-group,
+.searching .s-lead,
+.searching .s-keys-head {
+  display: none;
+}
+
+/* ---------- controls ---------- */
+.s-select {
+  height: 32px;
+  min-width: 220px;
+  max-width: 340px;
+  padding: 0 8px 0 11px;
+  border-radius: 4px;
+  border: 1px solid var(--button-line);
+  background: var(--button);
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  outline: none;
+}
+.s-select:hover {
+  background: var(--button-hover);
+}
+.s-select:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+.s-button {
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 4px;
+  border: 1px solid var(--button-line);
+  background: var(--button);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.s-button.small {
+  height: 28px;
+  padding: 0 12px;
+}
+.s-button:hover {
+  background: var(--button-hover);
+}
+.s-button:active {
+  opacity: 0.8;
+}
+.s-button:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.s-icon-button {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+  color: var(--ink-2);
+}
+.s-icon-button:hover {
+  background: var(--hover);
+}
+.s-icon-button[hidden] {
+  visibility: hidden;
+  display: grid;
+}
+/* Windows 11 toggle switch: オン / オフ on its left */
+.s-toggle {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+.s-toggle input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.s-toggle-text {
+  min-width: 2.2em;
+  text-align: right;
+}
+.s-toggle-track {
+  position: relative;
+  width: 40px;
+  height: 20px;
+  border-radius: 10px;
+  border: 1px solid var(--ink-2);
+  background: var(--field);
+  transition: background var(--t-fast), border-color var(--t-fast);
+}
+.s-toggle-track::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ink-2);
+  transition: transform var(--t) var(--ease), width var(--t-fast);
+}
+.s-toggle:hover .s-toggle-track::after {
+  width: 12px;
+  top: 3px;
+  height: 12px;
+}
+.s-toggle input:checked + .s-toggle-track {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+}
+.s-toggle input:checked + .s-toggle-track::after {
+  transform: translateX(20px);
+  background: var(--on-accent);
+}
+.s-toggle:hover input:checked + .s-toggle-track::after {
+  transform: translateX(18px);
+}
+.s-toggle input:focus-visible + .s-toggle-track {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.s-toggle:has(input:disabled) {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.s-folder {
+  display: flex;
+  gap: 8px;
+  width: min(420px, 45vw);
+}
+
+/* ---------- ショートカット ---------- */
+.s-keys-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.s-keys {
+  background: var(--card);
+  border: 1px solid var(--card-line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.s-key-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto 28px 28px;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 12px 6px 20px;
+}
+.s-key-row + .s-key-row {
+  border-top: 1px solid var(--card-line);
+}
+.searching .s-key-row + .s-key-row {
+  border-top: 0;
+}
+.s-key-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.s-key-row.changed .s-key-name::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 8px;
+  border-radius: 50%;
+  background: var(--accent-fill);
+  vertical-align: middle;
+}
+.s-key-row.off {
+  opacity: 0.5;
+}
+.s-key-chip {
+  min-width: 72px;
+  max-width: 320px;
+  padding: 3px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--field-line);
+  border-bottom-color: var(--button-line);
+  background: var(--button);
+  font: 12px var(--font);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.s-key-chip.none {
+  color: var(--ink-3);
+}
+.s-key-chip.recording {
+  border-color: var(--accent-fill);
+  color: var(--accent-text);
+}
+
+/* ---------- バージョン情報 ---------- */
+.s-about {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 18px 20px;
+  margin-bottom: 4px;
+}
+.s-about-icon {
+  width: 48px;
+  height: 48px;
+}
+.s-about-name {
+  font: 600 20px/1.3 var(--font-display);
+}

@@ -2,7 +2,7 @@
 // electron-builder writes when `build.publish` names where releases live; a development run or a portable folder
 // build has none and never checks. The new version downloads in the background and installs when the app quits
 // (or right away from the toast's button).
-import { app, type BrowserWindow } from 'electron'
+import { app, BrowserWindow } from 'electron'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import type { UpdateState } from '@shared/types'
@@ -11,7 +11,6 @@ type Updater = typeof import('electron-updater').autoUpdater
 
 let updater: Updater | null = null
 let state: UpdateState = { status: 'unavailable' }
-let target: BrowserWindow | null = null
 
 export function updatesSupported(): boolean {
   return app.isPackaged && existsSync(path.join(process.resourcesPath, 'app-update.yml'))
@@ -19,7 +18,8 @@ export function updatesSupported(): boolean {
 
 function set(next: UpdateState): void {
   state = next
-  if (target && !target.isDestroyed()) target.webContents.send('app:updateState', state)
+  // the main window (its toast) and the settings window (its status line)
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('app:updateState', state)
 }
 
 async function load(): Promise<Updater | null> {
@@ -40,8 +40,7 @@ async function load(): Promise<Updater | null> {
   return updater
 }
 
-export function initUpdates(win: BrowserWindow): void {
-  target = win
+export function initUpdates(): void {
   if (!updatesSupported()) state = { status: 'unavailable' }
   else state = { status: 'idle' }
 }

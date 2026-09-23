@@ -16,6 +16,13 @@ namespace ShellHost {
 
     [DllImport("shell32.dll")] static extern void SHChangeNotify(int eventId, uint flags, IntPtr a, IntPtr b);
 
+    static void DeleteIfEmpty(string path) {
+      using (RegistryKey k = Registry.CurrentUser.OpenSubKey(path)) {
+        if (k == null || k.ValueCount > 0 || k.SubKeyCount > 0) return;
+      }
+      Registry.CurrentUser.DeleteSubKey(path, false);
+    }
+
     /// <summary>On only when both keys run exactly `command` (a moved or reinstalled copy counts as off).</summary>
     public static string Get(string command) {
       foreach (string cls in Classes) {
@@ -54,6 +61,11 @@ namespace ShellHost {
             }
             shell.DeleteSubKeyTree(Verb, false);
           }
+        }
+        if (!on) {
+          // turning it on may have created these (HKCU has no Drive key by default): leave nothing empty behind
+          DeleteIfEmpty(cls);
+          DeleteIfEmpty(cls.Substring(0, cls.LastIndexOf('\\')));
         }
       }
       SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); // SHCNE_ASSOCCHANGED

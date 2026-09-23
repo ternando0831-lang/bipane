@@ -3,6 +3,7 @@ import type { Entry } from '@shared/types'
 import type { SortKey } from './format'
 import { uid } from './format'
 import { langSetting } from './lang'
+import { DEFAULT_PREFS, PREF_KEYS, sanitizePrefs, type FeatureKey, type Prefs } from './prefs'
 import { remapLabels } from './labels'
 import { remapWorkspaces } from './workspaces'
 
@@ -107,9 +108,7 @@ export function rememberFolderView(path: string, mode: ViewMode): void {
   for (let i = 0; i < keys.length - FOLDER_VIEWS_MAX; i++) delete settings.folderViews[keys[i]]
 }
 
-export type Theme = 'system' | 'light' | 'dark'
-/** What a launch opens: one home tab per pane (default), or the tabs that were open last time. */
-export type StartupMode = 'home' | 'restore'
+export type { Theme, StartupMode, ExtMode } from './prefs'
 
 // ---- details-view columns (global setting, persisted) ----
 export type ColumnKey = SortKey
@@ -159,9 +158,8 @@ export interface Favorite {
   path: string
 }
 
-export interface Settings {
-  showHidden: boolean
-  theme: Theme
+/** The preferences (設定 window, prefs.ts) plus what the window itself keeps. */
+export interface Settings extends Prefs {
   columns: ColumnSettings
   /** pinned folders (sidebar + home) */
   favorites: Favorite[]
@@ -173,15 +171,17 @@ export interface Settings {
   syncNav: boolean
   /** view mode chosen per folder, keyed by lower-cased path */
   folderViews: Record<string, ViewMode>
-  startup: StartupMode
-  /** UI language: follow Windows, or fixed (applied at the next page load, see lang.ts) */
-  lang: LangSetting
-  /** file-name extensions: follow Explorer's setting, or always / never show them */
-  extensions: ExtMode
-  /** look for a new version at startup (installed builds with a release feed only) */
-  autoUpdate: boolean
 }
-export type ExtMode = 'auto' | 'show' | 'hide'
+/** Whether an optional feature is on (設定 → 機能). */
+export function feature(k: FeatureKey): boolean {
+  return settings.features[k] !== false
+}
+/** The current preferences, for the settings window. */
+export function prefsSnapshot(): Prefs {
+  const out = {} as Record<string, unknown>
+  for (const k of PREF_KEYS) out[k] = settings[k]
+  return JSON.parse(JSON.stringify(out)) as Prefs
+}
 /** Explorer's own choice (read at start; `extensions: 'auto'` follows it) */
 export const system = { hideExtensions: false }
 /** Whether names are shown without their extension (the name itself never changes). */
@@ -199,18 +199,15 @@ export const RECENT_MAX = 10
 export const TRAY_MAX = 200
 
 export const settings: Settings = {
-  showHidden: false,
-  theme: 'system',
+  ...DEFAULT_PREFS,
+  features: { ...DEFAULT_PREFS.features },
+  lang: langSetting,
   columns: { visible: [...DEFAULT_COLUMNS], widths: {} },
   favorites: [],
   recent: [],
   tray: [],
   syncNav: false,
-  folderViews: {},
-  startup: 'home',
-  lang: langSetting,
-  extensions: 'auto',
-  autoUpdate: true
+  folderViews: {}
 }
 
 const sameKey = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
@@ -265,24 +262,19 @@ export interface PersistedTab {
   path: string
   view?: ViewMode
 }
-export interface PersistedState {
+/** Saved as one object: the preferences sit at its top level (older versions kept theme / startup / lang there too). */
+export interface PersistedState extends Partial<Prefs> {
   panes: Array<{ tabs: PersistedTab[]; active: number }>
   activePane: number
-  showHidden: boolean
   splitRatio: number
   single?: boolean
   preview?: boolean
-  theme?: Theme
   columns?: ColumnSettings
   favorites?: Favorite[]
   recent?: string[]
   tray?: string[]
   syncNav?: boolean
   folderViews?: Record<string, ViewMode>
-  startup?: StartupMode
-  lang?: LangSetting
-  extensions?: ExtMode
-  autoUpdate?: boolean
   /** カラーラベル: [path, color] pairs (labels.ts sanitizes) */
   labels?: unknown
   /** ワークスペース (workspaces.ts sanitizes) */
@@ -338,13 +330,12 @@ export function loadPersisted(): PersistedState | null {
       : []
     while (panes.length < 2) panes.push({ tabs: [], active: 0 })
     return {
+      ...sanitizePrefs(s),
       panes,
       activePane: s.activePane === 1 ? 1 : 0,
-      showHidden: !!s.showHidden,
       splitRatio: typeof s.splitRatio === 'number' && Number.isFinite(s.splitRatio) ? s.splitRatio : 0.5,
       single: !!s.single,
       preview: !!s.preview,
-      theme: s.theme === 'light' || s.theme === 'dark' ? s.theme : 'system',
       columns: sanitizeColumns(s.columns),
       favorites: Array.isArray(s.favorites)
         ? s.favorites
@@ -356,10 +347,6 @@ export function loadPersisted(): PersistedState | null {
       tray: stringList(s.tray, TRAY_MAX),
       syncNav: !!s.syncNav,
       folderViews: sanitizeFolderViews(s.folderViews),
-      startup: s.startup === 'restore' ? 'restore' : 'home',
-      lang: s.lang === 'ja' || s.lang === 'en' ? s.lang : 'auto',
-      extensions: s.extensions === 'show' || s.extensions === 'hide' ? s.extensions : 'auto',
-      autoUpdate: s.autoUpdate !== false,
       labels: s.labels,
       workspaces: s.workspaces
     }

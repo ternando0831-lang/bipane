@@ -44,7 +44,7 @@ export const page: Record<string, Phrase> = {
   'プレビュー ウィンドウ': 'Preview pane',
   'ナビゲーション ウィンドウで今のフォルダーを展開': 'Expand the current folder in the navigation pane',
   'テーマの切替（システム → ライト → ダーク）': 'Switch theme (System → Light → Dark)',
-  '設定（起動時のタブ・隠しファイル・テーマ）': 'Settings (startup tabs, hidden items, theme)',
+  '設定（別のウィンドウ。表示・操作・機能のオン／オフ・ショートカットの変更など）': 'Settings (its own window: display, behavior, features on / off, keyboard shortcuts and more)',
   // help dialog: tabs and two-pane view
   '新しいタブ（ホーム）/ 今のフォルダーを新しいタブで / タブを閉じる': 'New tab (Home) / open the current folder in a new tab / close tab',
   '中クリック（フォルダー）': 'Middle-click (a folder)',

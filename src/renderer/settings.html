@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'" />
+    <title>設定 - Explore Me</title>
+  </head>
+  <body>
+    <div id="settings">
+      <header class="s-titlebar">
+        <!-- build/icon-small.svg (the app icon's 16px drawing) -->
+        <svg class="s-brand" viewBox="0 0 32 32" aria-hidden="true">
+          <defs>
+            <linearGradient id="sb-l" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6fb4ff" /><stop offset="1" stop-color="#3d7cf2" /></linearGradient>
+            <linearGradient id="sb-r" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9fd0ff" /><stop offset="1" stop-color="#5f9cf7" /></linearGradient>
+          </defs>
+          <path d="M2 7.5A2.5 2.5 0 0 1 4.5 5H12l2 2h13.5A2.5 2.5 0 0 1 30 9.5v16a2.5 2.5 0 0 1-2.5 2.5h-23A2.5 2.5 0 0 1 2 25.5z" fill="#2f4cc4" />
+          <rect x="2" y="11" width="13.5" height="17" rx="2.5" fill="url(#sb-l)" />
+          <rect x="16.5" y="11" width="13.5" height="17" rx="2.5" fill="url(#sb-r)" />
+        </svg>
+        <span class="s-app" data-i18n>設定</span>
+      </header>
+      <nav class="s-nav">
+        <label class="s-search">
+          <input id="s-search" type="search" spellcheck="false" placeholder="設定の検索" data-i18n-placeholder="設定の検索" />
+          <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3.5 3.5" /></svg>
+        </label>
+        <div id="s-nav-items" class="s-nav-items" role="tablist"></div>
+      </nav>
+      <main id="s-main" class="s-main" tabindex="-1">
+        <div id="s-content" class="s-content"></div>
+      </main>
+    </div>
+    <div id="toasts"></div>
+    <script type="module" src="./src/settings/page.ts"></script>
+  </body>
+</html>

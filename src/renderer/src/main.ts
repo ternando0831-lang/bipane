@@ -9,8 +9,23 @@ import { applyColumnStyles, PaneView, type PaneHost } from './pane'
 import { Preview } from './preview'
 import { Sidebar } from './sidebar'
 import { baseName, HOME_PATH, isHomePath, isInsideOf, isSameFolderTransfer, isSamePath, joinPath, parentOf, sameVolume, transferProblem } from './format'
-import { isFavorite, loadPersisted, newTab, noteRecent, remapPath, rememberFolderView, savePersisted, settings, system, toggleFavorite, type ViewMode } from './state'
-import { settingsDialog } from './settings-dialog'
+import {
+  feature,
+  isFavorite,
+  loadPersisted,
+  newTab,
+  noteRecent,
+  prefsSnapshot,
+  remapPath,
+  rememberFolderView,
+  savePersisted,
+  settings,
+  system,
+  toggleFavorite,
+  type ViewMode
+} from './state'
+import { FEATURE_KEYS, sanitizePatch, sanitizePrefs, type Prefs } from './prefs'
+import { setFormatPrefs } from './format'
 import { actionToast, alert, confirm, infoToast, prompt } from './dialog'
 import { exportLabels, importLabels, onLabelsChanged } from './labels'
 import {
@@ -28,7 +43,9 @@ import { TrayPanel } from './tray'
 import { CommandBar } from './commandbar'
 import { QuickLook } from './quicklook'
 import { isPaletteOpen, openPalette } from './palette'
-import { paletteSource, type CommandContext } from './commands'
+import { commandList, commandReady, paletteSource, type CommandContext } from './commands'
+import { comboOf, sameCombo } from './keys'
+import { isMenuOpen } from './menu'
 
 const app = document.getElementById('app')!
 const panesEl = document.getElementById('panes')!
@@ -153,7 +170,7 @@ const host: PaneHost = {
 let quickLook: QuickLook | undefined
 function openQuickLook(): void {
   const p = active()
-  if (p.isHome || !p.cursorEntry) return
+  if (p.isHome || !p.cursorEntry || !feature('quickLook')) return
   quickLook ??= new QuickLook()
   quickLook.open({
     items: () => p.view,
@@ -279,44 +296,58 @@ function setShowHidden(on: boolean): void {
   persist()
 }
 
-/** 設定 (Ctrl+, / title-bar gear): apply what changed and save. */
-async function openSettings(): Promise<void> {
-  const [defaultFileManager, version, update] = await Promise.all([
-    api.app.isDefaultFileManager(),
-    api.app.version(),
-    api.app.updateState()
-  ])
-  const r = await settingsDialog({ defaultFileManager, version, update })
-  if (!r) return
-  if (r.defaultFileManager !== defaultFileManager) {
-    try {
-      await api.app.setDefaultFileManager(r.defaultFileManager)
-      infoToast(r.defaultFileManager ? t('フォルダーを Explore Me で開くようにしました') : t('フォルダーをエクスプローラーで開くように戻しました'), 2600)
-    } catch (err) {
-      await alert(t('既定のファイラーを変更できませんでした'), (err as Error).message)
-    }
-  }
-  settings.autoUpdate = r.autoUpdate
-  settings.startup = r.startup
-  if (r.theme !== settings.theme) {
-    settings.theme = r.theme
-    applyTheme()
-  }
-  if (r.showHidden !== settings.showHidden) setShowHidden(r.showHidden)
-  if (r.extensions !== settings.extensions) {
-    settings.extensions = r.extensions
-    for (const p of panes) p.renderList()
-  }
-  const langChanged = r.lang !== settings.lang
-  settings.lang = r.lang
-  persist()
-  if (langChanged) {
+/** 設定 (Ctrl+, / title-bar gear): a window of its own; it sends its changes back to applyPrefs. */
+function openSettings(section?: string): void {
+  api.prefs.openWindow(section)
+}
+
+/** A change from the settings window: apply what it touches, save, and the window gets the new snapshot. */
+function applyPrefs(patch: Partial<Prefs>): void {
+  const before = prefsSnapshot()
+  Object.assign(settings, patch)
+  const changed = (k: keyof Prefs): boolean => JSON.stringify(before[k]) !== JSON.stringify(settings[k])
+  if (changed('lang')) {
     // every label is built in the language chosen at load: reload, keeping this session's tabs
+    persist()
     sessionStorage.setItem(RELOAD_KEY, '1')
     location.reload()
     return
   }
-  active().focus()
+  if (changed('theme')) applyTheme()
+  if (changed('features')) applyFeatures()
+  if (changed('showHidden')) setShowHidden(settings.showHidden)
+  applyListPrefs()
+  if ((['extensions', 'density', 'foldersFirst', 'sizeFormat', 'dateFormat', 'checkboxes', 'features'] as const).some(changed)) {
+    for (const p of panes) {
+      p.invalidateView()
+      p.render()
+    }
+    if (preview.visible) void preview.show(active().cursorEntry ?? null, true)
+  }
+  persist()
+}
+api.prefs.onApply((patch) => applyPrefs(sanitizePatch(patch)))
+
+/** Preferences the lists read at render time (formats) or through classes on the page (density, check boxes). */
+function applyListPrefs(): void {
+  setFormatPrefs({ size: settings.sizeFormat, date: settings.dateFormat })
+  const root = document.documentElement
+  root.classList.toggle('density-compact', settings.density === 'compact')
+  root.classList.toggle('row-checks', settings.checkboxes)
+  root.classList.toggle('single-click', settings.singleClick)
+}
+
+/** 設定 → 機能: what is switched off leaves the page (sidebar sections, buttons) through `feat-off-*` classes;
+ *  keys, menus and the palette ask feature() themselves. */
+function applyFeatures(): void {
+  for (const k of FEATURE_KEYS) document.documentElement.classList.toggle('feat-off-' + k, !feature(k))
+  if (!feature('syncNav') && settings.syncNav) {
+    settings.syncNav = false
+    document.getElementById('btn-sync')!.classList.remove('on')
+  }
+  sidebar.renderLabels()
+  sidebar.renderWorkspaces()
+  if (booted) commandBar?.update() // at boot the panes have no tabs yet
 }
 const RELOAD_KEY = 'explore-me:reload-restore'
 
@@ -401,27 +432,34 @@ commandBar = new CommandBar(document.getElementById('cmdbar')!, {
 })
 
 function persist(): void {
+  const prefs = prefsSnapshot()
   savePersisted({
+    ...prefs,
     panes: panes.map((p) => ({ tabs: p.tabs.map((t) => ({ path: t.path, view: t.view })), active: p.active })),
     activePane: activeIndex,
-    showHidden: settings.showHidden,
     splitRatio,
     single,
     preview: preview.visible,
-    theme: settings.theme,
     columns: settings.columns,
     favorites: settings.favorites,
     recent: settings.recent,
     tray: settings.tray,
     syncNav: settings.syncNav,
     folderViews: settings.folderViews,
-    startup: settings.startup,
-    lang: settings.lang,
-    extensions: settings.extensions,
-    autoUpdate: settings.autoUpdate,
     labels: exportLabels(),
     workspaces: exportWorkspaces()
   })
+  publishPrefs(prefs)
+}
+
+// ---- 設定 window: it shows a snapshot of the preferences and sends changes here (through the main process) ----
+let publishedPrefs = ''
+/** Hand the current preferences to the main process (for the settings window) when they changed. */
+function publishPrefs(prefs: Prefs = prefsSnapshot()): void {
+  const json = JSON.stringify(prefs)
+  if (json === publishedPrefs) return
+  publishedPrefs = json
+  api.prefs.publish(prefs)
 }
 
 function updateTitle(): void {
@@ -454,18 +492,15 @@ function applySplit(): void {
 // ---- restore ----
 async function boot(): Promise<void> {
   const saved = loadPersisted()
-  settings.showHidden = saved?.showHidden ?? false
-  settings.theme = saved?.theme ?? 'system'
+  if (saved) Object.assign(settings, sanitizePrefs(saved))
   if (saved?.columns) settings.columns = saved.columns
   settings.favorites = saved?.favorites ?? []
   settings.recent = saved?.recent ?? []
   settings.tray = saved?.tray ?? []
-  settings.syncNav = saved?.syncNav ?? false
+  settings.syncNav = (saved?.syncNav ?? false) && feature('syncNav')
   settings.folderViews = saved?.folderViews ?? {}
-  settings.startup = saved?.startup ?? 'home'
-  settings.lang = saved?.lang ?? 'auto'
-  settings.extensions = saved?.extensions ?? 'auto'
-  settings.autoUpdate = saved?.autoUpdate ?? true
+  applyListPrefs()
+  applyFeatures()
   // a quiet check a little after startup (the first listing matters more); an installed build with a feed only
   if (settings.autoUpdate) setTimeout(() => void api.app.checkForUpdates(), 8000)
   void api.win.hideExtensions().then((h) => {
@@ -502,6 +537,10 @@ async function boot(): Promise<void> {
     // (as they were — adding a home tab on top of them made the tab row grow by one per launch).
     let valid: Array<{ path: string; view?: ViewMode }> = [{ path: HOME_PATH }]
     let activeTab = 0
+    // 設定 → 起動時 → a folder: it opens on the left (the right pane keeps the home page)
+    if (settings.startup === 'folder' && !relaunch && i === 0 && settings.startupFolder && (await api.fs.exists(settings.startupFolder))) {
+      valid = [{ path: settings.startupFolder }]
+    }
     if (settings.startup === 'restore' || relaunch) {
       const s = saved?.panes[i]
       const tabs = s?.tabs.filter((t) => t.path) ?? []
@@ -523,7 +562,8 @@ async function boot(): Promise<void> {
   activeIndex = saved?.activePane === 1 ? 1 : 0
   for (const x of panes) x.root.classList.toggle('active', x.index === activeIndex)
   updateTitle()
-  setSingle(saved?.single ?? false)
+  const layout = relaunch ? 'last' : settings.startupLayout
+  setSingle(layout === 'single' || (layout === 'last' && (saved?.single ?? false)))
   setPreview(saved?.preview ?? false)
   host.activate(panes[activeIndex])
   updateTitle()
@@ -740,6 +780,29 @@ window.addEventListener(
   },
   true
 )
+// 設定 → ショートカット: the user's own keys run ahead of every built-in handler (capture on window comes first), and
+// a default key whose command was given another one (or none) stops running it
+window.addEventListener(
+  'keydown',
+  (e) => {
+    if (!Object.keys(settings.keymap).length) return
+    if (isDialogOpen() || isPaletteOpen() || quickLook?.isOpen || isMenuOpen()) return
+    const combo = comboOf(e)
+    if (!combo) return
+    const el = e.target as HTMLElement
+    const inInput = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
+    // a text field keeps its own typing and editing keys: only Ctrl / Alt / F-key combinations are taken there
+    if (inInput && !e.ctrlKey && !e.altKey && !/^F\d/.test(combo.split('+').pop() ?? '')) return
+    const cmds = commandList(commandContext())
+    const own = cmds.find((c) => settings.keymap[c.id] && sameCombo(settings.keymap[c.id], combo))
+    const freed = own ? undefined : cmds.find((c) => c.shortcut && c.id in settings.keymap && sameCombo(c.shortcut, combo))
+    if (!own && !freed) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    if (own && commandReady(own)) own.run()
+  },
+  true
+)
 window.addEventListener('keydown', (e) => {
   // dialogs, the palette and クイックルック own the keyboard while they are up
   if (isDialogOpen() || isPaletteOpen() || quickLook?.isOpen) return
@@ -748,7 +811,7 @@ window.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase()
   if (e.ctrlKey && !e.altKey && ((k === 'k' && !e.shiftKey) || (k === 'p' && e.shiftKey))) {
     e.preventDefault()
-    showPalette()
+    if (feature('palette')) showPalette()
     return
   }
   if (e.key === 'Tab' && !inInput && !e.ctrlKey && !e.shiftKey) {
@@ -774,12 +837,12 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.ctrlKey && e.shiftKey && !e.altKey && k === 's') {
     e.preventDefault()
-    setSyncNav(!settings.syncNav)
+    if (feature('syncNav') && !single) setSyncNav(!settings.syncNav)
     return
   }
   if (e.ctrlKey && !e.shiftKey && !e.altKey && !inInput && k === 's') {
     e.preventDefault()
-    host.trayToggle(active().selectedPaths)
+    if (feature('tray')) host.trayToggle(active().selectedPaths)
     return
   }
   if (e.ctrlKey && !e.shiftKey && !e.altKey && !inInput && k === 'd') {

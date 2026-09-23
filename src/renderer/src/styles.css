@@ -2558,3 +2558,62 @@ body.resizing * {
   margin: 10px 0 4px;
   color: var(--ink-3);
 }
+
+/* ---------- 設定 → 機能 (main.ts applyFeatures) and 一覧の見た目 ---------- */
+.feat-off-labels .side-labels,
+.feat-off-labels .lbl,
+.feat-off-workspaces .side-spaces,
+.feat-off-tray .tray,
+.feat-off-syncNav #btn-sync {
+  display: none !important;
+}
+/* 行の間隔: 詰める — the highlight 2px inside the pitch (pane.ts CELL_COMPACT: details 24, list 22) */
+.density-compact .list.mode-details .row {
+  height: 22px;
+}
+.density-compact .list.mode-list .row {
+  height: 20px;
+}
+/* 項目チェック ボックス: shown on hover and on selected items, like Explorer */
+.chk {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border-radius: 3px;
+  border: 1px solid var(--ink-3);
+  background: var(--surface);
+  opacity: 0;
+  display: grid;
+  place-items: center;
+}
+.row:hover .chk,
+.row.selected .chk {
+  opacity: 1;
+}
+.row.selected .chk {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+}
+.row.selected .chk::after {
+  content: '';
+  width: 8px;
+  height: 4px;
+  border: solid var(--on-accent);
+  border-width: 0 0 1.5px 1.5px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.row[data-mode='icons'] .chk,
+.row[data-mode='large'] .chk {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  margin: 0;
+  z-index: 1;
+}
+/* シングルクリックで開く: names read as links on hover */
+.single-click .row:hover .name {
+  text-decoration: underline;
+}
+.single-click .row {
+  cursor: pointer;
+}

@@ -2,7 +2,8 @@ import { G } from './glyphs'
 import { closeMenu, isMenuOpen, showMenu, svgIcon, type MenuItem } from './menu'
 import { copyToClipboard } from './ops'
 import type { PaneView } from './pane'
-import { COLUMNS, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
+import { COLUMNS, feature, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
+import { keyLabel } from './keys'
 import { api } from './api'
 import { t } from '@shared/i18n'
 
@@ -33,7 +34,7 @@ export class CommandBar {
   ) {
     const p = (): PaneView => host.active()
     this.menuButton('new', G.add, t('新規作成'), t('新規作成'), () => [
-      { label: t('フォルダー'), icon: G.newFolder, shortcut: 'Ctrl+Shift+N', action: () => void p().createFolder() },
+      { label: t('フォルダー'), icon: G.newFolder, shortcut: keyLabel('newFolder', 'Ctrl+Shift+N'), action: () => void p().createFolder() },
       { label: t('テキスト ドキュメント'), icon: G.newFile, action: () => void p().createFile() }
     ])
     this.sep()
@@ -63,29 +64,29 @@ export class CommandBar {
           action: () => p().setView(m)
         })),
         { separator: true },
-        { label: t('隠しファイル'), checked: settings.showHidden, shortcut: 'Ctrl+H', action: () => host.setShowHidden(!settings.showHidden) },
-        { label: t('プレビュー ウィンドウ'), checked: host.previewVisible(), shortcut: 'Alt+P', action: () => host.togglePreview() },
-        { separator: true },
-        // Explore Me's own ways of looking at a folder
-        { label: t('フラット表示'), checked: !!tab.search?.flat, action: () => void p().toggleFlat() },
-        { label: t('容量の内訳'), checked: !!tab.usage, action: () => p().toggleUsage() }
+        { label: t('隠しファイル'), checked: settings.showHidden, shortcut: keyLabel('hidden', 'Ctrl+H'), action: () => host.setShowHidden(!settings.showHidden) },
+        { label: t('プレビュー ウィンドウ'), checked: host.previewVisible(), shortcut: keyLabel('preview', 'Alt+P'), action: () => host.togglePreview() },
+        // Explore Me's own ways of looking at a folder (設定 → 機能 can switch them off)
+        ...(feature('flat') || feature('usage') ? [{ separator: true }] : []),
+        ...(feature('flat') ? [{ label: t('フラット表示'), checked: !!tab.search?.flat, action: () => void p().toggleFlat() }] : []),
+        ...(feature('usage') ? [{ label: t('容量の内訳'), checked: !!tab.usage, action: () => p().toggleUsage() }] : [])
       ]
     })
     this.menuButton('more', G.more, '', t('その他'), () => {
       const pane = p()
       const sel = pane.selectedPaths
       return [
-        { label: t('すべて選択'), icon: G.selectAll, shortcut: 'Ctrl+A', action: () => pane.selectAll() },
-        { label: t('選択の解除'), icon: G.clear, shortcut: 'Ctrl+Shift+A', action: () => pane.deselectAll() },
-        { label: t('選択の切り替え'), icon: G.invert, shortcut: 'Ctrl+I', action: () => pane.invertSelection() },
+        { label: t('すべて選択'), icon: G.selectAll, shortcut: keyLabel('selectAll', 'Ctrl+A'), action: () => pane.selectAll() },
+        { label: t('選択の解除'), icon: G.clear, shortcut: keyLabel('deselect', 'Ctrl+Shift+A'), action: () => pane.deselectAll() },
+        { label: t('選択の切り替え'), icon: G.invert, shortcut: keyLabel('invert', 'Ctrl+I'), action: () => pane.invertSelection() },
         { separator: true },
-        { label: t('パスのコピー'), icon: G.link, shortcut: 'Ctrl+Shift+C', action: () => void api.shell.copyText(sel.join('\r\n') || pane.tab.path) },
+        { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), action: () => void api.shell.copyText(sel.join('\r\n') || pane.tab.path) },
         { label: t('圧縮して zip にする'), icon: G.zip, disabled: !sel.length, action: () => void pane.zipSelected() },
-        { label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: 'Alt+S', disabled: !sel.length, action: () => pane.computeSelectedSizes() },
-        { label: t('ターミナルで開く'), icon: G.terminal, shortcut: 'Ctrl+`', action: () => void api.shell.openTerminal(pane.tab.path) },
+        { label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: keyLabel('size', 'Alt+S'), disabled: !sel.length, action: () => pane.computeSelectedSizes() },
+        { label: t('ターミナルで開く'), icon: G.terminal, shortcut: keyLabel('terminal', 'Ctrl+`'), action: () => void api.shell.openTerminal(pane.tab.path) },
         { separator: true },
-        { label: t('プロパティ'), icon: G.properties, shortcut: 'Alt+Enter', action: () => pane.showProperties() },
-        { label: t('設定'), icon: G.settings, shortcut: 'Ctrl+,', action: () => host.openSettings() }
+        { label: t('プロパティ'), icon: G.properties, shortcut: keyLabel('properties', 'Alt+Enter'), action: () => pane.showProperties() },
+        { label: t('設定'), icon: G.settings, shortcut: keyLabel('settings', 'Ctrl+,'), action: () => host.openSettings() }
       ]
     })
     // Explore Me's own: the two-pane transfers (only while two panes are shown)

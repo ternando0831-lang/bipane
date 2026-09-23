@@ -1,0 +1,140 @@
+// The user's preferences: what the settings window edits. They live in the main window (`settings` in state.ts
+// spreads them) and are persisted with the rest of its state; the settings window sees a snapshot and sends changes
+// back through the main process (main.ts `applyPrefs`). Pure data here: no DOM, no api.
+import type { LangSetting } from '@shared/i18n'
+
+export type Theme = 'system' | 'light' | 'dark'
+/** What a launch opens: one home tab per pane (default), the tabs that were open last time, or one folder. */
+export type StartupMode = 'home' | 'restore' | 'folder'
+/** Two panes or one at launch, or whatever it was when the app closed. */
+export type StartupLayout = 'last' | 'dual' | 'single'
+export type ExtMode = 'auto' | 'show' | 'hide'
+export type Density = 'normal' | 'compact'
+/** 'auto': 2.4 MB; 'kb': Explorer's "2,458 KB" */
+export type SizeFormat = 'auto' | 'kb'
+/** 'full': 2026/09/23 6:09; 'relative': 今日 6:09 / 昨日 / 3 日前, then the date */
+export type DateFormat = 'full' | 'relative'
+
+/** Features that can be switched off (their keys, menu items, palette entries and sidebar sections go with them). */
+export type FeatureKey = 'quickLook' | 'palette' | 'labels' | 'workspaces' | 'tray' | 'syncNav' | 'usage' | 'flat' | 'indexSearch' | 'thumbnails'
+export const FEATURE_KEYS: FeatureKey[] = ['quickLook', 'palette', 'labels', 'workspaces', 'tray', 'syncNav', 'usage', 'flat', 'indexSearch', 'thumbnails']
+
+export interface Prefs {
+  // 全般
+  theme: Theme
+  /** UI language: follow Windows, or fixed (applied at the next page load, see lang.ts) */
+  lang: LangSetting
+  // 起動とウィンドウ
+  startup: StartupMode
+  /** the folder for startup: 'folder' */
+  startupFolder: string
+  startupLayout: StartupLayout
+  /** new tabs go after the last one instead of next to the current one */
+  newTabAtEnd: boolean
+  // 一覧の見た目
+  showHidden: boolean
+  /** file-name extensions: follow Explorer's setting, or always / never show them */
+  extensions: ExtMode
+  density: Density
+  /** folders before files whatever the sort (Explorer's way); off mixes them */
+  foldersFirst: boolean
+  sizeFormat: SizeFormat
+  dateFormat: DateFormat
+  /** Explorer's 「項目チェック ボックス」 */
+  checkboxes: boolean
+  // 操作
+  /** ask before moving to the recycle bin (deleting for good always asks) */
+  confirmTrash: boolean
+  /** one click opens (Explorer's 「シングルクリックで開く」) */
+  singleClick: boolean
+  /** double-clicking the empty part of the list goes up a folder */
+  dblClickUp: boolean
+  /** Backspace goes up a folder instead of back */
+  backspaceUp: boolean
+  /** typing in the list filters it (the filter box) instead of jumping to a name */
+  typeToFilter: boolean
+  // 機能
+  features: Record<FeatureKey, boolean>
+  // ショートカット: command id → key ('' = none); a command absent here keeps its default
+  keymap: Record<string, string>
+  // 更新
+  /** look for a new version at startup (installed builds with a release feed only) */
+  autoUpdate: boolean
+}
+
+export const DEFAULT_PREFS: Prefs = {
+  theme: 'system',
+  lang: 'auto',
+  startup: 'home',
+  startupFolder: '',
+  startupLayout: 'last',
+  newTabAtEnd: false,
+  showHidden: false,
+  extensions: 'auto',
+  density: 'normal',
+  foldersFirst: true,
+  sizeFormat: 'auto',
+  dateFormat: 'full',
+  checkboxes: false,
+  confirmTrash: true,
+  singleClick: false,
+  dblClickUp: false,
+  backspaceUp: false,
+  typeToFilter: false,
+  features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])) as Record<FeatureKey, boolean>,
+  keymap: {},
+  autoUpdate: true
+}
+
+export const PREF_KEYS = Object.keys(DEFAULT_PREFS) as Array<keyof Prefs>
+
+const oneOf = <T extends string>(v: unknown, options: readonly T[], fallback: T): T => (options.includes(v as T) ? (v as T) : fallback)
+const bool = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback)
+
+/** Shape-check saved or received preferences; anything missing or malformed takes its default. */
+export function sanitizePrefs(raw: unknown): Prefs {
+  const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const d = DEFAULT_PREFS
+  const features = { ...d.features }
+  if (s['features'] && typeof s['features'] === 'object') {
+    for (const k of FEATURE_KEYS) features[k] = bool((s['features'] as Record<string, unknown>)[k], true)
+  }
+  const keymap: Record<string, string> = {}
+  if (s['keymap'] && typeof s['keymap'] === 'object') {
+    for (const [id, combo] of Object.entries(s['keymap'] as Record<string, unknown>).slice(0, 500)) {
+      if (/^[\w-]{1,40}$/.test(id) && typeof combo === 'string' && combo.length <= 40) keymap[id] = combo
+    }
+  }
+  return {
+    theme: oneOf(s['theme'], ['system', 'light', 'dark'], d.theme),
+    lang: oneOf(s['lang'], ['auto', 'ja', 'en'], d.lang),
+    startup: oneOf(s['startup'], ['home', 'restore', 'folder'], d.startup),
+    startupFolder: typeof s['startupFolder'] === 'string' ? s['startupFolder'].slice(0, 1000) : '',
+    startupLayout: oneOf(s['startupLayout'], ['last', 'dual', 'single'], d.startupLayout),
+    newTabAtEnd: bool(s['newTabAtEnd'], d.newTabAtEnd),
+    showHidden: bool(s['showHidden'], d.showHidden),
+    extensions: oneOf(s['extensions'], ['auto', 'show', 'hide'], d.extensions),
+    density: oneOf(s['density'], ['normal', 'compact'], d.density),
+    foldersFirst: bool(s['foldersFirst'], d.foldersFirst),
+    sizeFormat: oneOf(s['sizeFormat'], ['auto', 'kb'], d.sizeFormat),
+    dateFormat: oneOf(s['dateFormat'], ['full', 'relative'], d.dateFormat),
+    checkboxes: bool(s['checkboxes'], d.checkboxes),
+    confirmTrash: bool(s['confirmTrash'], d.confirmTrash),
+    singleClick: bool(s['singleClick'], d.singleClick),
+    dblClickUp: bool(s['dblClickUp'], d.dblClickUp),
+    backspaceUp: bool(s['backspaceUp'], d.backspaceUp),
+    typeToFilter: bool(s['typeToFilter'], d.typeToFilter),
+    features,
+    keymap,
+    autoUpdate: bool(s['autoUpdate'], d.autoUpdate)
+  }
+}
+
+/** Only the fields of `patch` that are real preferences, each checked (for changes coming from the settings window). */
+export function sanitizePatch(patch: unknown): Partial<Prefs> {
+  if (!patch || typeof patch !== 'object') return {}
+  const full = sanitizePrefs(patch)
+  const out: Partial<Prefs> = {}
+  for (const k of PREF_KEYS) if (k in (patch as object)) (out as Record<string, unknown>)[k] = full[k]
+  return out
+}

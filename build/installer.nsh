@@ -15,6 +15,9 @@
     ${EndIf}
   ${EndIf}
   DeleteRegKey HKCU "Software\Classes\${CLS}\shell\ExploreMe"
+  ; turning it on may have created these (HKCU has no Drive key by default); only removed when nothing else is there
+  DeleteRegKey /ifempty HKCU "Software\Classes\${CLS}\shell"
+  DeleteRegKey /ifempty HKCU "Software\Classes\${CLS}"
 !macroend
 
 !macro customUnInstall

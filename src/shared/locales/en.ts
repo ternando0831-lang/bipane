@@ -7,5 +7,6 @@ import { main } from './en/main'
 import { page } from './en/page'
 import { pane } from './en/pane'
 import { renderer } from './en/renderer'
+import { settings } from './en/settings'
 
-export const en: Record<string, Phrase> = { ...common, ...pane, ...renderer, ...page, ...main, ...features }
+export const en: Record<string, Phrase> = { ...common, ...pane, ...renderer, ...page, ...main, ...features, ...settings }

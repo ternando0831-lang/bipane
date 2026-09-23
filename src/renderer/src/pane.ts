@@ -8,6 +8,7 @@ import {
   breadcrumbs,
   fileUrl,
   formatDate,
+  formatFileSize,
   formatSize,
   HOME_PATH,
   IMAGE_EXT,
@@ -50,12 +51,14 @@ import {
   VIEW_MODES,
   viewForFolder,
   displayName,
+  feature,
   hideExtensions,
   type ColumnKey,
   type Tab,
   type ViewMode
 } from './state'
 import { pushUndo, redoLabel, undoLabel } from './undo'
+import { keyLabel } from './keys'
 import { batchRenameDialog, type RenamePair } from './rename-dialog'
 import { commonLabel, forgetLabels, LABEL_COLORS, LABEL_HEX, LABEL_NAME, labeledPaths, labelOf, setLabel, type LabelColor } from './labels'
 import { cancelSize, folderSize, onSizeUpdate, requestSize } from './dirsize'
@@ -116,6 +119,8 @@ const CELL: Record<ViewMode, { h: number; minW: number }> = {
   icons: { h: 112, minW: 112 },
   large: { h: 172, minW: 156 }
 }
+/** 設定 → 一覧の見た目 → 行の間隔: 詰める (styles.css `.density-compact`: details 24 / 22, list 22 / 20) */
+const CELL_COMPACT: Partial<Record<ViewMode, number>> = { details: 24, list: 22 }
 /** icon / thumbnail CSS sizes for the grid views */
 const GRID_ICON: Record<'icons' | 'large', { icon: number; thumb: number }> = {
   icons: { icon: 48, thumb: 96 },
@@ -282,7 +287,7 @@ export class PaneView {
       this.viewCache = list.sort((a, b) => (size.get(b) ?? 0) - (size.get(a) ?? 0) || a.name.localeCompare(b.name))
       return this.viewCache
     }
-    this.viewCache = sortEntries(list, t.sortKey, t.sortAsc)
+    this.viewCache = sortEntries(list, t.sortKey, t.sortAsc, settings.foldersFirst)
     return this.viewCache
   }
   get selectedEntries(): Entry[] {
@@ -357,7 +362,7 @@ export class PaneView {
     this.toolLeft.append(
       mkBtn(ICON.back, t('戻る') + '  Alt+←', () => this.back()),
       mkBtn(ICON.fwd, t('進む') + '  Alt+→', () => this.forward()),
-      mkBtn(ICON.up, t('上へ') + '  Backspace', () => this.up()),
+      mkBtn(ICON.up, t('上へ') + '  Alt+↑', () => this.up()),
       mkBtn(ICON.refresh, t('更新') + '  Ctrl+R', () => this.refresh())
     )
     // address box (breadcrumbs / typed path) and, on its right, the search box — Explorer's address row
@@ -461,7 +466,7 @@ export class PaneView {
       case 'ext':
         return typeLabel(e)
       case 'size': {
-        if (!e.isDir) return formatSize(e.size)
+        if (!e.isDir) return formatFileSize(e.size)
         const s = folderSize(e.path)
         return s ? formatSize(s.bytes) + (s.done ? '' : '…') : ''
       }
@@ -495,14 +500,24 @@ export class PaneView {
       const down = this.mouseDownRow
       this.mouseDownRow = null
       if (this.suppressClick || !row || row !== down || e.button !== 0 || e.shiftKey || e.ctrlKey) return
+      if ((e.target as HTMLElement).closest('.chk')) return // the check box only toggles
       const ent = this.entryOf(row)
       if (ent && this.tab.selected.size > 1 && this.tab.selected.has(ent.path)) this.selectOnly(this.view.indexOf(ent))
+      // 設定 → 操作 → シングルクリックで開く
+      if (ent && settings.singleClick && !e.altKey) this.openEntry(ent)
     })
     this.scroller.addEventListener('dblclick', (e) => {
       this.cancelSlowRename()
       if (this.editing) return
       const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
-      if (row) this.openEntry(this.entryOf(row))
+      if (row) {
+        // one click already opened it; the check box is not a place to open from
+        if (!settings.singleClick && !(e.target as HTMLElement).closest('.chk')) this.openEntry(this.entryOf(row))
+        return
+      }
+      // 設定 → 操作: the empty part of the list goes up a folder (not the scrollbar)
+      const r = this.scroller.getBoundingClientRect()
+      if (settings.dblClickUp && !this.isHome && !this.tab.search && e.clientX < r.left + this.scroller.clientWidth) this.up()
     })
     // Explorer: clicking the name of the item that is already the only selection starts renaming it (after the
     // double-click time, so a double-click still opens it)
@@ -714,7 +729,7 @@ export class PaneView {
         { label: t('タブを複製'), action: () => this.openTab(this.tabs[i].path) },
         { label: t('反対側のペインで開く'), action: () => this.host.other(this).openTab(this.tabs[i].path) },
         { separator: true },
-        { label: t('タブを閉じる'), shortcut: 'Ctrl+W', action: () => this.closeTab(i) },
+        { label: t('タブを閉じる'), shortcut: keyLabel('closeTab', 'Ctrl+W'), action: () => this.closeTab(i) },
         { label: t('他のタブを閉じる'), disabled: this.tabs.length < 2, action: () => this.closeOthers(i) }
       ])
     })
@@ -779,11 +794,13 @@ export class PaneView {
   }
 
   // ---------- tabs ----------
-  /** Open `path` in a new tab next to the current one. Resolves once its listing is loaded. */
+  /** Open `path` in a new tab next to the current one (or after the last, 設定 → 起動とウィンドウ). Resolves once
+   *  its listing is loaded. */
   openTab(path: string, activate = true): Promise<boolean> {
     const t = newTab(path, this.tab?.view ?? 'details')
-    this.tabs.splice(this.active + 1, 0, t)
-    if (activate) this.switchTab(this.active + 1)
+    const at = settings.newTabAtEnd ? this.tabs.length : this.active + 1
+    this.tabs.splice(at, 0, t)
+    if (activate) this.switchTab(at)
     else {
       this.renderTabs()
       this.host.persist() // a background tab (middle click, Ctrl+Shift+Enter) is part of the session too
@@ -1201,7 +1218,8 @@ export class PaneView {
     const where = tab && !this.isHome ? baseName(tab.path) : ''
     this.filterInput.placeholder = on ? t('{where} とサブフォルダーを検索（Enter）', { where }) : t('{where} を絞り込み', { where })
     this.filterMode.replaceChildren(svg(on ? ICON.subfolders : ICON.search))
-    this.contentBtn.hidden = !on // 中身も検索 only means something when searching subfolders
+    // 中身も検索 only means something when searching subfolders through the index
+    this.contentBtn.hidden = !on || !feature('indexSearch')
     // while the user is typing in the box, leave the text alone — unless the tab underneath changed
     if (tab && (force || document.activeElement !== this.filterInput)) this.filterInput.value = on ? (tab.search?.query ?? '') : tab.filter
   }
@@ -1233,7 +1251,8 @@ export class PaneView {
       maxResults: 5000,
       includeHidden: settings.showHidden,
       content: this.searchContent,
-      useIndex: !walkAll
+      // 設定 → 機能: Windows' index can be left out (every search walks the folders)
+      useIndex: !walkAll && feature('indexSearch')
     })
   }
   /** 中身も検索: match file contents too (Windows' index only) */
@@ -1392,9 +1411,10 @@ export class PaneView {
   private layout(): { cols: number; cellW: number; cellH: number } {
     const m = this.tab.view
     const w = Math.max(60, this.scroller.clientWidth - 12) // 6px margin each side
-    if (m === 'details') return { cols: 1, cellW: w, cellH: CELL.details.h }
+    const h = settings.density === 'compact' && CELL_COMPACT[m] ? CELL_COMPACT[m] : CELL[m].h
+    if (m === 'details') return { cols: 1, cellW: w, cellH: h }
     const cols = Math.max(1, Math.floor(w / CELL[m].minW))
-    return { cols, cellW: w / cols, cellH: CELL[m].h }
+    return { cols, cellW: w / cols, cellH: h }
   }
 
   // ---------- sort ----------
@@ -1510,7 +1530,9 @@ export class PaneView {
     const dirs = sel.filter((e) => e.isDir)
     const go = (): void => {
       for (const f of files) this.openEntry(f)
-      dirs.slice(1).reverse().forEach((d) => this.openTab(d.path, false)) // each goes right after the current tab: reversed keeps their order
+      // next to the current tab each one lands before the previous: reversed keeps their order (at the end, as is)
+      const rest = dirs.slice(1)
+      for (const d of settings.newTabAtEnd ? rest : rest.reverse()) void this.openTab(d.path, false)
       if (dirs[0]) void this.navigate(dirs[0].path)
     }
     if (files.length > 10) {
@@ -1817,6 +1839,8 @@ export class PaneView {
       if (ctrl) return t.cursor >= 0 ? this.toggle(t.cursor) : undefined
       if (this.typeBuf && performance.now() - this.typeAt < 1000) return this.typeAhead(' ')
       if (t.cursor < 0 && n) this.selectOnly(0)
+      // クイックルック switched off (設定 → 機能): Space selects the focused item, as in Explorer
+      if (!feature('quickLook')) return t.cursor >= 0 ? this.selectOnly(t.cursor) : undefined
       return this.host.quickLook()
     }
     if (k === 'Enter') {
@@ -1837,7 +1861,7 @@ export class PaneView {
       return
     }
     // Explorer's keys: Backspace = back, F5 = refresh, F4 / Alt+D = address bar, F3 / Ctrl+E / Ctrl+F = search
-    if (k === 'Backspace' && !ctrl) return handled(), this.back()
+    if (k === 'Backspace' && !ctrl) return handled(), settings.backspaceUp ? this.up() : this.back()
     if (k === 'F3') return handled(), this.focusFilter()
     if (k === 'F4') return handled(), this.beginPathEdit()
     if (k === 'Escape') {
@@ -1915,6 +1939,13 @@ export class PaneView {
     // typing jumps to the first item whose name starts with what was typed (Explorer's type-ahead)
     if (k.length === 1 && !e.metaKey) {
       handled()
+      // 設定 → 操作 → 入力で絞り込む: the typed text goes to the filter box instead of jumping to a name
+      if (settings.typeToFilter && !this.isHome && !t.searchMode && !t.search) {
+        this.filterInput.focus()
+        this.filterInput.value += k
+        this.filterInput.dispatchEvent(new Event('input'))
+        return
+      }
       this.typeAhead(k)
     }
   }
@@ -1965,7 +1996,8 @@ export class PaneView {
     const ent = row ? this.entryOf(row) : undefined
     // a click on the name of the one selected item may turn into a rename (see the click handler)
     const t = this.tab
-    this.renameCandidate = ent && !e.shiftKey && !e.ctrlKey && t.selected.size === 1 && t.selected.has(ent.path) ? ent.path : null
+    this.renameCandidate =
+      ent && !settings.singleClick && !e.shiftKey && !e.ctrlKey && t.selected.size === 1 && t.selected.has(ent.path) ? ent.path : null
     if (!ent) {
       // the scrollbar lives inside the scroller's box: a press on it must not start a rubber band
       const r = this.scroller.getBoundingClientRect()
@@ -1978,6 +2010,12 @@ export class PaneView {
       return
     }
     const i = this.view.indexOf(ent)
+    // 項目チェック ボックス: adds / removes that one item, like Ctrl+click
+    if ((e.target as HTMLElement).closest('.chk')) {
+      this.renameCandidate = null
+      this.toggle(i)
+      return
+    }
     if (e.shiftKey) this.selectRange(i)
     else if (e.ctrlKey) this.toggle(i)
     else if (!this.tab.selected.has(ent.path)) this.selectOnly(i)
@@ -2123,30 +2161,38 @@ export class PaneView {
       { separator: true },
       ...(dual
         ? [
-            { label: t('反対側へコピー'), icon: G.toOtherCopy, shortcut: 'Shift+F5', action: () => void this.transferToOther('copy') },
-            { label: t('反対側へ移動'), icon: G.toOtherMove, shortcut: 'Shift+F6', action: () => void this.transferToOther('move') }
+            { label: t('反対側へコピー'), icon: G.toOtherCopy, shortcut: keyLabel('toOtherCopy', 'Shift+F5'), action: () => void this.transferToOther('copy') },
+            { label: t('反対側へ移動'), icon: G.toOtherMove, shortcut: keyLabel('toOtherMove', 'Shift+F6'), action: () => void this.transferToOther('move') }
           ]
         : []),
-      {
-        label: sel.every((e) => inTray(e.path)) ? t('仮置きから外す') : t('仮置きに入れる'),
-        icon: G.tray,
-        shortcut: 'Ctrl+S',
-        action: () => this.host.trayToggle(this.selectedPaths)
-      },
-      (() => {
-        // カラーラベル: one dot per color; the current one again takes it off
-        const paths = this.selectedPaths
-        const cur = commonLabel(paths)
-        return {
-          label: t('ラベル'),
-          swatches: LABEL_COLORS.map((c) => ({
-            color: LABEL_HEX[c],
-            title: cur === c ? t('ラベルを外す') : LABEL_NAME[c],
-            on: cur === c,
-            action: () => setLabel(paths, cur === c ? null : c)
-          }))
-        }
-      })(),
+      ...(feature('tray')
+        ? [
+            {
+              label: sel.every((e) => inTray(e.path)) ? t('仮置きから外す') : t('仮置きに入れる'),
+              icon: G.tray,
+              shortcut: keyLabel('tray', 'Ctrl+S'),
+              action: () => this.host.trayToggle(this.selectedPaths)
+            }
+          ]
+        : []),
+      ...(feature('labels')
+        ? [
+            (() => {
+              // カラーラベル: one dot per color; the current one again takes it off
+              const paths = this.selectedPaths
+              const cur = commonLabel(paths)
+              return {
+                label: t('ラベル'),
+                swatches: LABEL_COLORS.map((c) => ({
+                  color: LABEL_HEX[c],
+                  title: cur === c ? t('ラベルを外す') : LABEL_NAME[c],
+                  on: cur === c,
+                  action: () => setLabel(paths, cur === c ? null : c)
+                }))
+              }
+            })()
+          ]
+        : []),
       ...(one && one.isDir
         ? [{ label: isFavorite(one.path) ? t('ピン留めを外す') : t('ナビゲーションにピン留め'), icon: G.star, action: () => this.host.toggleFavorite(one.path) }]
         : []),
@@ -2170,11 +2216,11 @@ export class PaneView {
             ...(dual ? [{ label: t('反対側のペインに展開'), icon: G.zip, action: () => void this.unzipSelected(true) }] : [])
           ]
         : []),
-      ...(sel.some((e) => e.isDir) ? [{ label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: 'Alt+S', action: () => this.computeSelectedSizes() }] : []),
-      { label: t('パスのコピー'), icon: G.link, shortcut: 'Ctrl+Shift+C', action: () => void api.shell.copyText(this.selectedPaths.join('\r\n')) },
+      ...(sel.some((e) => e.isDir) ? [{ label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: keyLabel('size', 'Alt+S'), action: () => this.computeSelectedSizes() }] : []),
+      { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), action: () => void api.shell.copyText(this.selectedPaths.join('\r\n')) },
       ...(one && one.isDir ? [{ label: t('ターミナルで開く'), icon: G.terminal, action: () => void api.shell.openTerminal(one.path) }] : []),
-      { label: t('完全に削除'), icon: G.delete, shortcut: 'Shift+Delete', danger: true, action: () => void this.deleteSelected(true) },
-      { label: t('プロパティ'), icon: G.properties, shortcut: 'Alt+Enter', action: () => this.showProperties() },
+      { label: t('完全に削除'), icon: G.delete, shortcut: keyLabel('deletePermanent', 'Shift+Delete'), danger: true, action: () => void this.deleteSelected(true) },
+      { label: t('プロパティ'), icon: G.properties, shortcut: keyLabel('properties', 'Alt+Enter'), action: () => this.showProperties() },
       { separator: true },
       { label: t('その他のオプションを確認'), icon: G.moreOptions, shortcut: 'Shift+F10', action: () => void this.showNativeMenu(x, y, false) }
     ]
@@ -2191,20 +2237,22 @@ export class PaneView {
       [
         ...[...VIEW_MODES].reverse().map((m) => ({ label: VIEW_LABEL[m], icon: G[m], checked: tab.view === m ? true : undefined, action: () => this.setView(m) })),
         { separator: true },
-        { label: t('新しいフォルダー'), icon: G.newFolder, shortcut: 'Ctrl+Shift+N', action: () => void this.createFolder() },
+        { label: t('新しいフォルダー'), icon: G.newFolder, shortcut: keyLabel('newFolder', 'Ctrl+Shift+N'), action: () => void this.createFolder() },
         { label: t('新しいテキスト ドキュメント'), icon: G.newFile, action: () => void this.createFile() },
         { separator: true },
-        { label: u ? t('元に戻す: {label}', { label: u }) : t('元に戻す'), icon: G.undo, shortcut: 'Ctrl+Z', disabled: !u, action: () => this.host.undo() },
-        { label: r ? t('やり直す: {label}', { label: r }) : t('やり直す'), icon: G.redo, shortcut: 'Ctrl+Y', disabled: !r, action: () => this.host.redo() },
+        { label: u ? t('元に戻す: {label}', { label: u }) : t('元に戻す'), icon: G.undo, shortcut: keyLabel('undo', 'Ctrl+Z'), disabled: !u, action: () => this.host.undo() },
+        { label: r ? t('やり直す: {label}', { label: r }) : t('やり直す'), icon: G.redo, shortcut: keyLabel('redo', 'Ctrl+Y'), disabled: !r, action: () => this.host.redo() },
         { separator: true },
-        { label: t('最新の情報に更新'), icon: G.refresh, shortcut: 'F5', action: () => void this.refresh() },
-        { label: t('隠しファイル'), icon: G.hidden, checked: settings.showHidden, shortcut: 'Ctrl+H', action: () => this.host.setShowHidden(!settings.showHidden) },
-        { label: isFavorite(p) ? t('ピン留めを外す') : t('ナビゲーションにピン留め'), icon: G.star, shortcut: 'Ctrl+D', action: () => this.host.toggleFavorite(p) },
-        { label: t('ペインの同期ナビゲーション'), icon: G.link, checked: settings.syncNav, shortcut: 'Ctrl+Shift+S', action: () => this.host.setSyncNav(!settings.syncNav) },
+        { label: t('最新の情報に更新'), icon: G.refresh, shortcut: keyLabel('refresh', 'F5'), action: () => void this.refresh() },
+        { label: t('隠しファイル'), icon: G.hidden, checked: settings.showHidden, shortcut: keyLabel('hidden', 'Ctrl+H'), action: () => this.host.setShowHidden(!settings.showHidden) },
+        { label: isFavorite(p) ? t('ピン留めを外す') : t('ナビゲーションにピン留め'), icon: G.star, shortcut: keyLabel('pin', 'Ctrl+D'), action: () => this.host.toggleFavorite(p) },
+        ...(feature('syncNav')
+          ? [{ label: t('ペインの同期ナビゲーション'), icon: G.link, checked: settings.syncNav, shortcut: keyLabel('sync', 'Ctrl+Shift+S'), action: () => this.host.setSyncNav(!settings.syncNav) }]
+          : []),
         { label: t('パスのコピー'), icon: G.link, action: () => void api.shell.copyText(p) },
-        { label: t('ターミナルで開く'), icon: G.terminal, shortcut: 'Ctrl+`', action: () => void api.shell.openTerminal(p) },
+        { label: t('ターミナルで開く'), icon: G.terminal, shortcut: keyLabel('terminal', 'Ctrl+`'), action: () => void api.shell.openTerminal(p) },
         { label: t('エクスプローラーで開く'), icon: G.explorer, action: () => void api.shell.openInExplorer(p) },
-        { label: t('プロパティ'), icon: G.properties, shortcut: 'Alt+Enter', action: () => void api.shell.properties([p]) },
+        { label: t('プロパティ'), icon: G.properties, shortcut: keyLabel('properties', 'Alt+Enter'), action: () => void api.shell.properties([p]) },
         { separator: true },
         { label: t('その他のオプションを確認'), icon: G.moreOptions, shortcut: 'Shift+F10', action: () => void this.showNativeMenu(x, y, false, true) }
       ],
@@ -2424,7 +2472,9 @@ export class PaneView {
       const size = GRID_ICON[t.view]
       const thumb = h('div', 'thumb')
       thumb.append(iconEl(e, size.icon))
-      if (!e.isDir) {
+      if (settings.checkboxes) row.append(h('span', 'chk'))
+      // 設定 → 機能 → サムネイル off: icons only (Explorer's 「常にアイコンを表示し、縮小版は表示しない」)
+      if (!e.isDir && feature('thumbnails')) {
         // fades in when it arrives later; one already cached shows at once (fading every row in again while
         // scrolling flickers)
         const put = (url: string, fade = true): void => {
@@ -2448,6 +2498,7 @@ export class PaneView {
       return row
     }
     const nameCell = h('div', 'col col-name', {}, iconEl(e), h('span', 'name', {}, displayName(e)))
+    if (settings.checkboxes) nameCell.prepend(h('span', 'chk'))
     this.cloudBadge(nameCell, e)
     if (t.search && t.view === 'details') {
       const rel = parentOf(e.path)?.slice(t.path.length).replace(/^\\/, '') ?? ''
@@ -2467,7 +2518,12 @@ export class PaneView {
 
   /** What a row's layout depends on: a row built for another layout is rebuilt. */
   private rowLayoutSig(tab: Tab): string {
-    return (tab.view === 'details' ? columnSig() : tab.view) + (hideExtensions() ? '|noext' : '')
+    return (
+      (tab.view === 'details' ? columnSig() : tab.view) +
+      (hideExtensions() ? '|noext' : '') +
+      // 設定 → 一覧の見た目 / 機能: what the cells show
+      `|${settings.sizeFormat}|${settings.dateFormat}|${settings.checkboxes ? 'chk' : ''}|${feature('thumbnails') ? 'th' : ''}`
+    )
   }
   /** OneDrive (cloud files) status after the name, like Explorer's 状態 column: online-only, on this device, always kept. */
   private cloudBadge(into: HTMLElement, e: Entry): void {

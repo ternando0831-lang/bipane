@@ -1,0 +1,770 @@
+// 設定 window (settings.html): categories on the left, setting cards on the right, a search over all of them, every
+// change applied at once (no OK / Cancel). The preferences belong to the main window; this page shows its snapshots
+// and sends changes (api.prefs, relayed by the main process).
+// first: the UI language is fixed before any other module builds its labels
+import { applyStaticText, langSetting } from '../lang'
+import { t } from '@shared/i18n'
+import type { UpdateState } from '@shared/types'
+import '../styles.css'
+import './settings.css'
+import { api } from '../api'
+import { commandList, type Command, type CommandContext } from '../commands'
+import { confirm } from '../dialog'
+import { assignable, comboOf, sameCombo } from '../keys'
+import { FEATURE_KEYS, sanitizePrefs, type FeatureKey, type Prefs } from '../prefs'
+
+applyStaticText()
+document.title = `${t('設定')} - Explore Me`
+
+// ---------------------------------------------------------------- window: theme, accent, Mica
+let prefs: Prefs | null = null
+let systemDark = matchMedia('(prefers-color-scheme: dark)').matches
+function applyTheme(): void {
+  const theme = prefs?.theme ?? 'system'
+  document.documentElement.dataset['theme'] = theme === 'dark' || (theme === 'system' && systemDark) ? 'dark' : 'light'
+}
+void api.win.systemDark().then((d) => {
+  systemDark = d
+  applyTheme()
+})
+api.win.onSystemTheme((d) => {
+  systemDark = d
+  applyTheme()
+})
+const setAccent = (c: string): void => {
+  if (/^#[0-9a-f]{6}$/i.test(c)) document.documentElement.style.setProperty('--sys-accent', c)
+}
+void api.win.accent().then(setAccent)
+api.win.onAccent(setAccent)
+void api.win.hasMica().then((on) => document.documentElement.classList.toggle('no-mica', !on))
+
+// ---------------------------------------------------------------- building blocks
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag)
+  if (cls) e.className = cls
+  if (text !== undefined) e.textContent = text
+  return e
+}
+function icon(d: string, size = 16): SVGSVGElement {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  s.setAttribute('viewBox', '0 0 16 16')
+  s.setAttribute('width', String(size))
+  s.setAttribute('height', String(size))
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  p.setAttribute('d', d)
+  s.append(p)
+  return s
+}
+
+/** Send a change to the main window; the page shows it at once and the next snapshot confirms it. */
+function update(patch: Partial<Prefs>): void {
+  if (!prefs) return
+  prefs = { ...prefs, ...patch }
+  api.prefs.set(patch)
+  syncAll()
+}
+const setFeature = (k: FeatureKey, on: boolean): void => update({ features: { ...prefs!.features, [k]: on } })
+
+/** Controls re-read the preferences through these after every change (theirs or the main window's). */
+const syncers: Array<(p: Prefs) => void> = []
+function syncAll(): void {
+  if (!prefs) return
+  for (const s of syncers) s(prefs)
+  applyTheme()
+}
+
+/** Windows 11 toggle switch with its オン / オフ text. */
+function toggle(get: (p: Prefs) => boolean, set: (on: boolean) => void, disabled?: (p: Prefs) => boolean): HTMLElement {
+  const wrap = el('label', 's-toggle')
+  const text = el('span', 's-toggle-text')
+  const input = el('input')
+  input.type = 'checkbox'
+  input.setAttribute('role', 'switch')
+  const track = el('span', 's-toggle-track')
+  wrap.append(text, input, track)
+  input.addEventListener('change', () => set(input.checked))
+  syncers.push((p) => {
+    input.checked = get(p)
+    input.disabled = disabled?.(p) ?? false
+    text.textContent = input.checked ? t('オン') : t('オフ')
+  })
+  return wrap
+}
+
+function select<T extends string>(options: Array<[T, string]>, get: (p: Prefs) => T, set: (v: T) => void): HTMLElement {
+  const s = el('select', 's-select')
+  for (const [value, label] of options) {
+    const o = el('option', '', label)
+    o.value = value
+    s.append(o)
+  }
+  s.addEventListener('change', () => set(s.value as T))
+  syncers.push((p) => (s.value = get(p)))
+  return s
+}
+
+interface CardOpts {
+  title: string
+  desc?: string
+  /** extra words the search matches */
+  keywords?: string
+  control?: HTMLElement
+  /** shown only while this holds */
+  when?: (p: Prefs) => boolean
+  /** a block under the title row (radio lists, the shortcut table) */
+  body?: HTMLElement
+}
+function card(o: CardOpts): HTMLElement {
+  const c = el('div', 's-card')
+  const row = el('div', 's-card-row')
+  const text = el('div', 's-card-text')
+  text.append(el('div', 's-card-title', o.title))
+  if (o.desc) text.append(el('div', 's-card-desc', o.desc))
+  row.append(text)
+  if (o.control) {
+    const ctl = el('div', 's-card-ctl')
+    ctl.append(o.control)
+    row.append(ctl)
+  }
+  c.append(row)
+  if (o.body) c.append(o.body)
+  c.dataset['search'] = [o.title, o.desc ?? '', o.keywords ?? ''].join(' ').toLowerCase()
+  if (o.when) syncers.push((p) => (c.hidden = !o.when!(p)))
+  return c
+}
+function group(title: string): HTMLElement {
+  return el('h2', 's-group', title)
+}
+
+// ---------------------------------------------------------------- sections
+interface Section {
+  id: string
+  title: string
+  icon: string
+  build(into: HTMLElement): void
+}
+
+const ICONS = {
+  general: 'M6.63 2.88L6.9 1.09L9.1 1.09L9.37 2.88L10.65 3.41L12.11 2.34L13.66 3.89L12.59 5.35L13.12 6.63L14.91 6.9L14.91 9.1L13.12 9.37L12.59 10.65L13.66 12.11L12.11 13.66L10.65 12.59L9.37 13.12L9.1 14.91L6.9 14.91L6.63 13.12L5.35 12.59L3.89 13.66L2.34 12.11L3.41 10.65L2.88 9.37L1.09 9.1L1.09 6.9L2.88 6.63L3.41 5.35L2.34 3.89L3.89 2.34L5.35 3.41ZM10.2 8a2.2 2.2 0 1 1-4.4 0 2.2 2.2 0 0 1 4.4 0Z',
+  startup: 'M1.5 3.5h13v10h-13zM1.5 6h13M4 4.75h.01M6 4.75h.01',
+  list: 'M5.5 4h9M5.5 8h9M5.5 12h9M2 4h1M2 8h1M2 12h1',
+  behavior: 'M4 1.5v10l2.8-2.6 1.9 4.6 1.8-.8-1.9-4.5h3.9z',
+  features: 'M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z',
+  keys: 'M1.5 4h13v8.5h-13zM4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 10h6',
+  about: 'M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM8 7.5V11M8 5h.01'
+}
+
+const sections: Section[] = [
+  {
+    id: 'general',
+    title: t('全般'),
+    icon: ICONS.general,
+    build(into) {
+      into.append(
+        card({
+          title: t('テーマ'),
+          desc: t('Windows の設定に合わせるか、ライト／ダークに固定します（Ctrl+Shift+L でも切り替え）'),
+          keywords: 'theme dark light',
+          control: select(
+            [
+              ['system', t('Windows の設定に合わせる')],
+              ['light', t('ライト')],
+              ['dark', t('ダーク')]
+            ],
+            (p) => p.theme,
+            (v) => update({ theme: v })
+          )
+        }),
+        card({
+          title: t('言語 / Language'),
+          desc: t('変更すると、開いているウィンドウを読み込み直します（タブはそのまま）'),
+          keywords: 'language 言語 english 日本語',
+          control: select(
+            [
+              ['auto', t('Windows の表示言語に合わせる')],
+              ['ja', '日本語'],
+              ['en', 'English']
+            ],
+            (p) => p.lang,
+            (v) => update({ lang: v })
+          )
+        }),
+        group(t('既定のアプリ')),
+        defaultFmCard()
+      )
+    }
+  },
+  {
+    id: 'startup',
+    title: t('起動とウィンドウ'),
+    icon: ICONS.startup,
+    build(into) {
+      const folder = el('div', 's-folder')
+      const input = el('input', 's-input')
+      input.type = 'text'
+      input.spellcheck = false
+      input.placeholder = 'C:\\Users\\…'
+      const browse = el('button', 's-button', t('参照…'))
+      folder.append(input, browse)
+      input.addEventListener('change', () => update({ startupFolder: input.value.trim() }))
+      browse.addEventListener('click', () =>
+        void api.prefs.pickFolder().then((p) => {
+          if (p) update({ startupFolder: p })
+        })
+      )
+      syncers.push((p) => {
+        if (document.activeElement !== input) input.value = p.startupFolder
+      })
+      into.append(
+        card({
+          title: t('起動時に開くもの'),
+          desc: t('アプリを起動したときに、左右のペインに何を開くか'),
+          keywords: 'startup',
+          control: select(
+            [
+              ['home', t('ホーム画面')],
+              ['restore', t('前回のタブ')],
+              ['folder', t('指定したフォルダー')]
+            ],
+            (p) => p.startup,
+            (v) => update({ startup: v })
+          )
+        }),
+        card({
+          title: t('起動時に開くフォルダー'),
+          desc: t('左のペインに開きます（右のペインはホーム画面）。見つからないときはホーム画面になります'),
+          control: folder,
+          when: (p) => p.startup === 'folder'
+        }),
+        card({
+          title: t('起動時の画面'),
+          desc: t('2 画面で始めるか 1 画面で始めるか（Ctrl+Shift+D でいつでも切り替え）'),
+          keywords: 'layout single dual pane',
+          control: select(
+            [
+              ['last', t('前回と同じ')],
+              ['dual', t('2 画面')],
+              ['single', t('1 画面')]
+            ],
+            (p) => p.startupLayout,
+            (v) => update({ startupLayout: v })
+          )
+        }),
+        card({
+          title: t('新しいタブを開く位置'),
+          desc: t('Ctrl+T・中クリック・「新しいタブで開く」で開くタブ'),
+          keywords: 'tab',
+          control: select(
+            [
+              ['next', t('今のタブの右')],
+              ['end', t('いちばん右')]
+            ],
+            (p) => (p.newTabAtEnd ? 'end' : 'next'),
+            (v) => update({ newTabAtEnd: v === 'end' })
+          )
+        })
+      )
+    }
+  },
+  {
+    id: 'list',
+    title: t('一覧の見た目'),
+    icon: ICONS.list,
+    build(into) {
+      into.append(
+        card({
+          title: t('隠しファイルを表示する'),
+          desc: t('Ctrl+H でも切り替えられます。Windows の保護されたファイルは表示しません'),
+          keywords: 'hidden',
+          control: toggle(
+            (p) => p.showHidden,
+            (on) => update({ showHidden: on })
+          )
+        }),
+        card({
+          title: t('ファイル名の拡張子'),
+          desc: t('名前の変更では、表示しない設定でも拡張子を編集できます'),
+          keywords: 'extension',
+          control: select(
+            [
+              ['auto', t('エクスプローラーの設定に合わせる')],
+              ['show', t('常に表示する')],
+              ['hide', t('表示しない')]
+            ],
+            (p) => p.extensions,
+            (v) => update({ extensions: v })
+          )
+        }),
+        card({
+          title: t('行の間隔'),
+          desc: t('詳細表示と一覧表示の行の高さ'),
+          keywords: 'density compact',
+          control: select(
+            [
+              ['normal', t('標準')],
+              ['compact', t('詰める')]
+            ],
+            (p) => p.density,
+            (v) => update({ density: v })
+          )
+        }),
+        card({
+          title: t('フォルダーを先頭に並べる'),
+          desc: t('オフにすると、並べ替えの順にファイルと混ぜて並べます'),
+          keywords: 'sort folders first',
+          control: toggle(
+            (p) => p.foldersFirst,
+            (on) => update({ foldersFirst: on })
+          )
+        }),
+        card({
+          title: t('サイズの表示'),
+          desc: t('サイズ列のファイルの大きさ（フォルダーの合計は常に読みやすい単位）'),
+          keywords: 'size kb',
+          control: select(
+            [
+              ['auto', t('読みやすい単位（2.4 MB）')],
+              ['kb', t('エクスプローラーと同じ（2,458 KB）')]
+            ],
+            (p) => p.sizeFormat,
+            (v) => update({ sizeFormat: v })
+          )
+        }),
+        card({
+          title: t('日付の表示'),
+          desc: t('更新日時・作成日時の列とプレビュー'),
+          keywords: 'date time',
+          control: select(
+            [
+              ['full', t('日付と時刻（2026/09/23 6:09）')],
+              ['relative', t('今日・昨日は短く（今日 6:09）')]
+            ],
+            (p) => p.dateFormat,
+            (v) => update({ dateFormat: v })
+          )
+        }),
+        card({
+          title: t('項目チェック ボックス'),
+          desc: t('項目にチェック ボックスを出して、マウスだけで複数の項目を選べるようにします'),
+          keywords: 'checkbox select',
+          control: toggle(
+            (p) => p.checkboxes,
+            (on) => update({ checkboxes: on })
+          )
+        })
+      )
+    }
+  },
+  {
+    id: 'behavior',
+    title: t('操作'),
+    icon: ICONS.behavior,
+    build(into) {
+      into.append(
+        card({
+          title: t('ごみ箱に移動する前に確認する'),
+          desc: t('完全に削除（Shift+Delete）するときは、この設定にかかわらず確認します'),
+          keywords: 'delete recycle confirm',
+          control: toggle(
+            (p) => p.confirmTrash,
+            (on) => update({ confirmTrash: on })
+          )
+        }),
+        card({
+          title: t('シングルクリックで開く'),
+          desc: t('クリックでフォルダーやファイルを開きます。選ぶときは Ctrl か Shift を押しながらクリック'),
+          keywords: 'single click open',
+          control: toggle(
+            (p) => p.singleClick,
+            (on) => update({ singleClick: on })
+          )
+        }),
+        card({
+          title: t('空いているところのダブルクリックで上のフォルダーへ'),
+          desc: t('一覧の項目がない部分をダブルクリックすると、ひとつ上のフォルダーに移動します'),
+          keywords: 'double click up parent',
+          control: toggle(
+            (p) => p.dblClickUp,
+            (on) => update({ dblClickUp: on })
+          )
+        }),
+        card({
+          title: t('Backspace キー'),
+          desc: t('エクスプローラーでは「戻る」です'),
+          keywords: 'backspace back up',
+          control: select(
+            [
+              ['back', t('戻る')],
+              ['up', t('上のフォルダーへ')]
+            ],
+            (p) => (p.backspaceUp ? 'up' : 'back'),
+            (v) => update({ backspaceUp: v === 'up' })
+          )
+        }),
+        card({
+          title: t('一覧で文字を入力したとき'),
+          desc: t('エクスプローラーでは、その文字で始まる項目に移動します'),
+          keywords: 'type ahead filter',
+          control: select(
+            [
+              ['jump', t('その文字で始まる項目へ移動')],
+              ['filter', t('絞り込み欄に入力する')]
+            ],
+            (p) => (p.typeToFilter ? 'filter' : 'jump'),
+            (v) => update({ typeToFilter: v === 'filter' })
+          )
+        })
+      )
+    }
+  },
+  {
+    id: 'features',
+    title: t('機能'),
+    icon: ICONS.features,
+    build(into) {
+      into.append(el('p', 's-lead', t('使わない機能はオフにすると、キー・メニュー・コマンドパレット・ナビゲーションから消えます。')))
+      const FEATURES: Record<FeatureKey, [string, string]> = {
+        quickLook: [t('クイックルック'), t('Space で大きなプレビュー。オフにすると Space は項目の選択になります')],
+        palette: [t('コマンドパレット'), t('Ctrl+K で操作・タブ・フォルダーを名前で探して実行')],
+        labels: [t('カラーラベル'), t('項目に色を付けて、ナビゲーションから色ごとに一覧できます')],
+        workspaces: [t('ワークスペース'), t('開いているタブ一式に名前を付けて保存し、あとで丸ごと開き直せます')],
+        tray: [t('仮置き'), t('Ctrl+S で項目を集めておき、あとでまとめて移動・コピーできます')],
+        syncNav: [t('同期ナビゲーション'), t('2 画面で、片方のフォルダー移動に反対側を追従させます（Ctrl+Shift+S）')],
+        usage: [t('容量の内訳'), t('フォルダーの中身を、占めている容量の大きい順に並べます')],
+        flat: [t('フラット表示'), t('サブフォルダーの中のファイルも 1 つの一覧にまとめて表示します')],
+        indexSearch: [t('Windows のインデックスで検索'), t('対象の場所はすぐに見つかり、ファイルの中身も検索できます。オフにすると毎回フォルダーをたどります')],
+        thumbnails: [t('サムネイル'), t('中／大アイコンで、画像や動画の縮小版を表示します。オフにするとアイコンだけ')]
+      }
+      for (const k of FEATURE_KEYS) {
+        const [title, desc] = FEATURES[k]
+        into.append(card({ title, desc, keywords: k, control: toggle((p) => p.features[k] !== false, (on) => setFeature(k, on)) }))
+      }
+    }
+  },
+  {
+    id: 'keys',
+    title: t('ショートカット'),
+    icon: ICONS.keys,
+    build: buildShortcuts
+  },
+  {
+    id: 'about',
+    title: t('バージョン情報'),
+    icon: ICONS.about,
+    build: buildAbout
+  }
+]
+
+// ---------------------------------------------------------------- 既定のファイラー (the registry, not a preference)
+function defaultFmCard(): HTMLElement {
+  const wrap = el('label', 's-toggle')
+  const text = el('span', 's-toggle-text')
+  const input = el('input')
+  input.type = 'checkbox'
+  input.setAttribute('role', 'switch')
+  const track = el('span', 's-toggle-track')
+  wrap.append(text, input, track)
+  const note = el('div', 's-card-note')
+  const show = (on: boolean): void => {
+    input.checked = on
+    text.textContent = on ? t('オン') : t('オフ')
+  }
+  void api.app.isDefaultFileManager().then(show)
+  input.addEventListener('change', () => {
+    const on = input.checked
+    input.disabled = true
+    note.textContent = ''
+    void api.app
+      .setDefaultFileManager(on)
+      .then(() => {
+        show(on)
+        note.textContent = on ? t('フォルダーを Explore Me で開くようにしました') : t('フォルダーをエクスプローラーで開くように戻しました')
+      })
+      .catch((err: Error) => {
+        void api.app.isDefaultFileManager().then(show)
+        note.textContent = `${t('既定のファイラーを変更できませんでした')}: ${err.message}`
+      })
+      .finally(() => (input.disabled = false))
+  })
+  const c = card({
+    title: t('フォルダーを Explore Me で開く'),
+    desc: t('デスクトップ・スタート・ほかのアプリから開いたフォルダーも Explore Me で開きます。エクスプローラーは右クリックの「エクスプローラーで開く」から使えます'),
+    keywords: 'default file manager explorer',
+    control: wrap
+  })
+  c.append(note)
+  return c
+}
+
+// ---------------------------------------------------------------- ショートカット
+/** The command list with no window behind it: only ids, labels and default keys are read here. */
+function commands(): Command[] {
+  const noop = new Proxy({}, { get: () => () => undefined }) as CommandContext
+  return commandList(noop)
+}
+const effectiveKey = (cmd: Command, p: Prefs): string => (cmd.id in p.keymap ? p.keymap[cmd.id] : (cmd.shortcut ?? ''))
+
+function buildShortcuts(into: HTMLElement): void {
+  const cmds = commands()
+  const head = el('div', 's-keys-head')
+  head.append(el('p', 's-lead', t('変えたい操作の「変更」を押してから、新しいキーを押します（Esc でやめる）。')))
+  const resetAll = el('button', 's-button', t('すべて既定に戻す'))
+  resetAll.addEventListener(
+    'click',
+    () =>
+      void confirm(t('すべて既定に戻す'), t('変更したショートカットをすべて既定のキーに戻しますか？'), t('戻す')).then((ok) => {
+        if (ok) update({ keymap: {} })
+      })
+  )
+  syncers.push((p) => (resetAll.disabled = !Object.keys(p.keymap).length))
+  head.append(resetAll)
+  into.append(head)
+  const table = el('div', 's-keys')
+  let recording: { id: string; chip: HTMLElement; stop: () => void } | null = null
+  for (const cmd of cmds) {
+    const label = cmd.label ?? t(cmd.key)
+    const row = el('div', 's-key-row')
+    row.dataset['search'] = `${label} ${cmd.id}`.toLowerCase()
+    const name = el('div', 's-key-name', label)
+    const chip = el('kbd', 's-key-chip')
+    const change = el('button', 's-button small', t('変更'))
+    const clear = el('button', 's-icon-button', '')
+    clear.title = t('キーを外す')
+    clear.append(icon('M4 4l8 8M12 4l-8 8', 12))
+    const reset = el('button', 's-icon-button', '')
+    reset.title = t('既定に戻す')
+    reset.append(icon('M3 8a5 5 0 1 0 1.5-3.6M3 2.5v2.5h2.5', 14))
+    row.append(name, chip, change, clear, reset)
+    table.append(row)
+    syncers.push((p) => {
+      const key = effectiveKey(cmd, p)
+      if (recording?.id !== cmd.id) chip.textContent = key || t('なし')
+      chip.classList.toggle('none', !key)
+      row.classList.toggle('changed', cmd.id in p.keymap)
+      reset.hidden = !(cmd.id in p.keymap)
+      clear.hidden = !key
+      row.classList.toggle('off', !!cmd.feature && p.features[cmd.feature] === false)
+    })
+    clear.addEventListener('click', () => update({ keymap: { ...prefs!.keymap, [cmd.id]: '' } }))
+    reset.addEventListener('click', () => {
+      const next = { ...prefs!.keymap }
+      delete next[cmd.id]
+      update({ keymap: next })
+    })
+    change.addEventListener('click', () => {
+      recording?.stop()
+      chip.textContent = t('キーを押してください…')
+      chip.classList.add('recording')
+      const onKey = (e: KeyboardEvent): void => {
+        e.preventDefault()
+        e.stopPropagation()
+        if (e.key === 'Escape') return stop()
+        const combo = comboOf(e)
+        if (!combo) return
+        if (!assignable(combo)) {
+          chip.textContent = t('Ctrl か Alt と組み合わせるか、F キーなどを使ってください')
+          return
+        }
+        stop()
+        void assign(cmd, combo)
+      }
+      const stop = (): void => {
+        window.removeEventListener('keydown', onKey, true)
+        chip.classList.remove('recording')
+        recording = null
+        syncAll()
+      }
+      recording = { id: cmd.id, chip, stop }
+      window.addEventListener('keydown', onKey, true)
+    })
+  }
+  into.append(table)
+
+  /** Give `cmd` the key; a command that has it now loses it (after asking). */
+  async function assign(cmd: Command, combo: string): Promise<void> {
+    const p = prefs!
+    const other = cmds.find((c) => c.id !== cmd.id && sameCombo(effectiveKey(c, p), combo))
+    const next = { ...p.keymap, [cmd.id]: combo }
+    if (other) {
+      const ok = await confirm(
+        t('キーが重なっています'),
+        t('{key} は「{name}」に割り当てられています。「{target}」に付け替えますか？', { key: combo, name: other.label ?? t(other.key), target: cmd.label ?? t(cmd.key) }),
+        t('付け替える')
+      )
+      if (!ok) return
+      next[other.id] = ''
+    }
+    // the default key again: no entry needed
+    if (sameCombo(combo, cmd.shortcut ?? '') && !other) delete next[cmd.id]
+    update({ keymap: next })
+  }
+}
+
+// ---------------------------------------------------------------- バージョン情報
+function updateText(s: UpdateState): string {
+  switch (s.status) {
+    case 'unavailable':
+      return t('この版は自動更新に対応していません（開発版・フォルダー版）')
+    case 'idle':
+      return ''
+    case 'checking':
+      return t('更新を確認しています…')
+    case 'latest':
+      return t('最新の状態です')
+    case 'downloading':
+      return s.version ? t('バージョン {version} をダウンロードしています（{percent}%）', { version: s.version, percent: s.percent ?? 0 }) : t('ダウンロードしています…')
+    case 'ready':
+      return t('バージョン {version} の準備ができました。終了すると更新されます', { version: s.version })
+    case 'error':
+      return t('更新を確認できませんでした: {message}', { message: s.message })
+  }
+}
+
+function buildAbout(into: HTMLElement): void {
+  const hero = el('div', 's-card s-about')
+  const brand = document.querySelector('.s-brand')!.cloneNode(true) as SVGElement
+  brand.setAttribute('class', 's-about-icon')
+  const text = el('div', 's-card-text')
+  text.append(el('div', 's-about-name', 'Explore Me'))
+  const ver = el('div', 's-card-desc', '')
+  text.append(ver, el('div', 's-card-desc', t('Windows のための、タブと 2 画面のファイラー')))
+  hero.append(brand, text)
+  hero.dataset['search'] = 'explore me version バージョン'
+  void api.app.version().then((v) => (ver.textContent = t('バージョン {version}', { version: v })))
+
+  const status = el('div', 's-card-note', '')
+  const check = el('button', 's-button', t('今すぐ確認'))
+  const updates = card({
+    title: t('アプリの更新'),
+    desc: t('新しいバージョンは裏でダウンロードし、アプリを終了したときに更新します'),
+    keywords: 'update',
+    control: check
+  })
+  const auto = card({
+    title: t('起動時に更新を確認する'),
+    keywords: 'update auto',
+    control: toggle(
+      (p) => p.autoUpdate,
+      (on) => update({ autoUpdate: on }),
+      () => unavailable
+    )
+  })
+  updates.append(status)
+  let unavailable = false
+  const show = (s: UpdateState): void => {
+    unavailable = s.status === 'unavailable'
+    check.disabled = unavailable || s.status === 'checking' || s.status === 'downloading'
+    status.textContent = updateText(s)
+    syncAll()
+  }
+  void api.app.updateState().then(show)
+  api.app.onUpdateState(show)
+  check.addEventListener('click', () => void api.app.checkForUpdates().then(show))
+  into.append(hero, updates, auto)
+}
+
+// ---------------------------------------------------------------- layout: nav, pages, search
+const nav = document.getElementById('s-nav-items')!
+const content = document.getElementById('s-content')!
+const main = document.getElementById('s-main')!
+const search = document.getElementById('s-search') as HTMLInputElement
+const pages = new Map<string, HTMLElement>()
+const navItems = new Map<string, HTMLElement>()
+let current = sections[0].id
+
+for (const s of sections) {
+  const page = el('section', 's-page')
+  page.dataset['id'] = s.id
+  page.append(el('h1', 's-title', s.title))
+  const body = el('div', 's-page-body')
+  s.build(body)
+  page.append(body)
+  content.append(page)
+  pages.set(s.id, page)
+  const item = el('button', 's-nav-item')
+  item.setAttribute('role', 'tab')
+  item.append(icon(s.icon), el('span', '', s.title))
+  item.addEventListener('click', () => {
+    search.value = ''
+    show(s.id)
+  })
+  nav.append(item)
+  navItems.set(s.id, item)
+}
+
+function show(id: string): void {
+  if (!pages.has(id)) id = sections[0].id
+  current = id
+  content.classList.remove('searching')
+  for (const [k, page] of pages) {
+    page.hidden = k !== id
+    for (const c of page.querySelectorAll<HTMLElement>('[data-search]')) c.classList.remove('miss')
+  }
+  for (const [k, item] of navItems) {
+    item.classList.toggle('on', k === id)
+    item.setAttribute('aria-selected', String(k === id))
+  }
+  main.scrollTop = 0
+}
+
+/** Search: every page at once, only the cards (and shortcut rows) that match, each under its page's title. */
+function runSearch(): void {
+  const q = search.value.trim().toLowerCase()
+  if (!q) return show(current)
+  content.classList.add('searching')
+  for (const item of navItems.values()) item.classList.remove('on')
+  let any = false
+  for (const page of pages.values()) {
+    let hits = 0
+    for (const c of page.querySelectorAll<HTMLElement>('[data-search]')) {
+      const hit = c.dataset['search']!.includes(q) || (page.querySelector('.s-title')?.textContent ?? '').toLowerCase().includes(q)
+      c.classList.toggle('miss', !hit)
+      if (hit) hits++
+    }
+    page.hidden = hits === 0
+    any ||= hits > 0
+  }
+  empty.hidden = any
+  main.scrollTop = 0
+}
+const empty = el('p', 's-empty', t('一致する設定がありません'))
+empty.hidden = true
+content.append(empty)
+search.addEventListener('input', runSearch)
+search.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && search.value) {
+    e.preventDefault()
+    search.value = ''
+    show(current)
+  }
+})
+// Ctrl+F / Ctrl+E: the search box, as in Windows' Settings
+window.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && !e.altKey && (e.key === 'f' || e.key === 'e')) {
+    e.preventDefault()
+    search.focus()
+    search.select()
+  }
+})
+
+// ---------------------------------------------------------------- start
+show(decodeURIComponent(location.hash.slice(1)) || sections[0].id)
+api.prefs.onSection((id) => {
+  search.value = ''
+  show(id)
+})
+
+function receive(raw: unknown): void {
+  if (!raw) return
+  const next = sanitizePrefs(raw)
+  // a language switch reloads the main window; this one follows (its labels are built in the old language)
+  if (next.lang !== langSetting) {
+    location.reload()
+    return
+  }
+  prefs = next
+  document.body.classList.add('ready')
+  syncAll()
+}
+api.prefs.onState(receive)
+void api.prefs.get().then(receive)

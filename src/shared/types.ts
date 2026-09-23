@@ -318,6 +318,29 @@ export interface ExploreApi {
     /** Quit and install a downloaded update. */
     installUpdate(): void
   }
+  /**
+   * 設定 window. The preferences live in the main window; the main process relays: the main window publishes
+   * snapshots, the settings window sends changes, which the main window applies and publishes again. The shape is
+   * the renderer's `Prefs` (prefs.ts), checked on arrival.
+   */
+  prefs: {
+    /** main window: hand over the current preferences */
+    publish(prefs: unknown): void
+    /** main window: a change from the settings window */
+    onApply(cb: (patch: unknown) => void): () => void
+    /** settings window: the latest snapshot (null until the main window has published one) */
+    get(): Promise<unknown>
+    /** settings window: every new snapshot */
+    onState(cb: (prefs: unknown) => void): () => void
+    /** settings window: change some preferences */
+    set(patch: unknown): void
+    /** open the settings window (or bring it forward), optionally at one of its sections */
+    openWindow(section?: string): void
+    /** settings window: asked to show a section (opened again with one) */
+    onSection(cb: (section: string) => void): () => void
+    /** settings window: Windows' folder picker; null when cancelled */
+    pickFolder(): Promise<string | null>
+  }
   pathsFromFiles(files: File[]): string[]
 }
 

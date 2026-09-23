@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, screen, shell, systemPreferences } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, shell, systemPreferences } from 'electron'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -51,10 +51,11 @@ const TITLEBAR_H = 44
 type ThemeMode = 'system' | 'light' | 'dark'
 
 function paintChrome(): void {
-  if (!win || win.isDestroyed()) return
   const t = nativeTheme.shouldUseDarkColors ? THEME.dark : THEME.light
-  win.setBackgroundColor(HAS_MICA ? '#00000000' : t.solid)
-  win.setTitleBarOverlay({ color: '#00000000', symbolColor: t.symbol, height: TITLEBAR_H })
+  for (const w of allWindows()) {
+    w.setBackgroundColor(HAS_MICA ? '#00000000' : t.solid)
+    w.setTitleBarOverlay({ color: '#00000000', symbolColor: t.symbol, height: TITLEBAR_H })
+  }
 }
 
 // Electron 33 drops the frame's glass margins while the window is maximized (on purpose: a maximized window overhangs
@@ -111,7 +112,7 @@ function createWindow(): void {
   })
   if (state.maximized) win.maximize()
   trackWindowState(win)
-  initUpdates(win)
+  initUpdates()
   shellhost.setOwnerWindow(win.getNativeWindowHandle().readBigInt64LE(0).toString())
   win.once('ready-to-show', () => win?.show())
   // The renderer owns every shortcut. Without this the default menu grabs Alt (menu bar), Ctrl+R (reload)
@@ -139,6 +140,8 @@ function createWindow(): void {
   })
   win.on('closed', () => {
     win = null
+    // the settings window belongs to the main one: it would otherwise keep the app running on its own
+    if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close()
   })
   // folder watches hold handles that block renaming / ejecting what they are under: only while in front (fsops.ts)
   win.on('focus', () => setWatchForeground(true))
@@ -164,6 +167,84 @@ function createWindow(): void {
   } else {
     win.loadFile(path.join(__dirname, '../renderer/index.html'))
   }
+}
+
+// ---- 設定 window ----
+// Its own window (Windows 11 Settings style: categories on the left). The preferences stay the main window's: it
+// publishes snapshots here (prefsCache, forwarded to this window) and applies the changes this window sends.
+let settingsWin: BrowserWindow | null = null
+let prefsCache: unknown = null
+
+function openSettingsWindow(section: string): void {
+  if (settingsWin && !settingsWin.isDestroyed()) {
+    if (settingsWin.isMinimized()) settingsWin.restore()
+    settingsWin.focus()
+    if (section) settingsWin.webContents.send('prefs:section', section)
+    return
+  }
+  const colors = nativeTheme.shouldUseDarkColors ? THEME.dark : THEME.light
+  const width = 940
+  const height = 680
+  // centred over the main window, kept on its display
+  const over = win && !win.isDestroyed() ? win.getBounds() : screen.getPrimaryDisplay().workArea
+  const area = screen.getDisplayMatching(over).workArea
+  const clamp = (v: number, lo: number, hi: number): number => Math.round(Math.max(lo, Math.min(v, hi)))
+  const sw = new BrowserWindow({
+    x: clamp(over.x + (over.width - width) / 2, area.x, area.x + area.width - width),
+    y: clamp(over.y + (over.height - height) / 2, area.y, area.y + area.height - height),
+    width,
+    height,
+    minWidth: 640,
+    minHeight: 440,
+    // no maximize: Electron 33 leaves Mica black after a restore (see refreshMica); a settings page needs no more room
+    maximizable: false,
+    fullscreenable: false,
+    backgroundColor: HAS_MICA ? '#00000000' : colors.solid,
+    ...(HAS_MICA ? { backgroundMaterial: 'mica' as const } : {}),
+    ...(app.isPackaged ? {} : { icon: path.join(app.getAppPath(), 'build', 'icon.ico') }),
+    show: false,
+    frame: false,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#00000000', symbolColor: colors.symbol, height: TITLEBAR_H },
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false
+    }
+  })
+  settingsWin = sw
+  sw.once('ready-to-show', () => sw.show())
+  sw.on('closed', () => {
+    if (settingsWin === sw) settingsWin = null
+  })
+  sw.webContents.on('before-input-event', (e, input) => {
+    if (input.type === 'keyDown' && input.key === 'F12' && !app.isPackaged) {
+      sw.webContents.toggleDevTools()
+      e.preventDefault()
+    }
+  })
+  sw.webContents.on('console-message', (_e, level, message, line, source) => {
+    if (level >= 2) console.error(`[settings] ${message} (${source}:${line})`)
+  })
+  sw.webContents.on('will-navigate', (e, url) => {
+    if (url !== sw.webContents.getURL()) e.preventDefault()
+  })
+  sw.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^(https?:\/\/|mailto:)/i.test(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  if (process.env['ELECTRON_RENDERER_URL']) {
+    void sw.loadURL(`${process.env['ELECTRON_RENDERER_URL']}/settings.html${section ? '#' + encodeURIComponent(section) : ''}`)
+  } else {
+    void sw.loadFile(path.join(__dirname, '../renderer/settings.html'), section ? { hash: section } : undefined)
+  }
+}
+
+/** Every window of the app (the main one and the settings one), for what all of them follow (theme, accent). */
+function allWindows(): BrowserWindow[] {
+  return [win, settingsWin].filter((w): w is BrowserWindow => !!w && !w.isDestroyed())
 }
 
 /**
@@ -399,7 +480,7 @@ function registerIpc(): void {
   // the user's Windows accent color (Settings → 個人用設定 → 色), as #rrggbb
   ipc.handle('win:accent', () => '#' + systemPreferences.getAccentColor().slice(0, 6))
   systemPreferences.on('accent-color-changed', (_e, c: string) => {
-    if (win && !win.isDestroyed()) win.webContents.send('win:accent', '#' + c.slice(0, 6))
+    for (const w of allWindows()) w.webContents.send('win:accent', '#' + c.slice(0, 6))
   })
 
   // ---- archive (Windows bsdtar) ----
@@ -425,9 +506,30 @@ function registerIpc(): void {
   ipc.handle('app:updateState', () => updateState())
   ipc.handle('app:checkForUpdates', () => checkForUpdates())
   ipc.on('app:installUpdate', () => installUpdate())
+
+  // ---- 設定 window relay (see openSettingsWindow) ----
+  const fromMain = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean => !!win && !win.isDestroyed() && e.sender === win.webContents
+  const fromSettings = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean =>
+    !!settingsWin && !settingsWin.isDestroyed() && e.sender === settingsWin.webContents
+  ipc.on('prefs:publish', (e, prefs: unknown) => {
+    if (!fromMain(e)) return
+    prefsCache = prefs
+    if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('prefs:state', prefs)
+  })
+  ipc.handle('prefs:get', () => prefsCache)
+  ipc.on('prefs:set', (e, patch: unknown) => {
+    if (fromSettings(e) && win && !win.isDestroyed()) win.webContents.send('prefs:apply', patch)
+  })
+  ipc.on('prefs:openWindow', (_e, section: unknown) => openSettingsWindow(typeof section === 'string' ? section.slice(0, 40) : ''))
+  ipc.handle('prefs:pickFolder', async (e) => {
+    const owner = BrowserWindow.fromWebContents(e.sender)
+    const opts: Electron.OpenDialogOptions = { properties: ['openDirectory'] }
+    const r = owner ? await dialog.showOpenDialog(owner, opts) : await dialog.showOpenDialog(opts)
+    return r.canceled ? null : (r.filePaths[0] ?? null)
+  })
   nativeTheme.on('updated', () => {
     paintChrome() // caption-button glyphs follow a system theme switch
-    if (win && !win.isDestroyed()) win.webContents.send('win:systemTheme', nativeTheme.shouldUseDarkColors)
+    for (const w of allWindows()) w.webContents.send('win:systemTheme', nativeTheme.shouldUseDarkColors)
   })
 }
 

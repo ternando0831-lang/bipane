@@ -4,12 +4,6 @@ import { plural } from '../../plural'
 
 export const features: Record<string, Phrase> = {
   // settings
-  起動時: 'On startup',
-  ホーム画面だけで始める: 'Start with Home only',
-  前回のタブは開きません: "Last session's tabs are not reopened",
-  前回のタブを復元する: 'Restore last session',
-  閉じたときのタブと表示中のタブをそのまま開きます: 'Reopens the tabs that were open when the app was closed',
-  '隠しファイルを表示する（Ctrl+H）': 'Show hidden items (Ctrl+H)',
   テーマ: 'Theme',
   'Windows の設定に合わせる': 'Use Windows setting',
   ライト: 'Light',
@@ -70,11 +64,9 @@ export const features: Record<string, Phrase> = {
   ファイル名の拡張子: 'File name extensions',
   エクスプローラーの設定に合わせる: 'Same as File Explorer',
   常に表示する: 'Always show',
-  '表示しない（名前の変更では拡張子も編集できます）': 'Hide (renaming still shows the whole name)',
   オンライン時に利用可能: 'Available when online',
   '{path} にアクセスできません': "Can't open {path}",
   // 既定のファイラー / 更新 / バージョン情報
-  既定のファイラー: 'Default file manager',
   'フォルダーを Explore Me で開く': 'Open folders with Explore Me',
   'デスクトップ・スタート・ほかのアプリから開いたフォルダーも Explore Me で開きます。エクスプローラーは右クリックの「エクスプローラーで開く」から使えます':
     'Folders opened from the desktop, Start or other apps open in Explore Me too. File Explorer stays one right-click away ("Open in File Explorer").',
