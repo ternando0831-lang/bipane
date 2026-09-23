@@ -2,7 +2,7 @@
 
 Copyright (c) 2026 ternando0831-lang. All rights reserved.
 
-By installing or using Explore Me (the "Software"), you agree to these terms.
+By installing or using Explore Me (the "Software"), you agree to these terms. The Software is made by ternando0831-lang (the "author").
 
 1. Use
 You may use the Software free of charge, for personal or business purposes.
@@ -17,16 +17,25 @@ You may not:
 The Software is owned by its author. Third-party software included with the Software is covered by its own license, and the restrictions in section 2 do not apply to it (THIRD_PARTY_NOTICES.txt, LICENSE.electron.txt and LICENSES.chromium.html in the installation folder). 7-Zip, which the Software uses to extract archives (resources\7z in the installation folder, GNU LGPL), may be replaced or modified by you, and nothing in these terms prevents the analysis of the Software needed to do so.
 
 4. No warranty
-The Software is provided "as is", without warranty of any kind, express or implied, including merchantability, fitness for a particular purpose and non-infringement.
+The Software is provided "as is", without warranty of any kind, express or implied, including merchantability, fitness for a particular purpose and non-infringement. The author has no obligation to provide support, fix defects or release updates, and may stop distributing the Software at any time.
 
 5. Limitation of liability
-The author is not liable for any damage arising from the use of, or inability to use, the Software, including loss or corruption of files and data. Back up important data before working with it.
+Except in the case of the author's willful misconduct or gross negligence, the author is not liable for any damage arising from the use of, or inability to use, the Software, including loss or corruption of files and data. Back up important data before working with it.
 
-6. Network use
-The Software contacts its distribution server only to check for a new version, and only while automatic updates are on. It sends no usage data. Feedback is sent from your own mail app.
+6. Network use and personal information
+The Software contacts its distribution server (GitHub) only to check for a new version, and only while automatic updates are on. It sends no usage data. Feedback is sent from your own mail app; the email address and the contents the author receives are used only to reply to you and to improve the Software, and are not disclosed to third parties except as required by law.
 
-7. Changes
+7. Termination
+If you breach these terms, your permission to use the Software ends, and you must delete the Software.
+
+8. Changes
 These terms may change with a new version of the Software. Using a version released after a change means you accept the changed terms.
 
-8. Governing law
-These terms are governed by the laws of Japan.
+9. Severability
+If any provision of these terms is held invalid or unenforceable, the remaining provisions remain in full effect.
+
+10. Governing law and jurisdiction
+These terms are governed by the laws of Japan. The district court with jurisdiction over the author's place of residence has exclusive jurisdiction in the first instance over any dispute relating to these terms or the Software.
+
+11. Language
+These terms are provided in English and Japanese. If the two versions differ, the English version prevails. (The Japanese version is LICENSE.ja.txt in the installation folder.)
