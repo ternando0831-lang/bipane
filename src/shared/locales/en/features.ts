@@ -88,6 +88,13 @@ export const features: Record<string, Phrase> = {
   '新しいバージョン {version} の準備ができました': 'Version {version} is ready',
   再起動して更新: 'Restart to update',
   あとで: 'Later',
+  // 共有 / VS Code
+  共有: 'Share',
+  共有できませんでした: "Couldn't share",
+  補助プロセスが動いていないため共有できません: "Can't share: the helper process isn't running",
+  '{app} で開く': 'Open in {app}',
+  'VS Code で開く': 'Open in VS Code',
+  'VS Code が見つかりません': "VS Code isn't installed",
   // フラット表示 / 容量の内訳 / インデックス検索
   フラット表示: 'Flat view',
   容量の内訳: 'Disk usage',

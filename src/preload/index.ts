@@ -64,6 +64,9 @@ const api: ExploreApi = {
   shell: {
     open: (p) => invoke('shell:open', p),
     openInExplorer: (p) => invoke('shell:openInExplorer', p),
+    share: (ps) => invoke('shell:share', ps),
+    codeEditor: () => invoke('shell:codeEditor'),
+    openInCode: (p) => invoke('shell:openInCode', p),
     openWith: (p) => invoke('shell:openWith', p),
     showInExplorer: (p) => invoke('shell:showInExplorer', p),
     properties: (ps) => invoke('shell:properties', ps),

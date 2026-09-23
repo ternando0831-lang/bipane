@@ -11,6 +11,7 @@ import { otherLanguage, type PaletteItem, type PaletteSource } from './palette'
 import { COLUMN_ORDER, COLUMNS, feature, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
 import type { FeatureKey } from './prefs'
 import { keyLabel } from './keys'
+import { apps, openInCode, shareFiles } from './apps'
 import { stubEntry } from './format'
 import { LABEL_COLORS, LABEL_NAME, setLabel, type LabelColor } from './labels'
 import { workspaces, workspaceSummary } from './workspaces'
@@ -94,6 +95,8 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'size', key: 'フォルダーのサイズを計算', icon: G.size, shortcut: 'Alt+S', when: () => a().selectedEntries.some((e) => e.isDir), run: () => a().computeSelectedSizes() },
     { id: 'properties', key: 'プロパティ', icon: G.properties, shortcut: 'Alt+Enter', when: folder, run: () => a().showProperties() },
     { id: 'terminal', key: 'ターミナルで開く', icon: G.terminal, shortcut: 'Ctrl+`', when: folder, run: () => void api.shell.openTerminal(a().tab.path) },
+    { id: 'vscode', key: 'VS Code で開く', icon: G.code, when: () => folder() && !!apps.code, run: () => openInCode(a().selectedPaths.length === 1 ? a().selectedPaths[0] : a().tab.path) },
+    { id: 'share', key: '共有', icon: G.share, when: () => sel() && a().selectedEntries.every((e) => !e.isDir), run: () => shareFiles(a().selectedPaths) },
     { id: 'explorer', key: 'エクスプローラーで開く', icon: G.explorer, when: folder, run: () => void api.shell.openInExplorer(a().tab.path) },
     { id: 'address', key: 'アドレス バーに移動', icon: G.link, shortcut: 'Alt+D', run: () => a().beginPathEdit() },
     { id: 'filter', key: 'このフォルダーを絞り込み', icon: G.view, shortcut: 'Ctrl+E', when: folder, run: () => a().focusFilter() },

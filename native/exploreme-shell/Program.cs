@@ -206,6 +206,7 @@ namespace ShellHost {
         case "thumbCancel": Thumbs.Cancel(a.Strs("keys")); Reply(id, "null"); break;
         case "menu": OnUi(id, delegate { return ShellMenu.Show(a); }); break;
         case "invokeVerb": OnUi(id, delegate { return ShellMenu.InvokeVerb(a); }); break;
+        case "share": OnUi(id, delegate { return ShareSheet.Show(a.Strs("paths"), Hwnd(a)); }); break;
         case "props": OnUi(id, delegate { return ShellOps.Properties(a.Strs("paths")); }); break;
         case "clipWrite": OnUi(id, delegate { return ShellOps.ClipWrite(a.Strs("paths"), a.Bool("cut")); }); break;
         case "clipRead": OnUi(id, delegate { return ShellOps.ClipRead(); }); break;

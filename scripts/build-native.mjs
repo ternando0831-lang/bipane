@@ -9,7 +9,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const srcDir = path.join(root, 'native', 'exploreme-shell')
 const outDir = path.join(root, 'resources')
 const out = path.join(outDir, 'exploreme-shell.exe')
-const csc = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
+const framework = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319')
+const csc = path.join(framework, 'csc.exe')
+const winmd = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WinMetadata')
 
 const sources = readdirSync(srcDir)
   .filter((f) => f.endsWith('.cs'))
@@ -35,6 +37,11 @@ const args = [
   '-r:System.Drawing.dll',
   '-r:System.Web.Extensions.dll',
   '-r:System.Data.dll',
+  // Windows Runtime (the share sheet, ShareSheet.cs): the OS's own metadata and the .NET Framework bridges, both
+  // present on every Windows 10 / 11 — no Windows SDK needed
+  ...['Windows.ApplicationModel', 'Windows.Storage', 'Windows.Foundation'].map((n) => `-r:${path.join(winmd, n + '.winmd')}`),
+  `-r:${path.join(framework, 'System.Runtime.dll')}`,
+  `-r:${path.join(framework, 'System.Runtime.InteropServices.WindowsRuntime.dll')}`,
   ...sources
 ]
 try {

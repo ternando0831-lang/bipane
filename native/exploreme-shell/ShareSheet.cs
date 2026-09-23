@@ -1,0 +1,115 @@
+// Windows' share sheet (Teams, mail, Phone Link, Nearby sharing…) for files, through DataTransferManager. The shell's
+// own 「共有」 verb (Windows.ModernShare) only works hosted in Explorer: invoked from here it fails with
+// ERROR_INVALID_WINDOW_HANDLE whatever window it is given.
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
+using System.Threading;
+using System.Windows.Forms;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
+
+namespace ShellHost {
+  [ComImport, Guid("3A3DCD6C-3EAB-43DC-BCDE-45671CE800C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IDataTransferManagerInterop {
+    IntPtr GetForWindow([In] IntPtr appWindow, [In] ref Guid riid);
+    void ShowShareUIForWindow(IntPtr appWindow);
+  }
+
+  /// <summary>
+  /// The window the sheet belongs to. It must be a visible top-level window of this process (the app's window is
+  /// another process's; our menu host is never shown): one nearly transparent pixel at the middle of the app's window,
+  /// so the sheet comes up over the app. When the sheet closes the pixel gets the focus back: it hands it to the app
+  /// and goes away.
+  /// </summary>
+  class ShareAnchor : NativeWindow {
+    readonly IntPtr owner;
+    public bool Shown;
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    readonly System.Windows.Forms.Timer expire = new System.Windows.Forms.Timer();
+
+    public ShareAnchor(IntPtr owner) {
+      this.owner = owner;
+      RECT r;
+      if (owner == IntPtr.Zero || !GetWindowRect(owner, out r)) r = new RECT { L = 0, T = 0, R = 2, B = 2 };
+      var cp = new CreateParams();
+      cp.Caption = "Explore Me";
+      cp.Style = unchecked((int)0x80000000); // WS_POPUP
+      cp.ExStyle = 0x80 | 0x80000; // WS_EX_TOOLWINDOW | WS_EX_LAYERED
+      cp.X = (r.L + r.R) / 2;
+      cp.Y = (r.T + r.B) / 2;
+      cp.Width = 1;
+      cp.Height = 1;
+      CreateHandle(cp);
+      SetLayeredWindowAttributes(Handle, 0, 1, 2 /* LWA_ALPHA */);
+      ShowWindow(Handle, 5 /* SW_SHOW */);
+      // never left behind: gone after a few minutes whatever happens to the sheet
+      expire.Interval = 5 * 60 * 1000;
+      expire.Tick += delegate { Close(); };
+      expire.Start();
+    }
+    public void Close() {
+      expire.Stop();
+      if (Handle != IntPtr.Zero) DestroyHandle();
+      if (ShareSheet.Current == this) ShareSheet.Current = null;
+    }
+    protected override void WndProc(ref Message m) {
+      // WM_ACTIVATE (active) after the sheet was up: it is gone and focus came back here — give it to the app
+      if (m.Msg == 0x0006 && (m.WParam.ToInt64() & 0xFFFF) != 0 && Shown) {
+        base.WndProc(ref m);
+        if (owner != IntPtr.Zero) Win.SetForegroundWindow(owner);
+        Close();
+        return;
+      }
+      base.WndProc(ref m);
+    }
+  }
+
+  static class ShareSheet {
+    /// <summary>the sheet on screen now (one at a time); keeps its window and the handler's files alive</summary>
+    public static ShareAnchor Current;
+    static readonly Guid IID_IDataTransferManager = new Guid("a5caee9b-8708-49d1-8d36-67d25a8da00c");
+
+    /// <summary>Show the sheet for these files (UI thread). Returns once it is up; the rest is between the user and Windows.</summary>
+    public static string Show(List<string> paths, IntPtr owner) {
+      if (paths.Count == 0) return "null";
+      var files = new List<IStorageItem>();
+      foreach (string p in paths) {
+        var op = StorageFile.GetFileFromPathAsync(p);
+        // no Task bridge in C# 5 against the OS metadata: wait on the operation itself (a local file answers at once)
+        int waited = 0;
+        while (op.Status == Windows.Foundation.AsyncStatus.Started && waited < 10000) {
+          Thread.Sleep(5);
+          waited += 5;
+        }
+        if (op.Status != Windows.Foundation.AsyncStatus.Completed) throw new HostError("EFAIL", "cannot share " + p);
+        files.Add(op.GetResults());
+      }
+      if (Current != null) Current.Close();
+      var anchor = new ShareAnchor(owner);
+      Current = anchor;
+      try {
+        var interop = (IDataTransferManagerInterop)WindowsRuntimeMarshal.GetActivationFactory(typeof(DataTransferManager));
+        Guid iid = IID_IDataTransferManager;
+        IntPtr ptr = interop.GetForWindow(anchor.Handle, ref iid);
+        var dtm = (DataTransferManager)Marshal.GetObjectForIUnknown(ptr);
+        Marshal.Release(ptr);
+        dtm.DataRequested += (s, e) => {
+          e.Request.Data.Properties.Title = files.Count == 1 ? files[0].Name : files.Count + " items";
+          e.Request.Data.SetStorageItems(files);
+        };
+        ShellMenu.ForceForeground(anchor.Handle);
+        interop.ShowShareUIForWindow(anchor.Handle);
+        anchor.Shown = true;
+      } catch (Exception ex) {
+        anchor.Close();
+        throw new HostError("EFAIL", "share sheet: " + ex.Message);
+      }
+      return "null";
+    }
+  }
+}

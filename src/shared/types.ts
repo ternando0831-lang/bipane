@@ -255,6 +255,12 @@ export interface ExploreApi {
     open(path: string): Promise<string>
     /** A folder in Explorer itself — not the folders' default verb, which may be Explore Me. */
     openInExplorer(path: string): Promise<void>
+    /** Windows' share sheet (Teams, mail, Phone Link, Nearby sharing…) for these files. */
+    share(paths: string[]): Promise<void>
+    /** Visual Studio Code, when it is installed (null otherwise): its name for the menus. */
+    codeEditor(): Promise<string | null>
+    /** Open a folder or a file in Visual Studio Code. */
+    openInCode(path: string): Promise<void>
     openWith(path: string): Promise<void>
     showInExplorer(path: string): Promise<void>
     /** Native property sheet; several paths (same folder) get the combined multi-item sheet. */

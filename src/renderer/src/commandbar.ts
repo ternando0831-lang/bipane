@@ -4,6 +4,7 @@ import { copyToClipboard } from './ops'
 import type { PaneView } from './pane'
 import { COLUMNS, feature, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
 import { keyLabel } from './keys'
+import { apps, openInCode } from './apps'
 import { api } from './api'
 import { t } from '@shared/i18n'
 
@@ -84,6 +85,7 @@ export class CommandBar {
         { label: t('圧縮して zip にする'), icon: G.zip, disabled: !sel.length, action: () => void pane.zipSelected() },
         { label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: keyLabel('size', 'Alt+S'), disabled: !sel.length, action: () => pane.computeSelectedSizes() },
         { label: t('ターミナルで開く'), icon: G.terminal, shortcut: keyLabel('terminal', 'Ctrl+`'), action: () => void api.shell.openTerminal(pane.tab.path) },
+        ...(apps.code ? [{ label: t('{app} で開く', { app: apps.code }), icon: G.code, action: () => openInCode(pane.tab.path) }] : []),
         { separator: true },
         { label: t('プロパティ'), icon: G.properties, shortcut: keyLabel('properties', 'Alt+Enter'), action: () => pane.showProperties() },
         { label: t('設定'), icon: G.settings, shortcut: keyLabel('settings', 'Ctrl+,'), action: () => host.openSettings() }

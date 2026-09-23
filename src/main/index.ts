@@ -419,6 +419,9 @@ function registerIpc(): void {
   // ---- shell ----
   ipc.handle('shell:open', wrap((p: string) => shellx.openPath(p)))
   ipc.handle('shell:openInExplorer', wrap((p: string) => shellx.openInExplorer(p)))
+  ipc.handle('shell:share', wrap((ps: string[]) => shellx.share(Array.isArray(ps) ? ps.filter((p) => typeof p === 'string') : [])))
+  ipc.handle('shell:codeEditor', () => shellx.codeEditor())
+  ipc.handle('shell:openInCode', wrap((p: string) => shellx.openInCode(p)))
   ipc.handle('shell:openWith', wrap((p: string) => shellx.openWith(p)))
   ipc.handle('shell:showInExplorer', wrap((p: string) => shellx.showInExplorer(p)))
   ipc.handle('shell:properties', wrap((ps: string[]) => shellx.showProperties(ps)))

@@ -59,6 +59,7 @@ import {
 } from './state'
 import { pushUndo, redoLabel, undoLabel } from './undo'
 import { keyLabel } from './keys'
+import { apps, openInCode, shareFiles } from './apps'
 import { batchRenameDialog, type RenamePair } from './rename-dialog'
 import { commonLabel, forgetLabels, LABEL_COLORS, LABEL_HEX, LABEL_NAME, labeledPaths, labelOf, setLabel, type LabelColor } from './labels'
 import { cancelSize, folderSize, onSizeUpdate, requestSize } from './dirsize'
@@ -2222,6 +2223,9 @@ export class PaneView {
       ...(sel.some((e) => e.isDir) ? [{ label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: keyLabel('size', 'Alt+S'), action: () => this.computeSelectedSizes() }] : []),
       { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), action: () => void api.shell.copyText(this.selectedPaths.join('\r\n')) },
       ...(one && one.isDir ? [{ label: t('ターミナルで開く'), icon: G.terminal, action: () => void api.shell.openTerminal(one.path) }] : []),
+      ...(one && apps.code ? [{ label: t('{app} で開く', { app: apps.code }), icon: G.code, action: () => openInCode(one.path) }] : []),
+      // Windows' share sheet takes files only
+      ...(sel.every((e) => !e.isDir) ? [{ label: t('共有'), icon: G.share, action: () => shareFiles(sel.map((e) => e.path)) }] : []),
       { label: t('完全に削除'), icon: G.delete, shortcut: keyLabel('deletePermanent', 'Shift+Delete'), danger: true, action: () => void this.deleteSelected(true) },
       { label: t('プロパティ'), icon: G.properties, shortcut: keyLabel('properties', 'Alt+Enter'), action: () => this.showProperties() },
       { separator: true },
@@ -2254,6 +2258,7 @@ export class PaneView {
           : []),
         { label: t('パスのコピー'), icon: G.link, action: () => void api.shell.copyText(p) },
         { label: t('ターミナルで開く'), icon: G.terminal, shortcut: keyLabel('terminal', 'Ctrl+`'), action: () => void api.shell.openTerminal(p) },
+        ...(apps.code ? [{ label: t('{app} で開く', { app: apps.code }), icon: G.code, action: () => openInCode(p) }] : []),
         { label: t('エクスプローラーで開く'), icon: G.explorer, action: () => void api.shell.openInExplorer(p) },
         { label: t('プロパティ'), icon: G.properties, shortcut: keyLabel('properties', 'Alt+Enter'), action: () => void api.shell.properties([p]) },
         { separator: true },

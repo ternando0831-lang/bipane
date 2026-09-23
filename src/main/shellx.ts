@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { ClipboardFiles } from '@shared/types'
+import { t } from '@shared/i18n'
 import { runPowerShell } from './listing'
 import * as host from './shellhost'
 
@@ -53,6 +54,50 @@ function openWithRundll(p: string): void {
 export async function openInExplorer(p: string): Promise<void> {
   const exe = path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'explorer.exe')
   detach(spawn(exe, [p], { detached: true, stdio: 'ignore' }), 'explorer')
+}
+
+/**
+ * Windows' share sheet for files (the helper's DataTransferManager; ShareSheet.cs). Files only: Windows shares no
+ * folders. Resolves once the sheet is up.
+ */
+export async function share(paths: string[]): Promise<void> {
+  if (!paths.length) return
+  if (!host.available()) throw new Error(t('補助プロセスが動いていないため共有できません'))
+  await host.call('share', { paths, owner: host.ownerWindow() }, 30_000)
+}
+
+/** Visual Studio Code's exe (the stable one first, then Insiders), or null. */
+let codeExe: string | null | undefined
+async function findCode(): Promise<string | null> {
+  if (codeExe !== undefined) return codeExe
+  const local = process.env['LOCALAPPDATA'] ?? ''
+  const pf = process.env['ProgramFiles'] ?? 'C:\\Program Files'
+  const candidates = [
+    path.join(local, 'Programs', 'Microsoft VS Code', 'Code.exe'),
+    path.join(pf, 'Microsoft VS Code', 'Code.exe'),
+    path.join(local, 'Programs', 'Microsoft VS Code Insiders', 'Code - Insiders.exe'),
+    path.join(pf, 'Microsoft VS Code Insiders', 'Code - Insiders.exe')
+  ]
+  // a portable or custom install found through PATH (…\bin\code.cmd sits next to Code.exe's folder)
+  for (const dir of (process.env['PATH'] ?? '').split(';')) {
+    if (/[\\/]bin[\\/]?$/i.test(dir)) candidates.push(path.join(dir, '..', 'Code.exe'))
+  }
+  for (const c of candidates) {
+    if (await fs.stat(c).then((s) => s.isFile(), () => false)) return (codeExe = c)
+  }
+  return (codeExe = null)
+}
+
+export async function codeEditor(): Promise<string | null> {
+  const exe = await findCode()
+  return exe ? (/insiders/i.test(exe) ? 'VS Code Insiders' : 'VS Code') : null
+}
+
+export async function openInCode(p: string): Promise<void> {
+  const exe = await findCode()
+  if (!exe) throw new Error(t('VS Code が見つかりません'))
+  // Code.exe takes the path itself, as its own 「Code で開く」 menu entry does
+  detach(spawn(exe, [p], { detached: true, stdio: 'ignore' }), 'vscode')
 }
 
 export async function showInExplorer(p: string): Promise<void> {
