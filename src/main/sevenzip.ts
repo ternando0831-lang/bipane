@@ -1,15 +1,18 @@
 // Archives other than zip (7z, rar, tar and its compressed forms, cab, iso, lzh…) through 7-Zip compiled to
 // WebAssembly (7z-wasm, LGPL + unRAR restriction). zip stays on yauzl (archive.ts): its code-page guessing for names
 // written by Japanese Windows is ours. 7zz.umd.js / 7zz.wasm ship as separate files in resources\7z (the LGPL lets
-// the user replace them), and run in a worker per job (sevenzip-worker.ts).
+// the user replace them), and run in a worker per job (sevenzip-worker.ts, which also guards the destination).
 import { promises as fs } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { app, WebContents } from 'electron'
 import type { OpProgress } from '@shared/types'
 import { t } from '@shared/i18n'
+import { safeName, STREAM_EXTS } from '@shared/archives'
 import { describeError } from './listing'
 import { registerJob } from './fsops'
+import { markFromInternet, zoneOf } from './zone'
 import workerPath from './sevenzip-worker?modulePath'
 
 function moduleDir(): string {
@@ -24,6 +27,8 @@ interface Result {
   done?: number
   /** files it was still writing when it stopped (incomplete) */
   partial?: string[]
+  /** the items it wrote, as the archive names them */
+  extracted?: string[]
 }
 
 interface Run {
@@ -55,8 +60,9 @@ function run(job: Record<string, unknown>, onProgress?: (done: number, current: 
     result,
     cancel: () => {
       Atomics.store(flag, 0, 1)
-      // it stops at its next read / write; one stuck elsewhere is ended outright
-      killTimer ??= setTimeout(() => void w.terminate(), 5000)
+      // it stops at its next read / write (they come constantly while it works). One that does neither for this long
+      // is stuck: end it outright (the last resort — handles it had open stay open until the app quits)
+      killTimer ??= setTimeout(() => void w.terminate(), 15_000)
     }
   }
 }
@@ -101,33 +107,46 @@ function parseList(out: string[]): Item[] {
   return items
 }
 
-/** A 7-Zip message with the worker's mount points (/a/ = the archive's folder, /d/ = the destination) taken out. */
-const clean = (line: string): string => line.replace(/(^|[\s'"])\/[ad]\//g, '$1').trim()
+/** A 7-Zip message with the worker's mount points (/a…/ = the archive's folder, /d/ = the destination) taken out. */
+const clean = (line: string): string => line.replace(/(^|[\s'"])\/(a[0-9a-f]*|d)\//g, '$1').trim()
 
-/** The message 7-Zip gave for a failure, in words the user can act on. */
+/**
+ * The message 7-Zip gave for a failure, in words the user can act on. Only its own message lines count (anchored at
+ * the start): the archive's name and the item names are printed too, and "encrypted-backup.rar" is not a password.
+ */
 function failure(r: Result): string {
-  const all = [...r.err, ...r.out].join('\n')
+  const lines = [...r.err, ...r.out].map(clean)
+  const has = (re: RegExp): boolean => lines.some((l) => re.test(l))
   // no terminal to type into: a password prompt ends the run ("Enter password:", then an exception)
-  if (/Enter password|Wrong password|encrypted/i.test(all)) return t('パスワード付きの書庫は展開できません')
-  if (/Can ?not open (the )?file as (\[[^\]]*\] )?archive|Is not archive/i.test(all)) return t('書庫として開けませんでした（壊れているか、対応していない形式です）')
-  if (/Unexpected end|Data Error|CRC Failed|Headers Error|There are data after the end/i.test(all)) return t('書庫が壊れています')
-  if (/No space left|ENOSPC/i.test(all)) return t('ディスクの空き容量が足りません')
-  const line = [...r.err, ...r.out.filter((l) => /ERROR/i.test(l))].map(clean).find((l) => l && !/^\d+$/.test(l))
-  return line?.replace(/^ERROR:\s*/i, '') || t('7-Zip がエラーを返しました（{rc}）', { rc: r.rc ?? '?' })
+  if (has(/^Enter password/) || has(/^ERROR: Wrong password\b/) || has(/^Open ERROR: Can ?not open encrypted archive/i))
+    return t('パスワード付きの書庫は展開できません')
+  if (has(/^Open ERROR: Can ?not open the file as (\[[^\]]*\] )?archive/i) || has(/^Is not archive$/))
+    return t('書庫として開けませんでした（壊れているか、対応していない形式です）')
+  if (has(/^ERROR: (CRC Failed|Data Error|Unexpected end of data|Headers Error)\b/) || has(/^(Unexpected end of archive|There are data after the end of archive|Headers Error)$/))
+    return t('書庫が壊れています')
+  if (has(/No space left on device|ENOSPC/)) return t('ディスクの空き容量が足りません')
+  const line = lines.find((l) => /^(Open )?ERROR:\s*\S/.test(l) && !/^ERROR: (.+) : \1$/.test(l)) ?? r.err.map(clean).find((l) => l && !/^\d+$/.test(l))
+  return line?.replace(/^(Open )?ERROR:\s*/, '') || t('7-Zip がエラーを返しました（{rc}）', { rc: r.rc ?? '?' })
 }
 
 const unsafe = (p: string): boolean => p.replace(/\\/g, '/').split('/').includes('..')
 const topOf = (p: string): string => p.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '').replace(/^\/+/, '').split('/')[0]
+/** where an item lands: its name as the worker writes it (safeName per part) under `dir` */
+const landing = (dir: string, item: string): string => path.join(dir, ...item.split('/').filter((s) => s && s !== '.').map(safeName))
 
-async function listItems(archive: string): Promise<Item[]> {
-  const r = await run({ op: 'list', archive }).result
+/** The archive's items; null when the listing was cancelled. `track` gets the run (its cancel stops it). */
+async function listItems(archive: string, track?: (r: Run) => void): Promise<Item[] | null> {
+  const run1 = run({ op: 'list', archive })
+  track?.(run1)
+  const r = await run1.result
+  if (r.cancelled) return null
   if (r.rc !== 0 && r.rc !== 1) throw new Error(failure(r))
   return parseList(r.out)
 }
 
 /** Names at the top of the archive and the number of items (the same answer listZip gives). */
 export async function list7z(archive: string): Promise<{ names: string[]; count: number }> {
-  const items = await listItems(archive)
+  const items = (await listItems(archive)) ?? []
   const top = new Set(items.map((i) => topOf(i.path)).filter(Boolean))
   return { names: [...top], count: items.length }
 }
@@ -139,9 +158,17 @@ function sender(id: string, wc: WebContents): Send {
   }
 }
 
+/** A folder for the unwrapped .tar: the system's temporary folder when it is on the same drive, else the destination. */
+async function tempFolder(destDir: string): Promise<string> {
+  const same = path.parse(path.resolve(destDir)).root.toLowerCase() === path.parse(os.tmpdir()).root.toLowerCase()
+  return fs.mkdtemp(path.join(same ? os.tmpdir() : destDir, 'exploreme-'))
+}
+
 /**
  * Extract `archive` into `destDir` (created). Items that would land outside it ("..") and links are left out and
- * named in the report, encrypted ones too (no password support), as for zip. `overwrite` false keeps what exists.
+ * named in the report, encrypted ones too (no password support), as for zip; names Windows cannot hold are changed
+ * and named. `overwrite` false keeps what exists. A downloaded archive passes its mark on (Mark of the Web), as
+ * Explorer's extraction does: SmartScreen and Office's Protected View still see where the contents came from.
  */
 export async function extract7z(req: { id: string; zip: string; destDir: string; overwrite: boolean }, wc: WebContents): Promise<void> {
   const send = sender(req.id, wc)
@@ -151,57 +178,105 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
     cancelled = true
     current?.cancel()
   })
+  const track = (r: Run): void => {
+    current = r
+    if (cancelled) r.cancel() // asked while it was being started
+  }
   const notes: string[] = []
   let total = 0
   let tmp: string | null = null
   const steps = async (): Promise<Partial<OpProgress>> => {
     send({ current: t('書庫を読んでいます…') })
+    const zone = await zoneOf(req.zip)
     let archive = req.zip
-    let items = await listItems(archive)
-    if (cancelled) return { cancelled: true }
+    let items = await listItems(archive, track)
+    if (!items || cancelled) return { cancelled: true }
     // a compressed tarball (.tar.gz, .tgz, .tar.xz…): 7-Zip opens one layer at a time, and the first holds only the
-    // .tar. Unwrap it into a temporary folder inside the destination (same drive, no second copy elsewhere), then
-    // extract the tar — its items are the ones to check
-    if (items.length === 1 && !items[0].isDir && /\.tar$/i.test(items[0].path) && !unsafe(items[0].path)) {
+    // .tar. Unwrap it into a temporary folder, then extract the tar — its items are the ones to check
+    const outer = path.extname(req.zip).toLowerCase()
+    if (STREAM_EXTS.has(outer) && items.length === 1 && !items[0].isDir && /\.tar$/i.test(items[0].path) && !unsafe(items[0].path)) {
       await fs.mkdir(req.destDir, { recursive: true })
-      tmp = await fs.mkdtemp(path.join(req.destDir, '.exploreme-'))
+      tmp = await tempFolder(req.destDir)
+      if (cancelled) return { cancelled: true }
       send({ current: items[0].path })
-      current = run({ op: 'extract', archive, dest: tmp, overwrite: true })
-      const r = await current.result
+      const unwrap = run({ op: 'extract', archive, dest: tmp, overwrite: true })
+      track(unwrap)
+      const r = await unwrap.result
       if (r.cancelled || cancelled) return { cancelled: true }
       if (r.rc !== 0) return { error: failure(r) }
-      archive = path.join(tmp, ...items[0].path.split('/'))
-      items = await listItems(archive)
-      if (cancelled) return { cancelled: true }
+      const tar = landing(tmp, items[0].path)
+      let inner: Item[] | null
+      try {
+        inner = await listItems(tar, track)
+      } catch {
+        // named .tar but not one: what the user gets is the file itself
+        const to = landing(req.destDir, items[0].path.split('/').pop()!)
+        await fs.rename(tar, to).catch(() => fs.copyFile(tar, to, 1))
+        await markFromInternet(zone, [to])
+        total = 1
+        return { done: 1 }
+      }
+      if (!inner || cancelled) return { cancelled: true }
+      archive = tar
+      items = inner
     }
-    const exclude: string[] = []
+    const exclude = new Set<string>()
     for (const it of items) {
       if (unsafe(it.path)) notes.push(t('{name}: 展開先の外を指しているため展開しません', { name: it.path }))
       else if (it.link) notes.push(t('{name}: シンボリック リンクは展開しません', { name: it.path }))
       else if (it.encrypted && !it.isDir) notes.push(t('{name}: パスワード付きの項目は展開できません', { name: it.path }))
-      else continue
-      exclude.push(it.path)
+      else {
+        // (a leading "/" and "." parts are dropped by 7-Zip itself)
+        const parts = it.path.split('/').filter((p) => p && p !== '.')
+        if (parts.some((p) => p !== safeName(p)))
+          notes.push(t('{name}: Windows で使えない文字を含むため「{safe}」として展開しました', { name: it.path, safe: parts.map(safeName).join('\\') }))
+        continue
+      }
+      exclude.add(it.path)
     }
-    const files = items.filter((i) => !i.isDir && !exclude.includes(i.path))
+    // names in a legacy code page (Shift_JIS in an old tar / lzh / rar): this build of 7-Zip reads them as UTF-8 and
+    // what comes out cannot be turned back (-mcp has no effect). Say so rather than leave odd names unexplained
+    // eslint-disable-next-line no-misleading-character-class
+    // (lone surrogates, U+FFFD, and code points in planes nothing is assigned to or only private use)
+    const garbled = items.filter((i) => /[\uD800-\uDFFF�]|[\u{40000}-\u{DFFFF}\u{F0000}-\u{10FFFF}]/u.test(i.path)).length
+    if (garbled) notes.push(t('名前の文字コードを読み取れない項目が {n} 件あります（古い日本語の書庫など）。名前が正しく展開されていない可能性があります', { n: garbled }))
+    const files = items.filter((i) => !i.isDir && !exclude.has(i.path))
     total = files.length
-    if (!files.length && exclude.length) return { error: items.some((i) => i.encrypted) ? t('パスワード付きの書庫は展開できません') : undefined }
+    if (!files.length && exclude.size)
+      return { error: items.some((i) => i.encrypted) ? t('パスワード付きの書庫は展開できません') : t('展開できる項目がありませんでした') }
     await fs.mkdir(req.destDir, { recursive: true })
-    current = run({ op: 'extract', archive, dest: req.destDir, overwrite: req.overwrite, exclude }, (done, name) =>
-      send({ done, total, current: name })
+    if (cancelled) return { cancelled: true }
+    // the exclusion list takes wildcards: a name with * or ? would match others too. Those are left to the worker's
+    // guard (a link is never created, nothing lands outside the destination)
+    const list = [...exclude].filter((p) => !/[*?]/.test(p))
+    const extract = run({ op: 'extract', archive, dest: req.destDir, overwrite: req.overwrite, exclude: list }, (done, name) =>
+      send({ done: Math.min(done, total), total, current: name })
     )
-    const r = await current.result
+    track(extract)
+    const r = await extract.result
     // what it was writing when it stopped is incomplete (cancelled, or failed half-way)
     for (const p of r.partial ?? []) await fs.rm(p, { force: true }).catch(() => undefined)
     const done = Math.min(r.done ?? 0, total)
     if (r.cancelled || cancelled) return { done, cancelled: true }
+    await markFromInternet(
+      zone,
+      (r.extracted ?? []).map((p) => landing(req.destDir, p))
+    )
     // "ERROR: CRC Failed : photos/a.jpg": 7-Zip keeps the damaged file — say which ones they are
-    for (const l of r.err) {
-      const m = /^ERROR: (?:CRC Failed|Data Error|Unexpected end of data)[^:]* : (.+)$/.exec(l.trim())
-      if (m) notes.push(t('{name}: 中身が壊れています（元の書庫が壊れている可能性があります）', { name: clean(m[1]) }))
+    const named = new Set<string>()
+    for (const l of r.err.map(clean)) {
+      const m = /^ERROR: (?:CRC Failed|Data Error|Unexpected end of data)[^:]* : (.+)$/.exec(l)
+      if (m) {
+        named.add(l)
+        notes.push(t('{name}: 中身が壊れています（元の書庫が壊れている可能性があります）', { name: m[1] }))
+      }
     }
-    if (r.rc !== 0 && r.rc !== 1) return { done, error: failure(r) }
-    // 1: some items failed and 7-Zip carried on: name them
-    if (r.rc === 1) for (const l of r.err) if (clean(l)) notes.push(clean(l))
+    // the worker refuses every link; one the exclusion list could not name (a "*" in it) fails that way — already
+    // reported as a link, and not a reason to call the whole extraction failed
+    const errors = r.err.map(clean).filter((l) => /^ERROR:\s*\S/.test(l) && !/^ERROR: Cannot create symbolic link\b/.test(l))
+    if (r.rc !== 0 && r.rc !== 1 && (errors.length || !r.err.length)) return { done, error: failure(r) }
+    // some items failed and 7-Zip carried on: its per-item errors (not the summary lines)
+    for (const l of errors) if (!named.has(l)) notes.push(l.replace(/^ERROR:\s*/, ''))
     return { done: total }
   }
   let final: Partial<OpProgress>

@@ -354,7 +354,7 @@ function registerIpc(): void {
       // relative to a server's share list: path.resolve does not know `\\server` alone (it gives C:\server\…)
       const baseServer = typeof base === 'string' ? base.match(/^\\\\([^\\?.][^\\]*)\\?$/) : null
       if (baseServer && s && !path.isAbsolute(s) && !/^[A-Za-z]:/.test(s)) {
-        const rel = s.replace(/^\.\\?/, '')
+        const rel = s.replace(/^\.(\\|$)/, '') // a "." segment only: ".." must stay ".." (it was cut to ".")
         if (!rel || rel.startsWith('..')) return { path: '\\\\' + baseServer[1], kind: 'dir' } // nothing above a server
         s = '\\\\' + baseServer[1] + '\\' + rel
       }
@@ -513,8 +513,14 @@ function registerIpc(): void {
   })
 
   // ---- app ----
+  let repaired = false
   ipc.on('app:setLang', (_e, lang: unknown) => {
     if (lang === 'ja' || lang === 'en') setLang(lang)
+    // the default-file-manager check writes a label Windows shows: in the language the app uses, so after this
+    if (!repaired) {
+      repaired = true
+      void repairDefaultFileManager().catch((err) => console.error('[defaultfm]', describeError(err)))
+    }
   })
   ipc.handle('app:launchPaths', () => {
     rendererBooted = true
@@ -648,7 +654,6 @@ app.whenReady().then(() => {
   shellhost.warmUp() // the first listing should not pay for starting the helper
   registerIpc()
   createWindow()
-  void repairDefaultFileManager().catch((err) => console.error('[defaultfm]', describeError(err)))
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })

@@ -63,13 +63,25 @@ api.fs.onProgress((p) => {
       else if (failed) toast.finish(t('完了（{n} 件失敗）', { n: failed }), true)
       else toast.finish(t('完了'))
     }
-    toasts.delete(p.id)
-    waiters.get(p.id)?.(p)
-    waiters.delete(p.id)
-    // after the finishing touches (undo journal, refresh) that run once the waiter resolves
-    if (!toasts.size && idleWaiters.length) setTimeout(flushIdle, 0)
+    const resolve = waiters.get(p.id)
+    forget(p.id)
+    resolve?.(p)
   }
 })
+
+/** A job is over (finished, or its IPC failed and nothing will ever come for it). */
+function forget(id: string): void {
+  toasts.delete(id)
+  waiters.delete(id)
+  // after the finishing touches (undo journal, refresh, the failures dialog) that run once the waiter resolves
+  if (!toasts.size && idleWaiters.length) setTimeout(flushIdle, 0)
+}
+
+/** The items a job could not handle as they were, with the reason for each (first 12). */
+function showNotes(title: string, errors: string[] | undefined): void {
+  if (!errors?.length) return
+  void alert(title, errors.slice(0, 12).join('\n') + (errors.length > 12 ? '\n' + t('…他 {n} 件', { n: errors.length - 12 }) : ''))
+}
 
 const idleWaiters: (() => void)[] = []
 function flushIdle(): void {
@@ -98,17 +110,11 @@ export async function runRequest(req: OpRequest, title: string, journal = true):
     result = await done
   } catch (e) {
     // the IPC itself failed: nothing will ever arrive on fs:progress for this id
-    toasts.delete(req.id)
-    waiters.delete(req.id)
+    forget(req.id)
     toast.finish(t('エラー: {msg}', { msg: (e as Error).message }), true)
     throw e
   }
-  if (result.errors?.length) {
-    void alert(
-      t('一部の項目を処理できませんでした'),
-      result.errors.slice(0, 12).join('\n') + (result.errors.length > 12 ? '\n' + t('…他 {n} 件', { n: result.errors.length - 12 }) : '')
-    )
-  }
+  showNotes(t('一部の項目を処理できませんでした'), result.errors)
   for (const cb of completedListeners) cb({ kind: req.kind, destDir: req.destDir, progress: result, journal })
   return result
 }
@@ -118,15 +124,18 @@ async function runJob(id: string, title: string, start: () => Promise<void>): Pr
   const toast = new ProgressToast(title, () => api.fs.cancel(id))
   toasts.set(id, toast)
   const done = new Promise<OpProgress>((res) => waiters.set(id, res))
+  let result: OpProgress
   try {
     await start()
-    return await done
+    result = await done
   } catch (e) {
-    toasts.delete(id)
-    waiters.delete(id)
+    forget(id)
     toast.finish(t('エラー: {msg}', { msg: (e as Error).message }), true)
     throw e
   }
+  // left out, renamed or damaged items: the toast only counts them, the reasons are here
+  showNotes(t('次の項目は、そのままでは処理できませんでした'), result.errors)
+  return result
 }
 
 const stripExt = (name: string): string => {

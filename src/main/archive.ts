@@ -8,6 +8,7 @@ import type { OpProgress } from '@shared/types'
 import { t } from '@shared/i18n'
 import { describeError } from './listing'
 import { registerJob } from './fsops'
+import { markFromInternet, zoneOf } from './zone'
 
 // zip is done in-process (yazl / yauzl) rather than with Windows' tar.exe: tar takes names through the ANSI code
 // page, so a name outside it (an emoji, é on a Japanese system, Japanese on an English one) crashed it or failed.
@@ -244,6 +245,8 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
   let total = 0
   let z: yauzl.ZipFile | null = null
   try {
+    // a downloaded zip passes its mark on to what comes out of it, as Explorer's extraction does (zone.ts)
+    const zone = await zoneOf(req.zip)
     z = await openZip(req.zip)
     total = z.entryCount
     const root = path.resolve(req.destDir)
@@ -292,8 +295,9 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
         current = rs
         await pipeline(rs, createWriteStream(target))
         current = null
-        const t = e.getLastModDate()
-        await fs.utimes(target, t, t).catch(() => undefined)
+        await markFromInternet(zone, [target])
+        const when = e.getLastModDate()
+        await fs.utimes(target, when, when).catch(() => undefined)
       } catch (err) {
         current = null
         await fs.rm(target, { force: true }).catch(() => undefined) // no half-written file

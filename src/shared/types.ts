@@ -115,9 +115,10 @@ export interface SearchRequest {
   useEverything?: boolean
 }
 
-/** Everything (voidtools): running with its database loaded, starting up, or not there. */
+/** Everything (voidtools): running with its database loaded, starting up, running as administrator (Windows does
+ *  not let this app's messages through), or not there. */
 export interface EverythingStatus {
-  status: 'ready' | 'loading' | 'missing'
+  status: 'ready' | 'loading' | 'blocked' | 'missing'
   version?: string
 }
 

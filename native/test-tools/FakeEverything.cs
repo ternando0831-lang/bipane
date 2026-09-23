@@ -65,6 +65,9 @@ static class Fake {
         if (ok && p.StartsWith(under, StringComparison.OrdinalIgnoreCase)) hits.Add(p);
       }
       hits.Add(@"C:\does-not-exist\ghost " + q + ".txt"); // gone since indexed: must be dropped
+      // FAKE_EV_EXTRA: one more path to answer with (.NET Framework's enumeration skips paths over 260 characters)
+      string extra = Environment.GetEnvironmentVariable("FAKE_EV_EXTRA");
+      if (!string.IsNullOrEmpty(extra)) hits.Add(extra);
       hits.Sort(StringComparer.OrdinalIgnoreCase);
       int count = Math.Min(hits.Count, (int)max);
       var o = new List<byte>();

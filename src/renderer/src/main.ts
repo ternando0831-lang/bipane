@@ -314,11 +314,14 @@ function applyPrefs(patch: Partial<Prefs>): void {
     persist()
     if (!langReloadQueued) {
       langReloadQueued = true
-      const waits = whenOpsIdle(() => {
+      // and once no dialog is open: a job that just ended may be listing what it could not do
+      const reload = (): void => {
+        if (isDialogOpen()) return void setTimeout(reload, 500)
         persist()
         sessionStorage.setItem(RELOAD_KEY, '1')
         location.reload()
-      })
+      }
+      const waits = whenOpsIdle(reload)
       if (waits) infoToast(t('表示言語は、実行中の処理が終わってから切り替わります'))
     }
     return

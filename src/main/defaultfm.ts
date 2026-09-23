@@ -44,9 +44,13 @@ export async function setDefaultFileManager(on: boolean): Promise<void> {
   await host.call('defaultFmSet', { on, ...verbArgs() })
 }
 
-/** At start-up: a registration whose exe is gone (installed again elsewhere) is pointed at this installed copy. */
+/**
+ * At start-up (once the page has said which language it uses: the verb's label is shown in Windows' own menus): a
+ * registration whose exe is gone (installed again elsewhere) is pointed at this installed copy. Not from a copy
+ * started with a profile of its own (a test instance): folders opened from Windows would land in that profile.
+ */
 export async function repairDefaultFileManager(): Promise<void> {
-  if (!app.isPackaged || !installed() || !host.available()) return
+  if (!app.isPackaged || !installed() || !host.available() || app.commandLine.hasSwitch('user-data-dir')) return
   const fixed = await host.call<boolean>('defaultFmRepair', verbArgs())
   if (fixed) console.log('[defaultfm] re-pointed the folder verb at', process.execPath)
 }

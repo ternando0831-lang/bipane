@@ -1021,7 +1021,7 @@ export class PaneView {
     t.loading = true
     if (!silent) {
       // 容量の内訳: the folders of the one left that have not started counting would hold up the new one's
-      if (t.usage) dropWaiting(t.entries.filter((e) => e.isDir).map((e) => e.path))
+      if (t.usage) dropWaiting(t.entries.filter((e) => e.isDir).map((e) => e.path), t)
       // never show the previous folder's items under the new path while the listing is on its way
       t.entries = []
       t.error = null
@@ -1055,7 +1055,7 @@ export class PaneView {
       t.viewAuto = false
     }
     // 容量の内訳 carries on into the folder just opened: count its folders too
-    if (t.usage) for (const e of t.entries) if (e.isDir && !e.isLink) requestSize(e.path)
+    if (t.usage) for (const e of t.entries) if (e.isDir && !e.isLink) requestSize(e.path, false, t)
     if (t === this.tab) {
       // a re-list (watcher, after an operation) keeps the rows that did not change: rebuilding every row replays
       // each thumbnail's fade-in, and reading a file for its thumbnail alone fires the watcher (last access time)
@@ -1304,12 +1304,12 @@ export class PaneView {
     if (tab.usage) {
       if (tab.view !== 'details') tab.view = 'details' // the bars live in the details rows (not remembered)
       this.requestUsage()
-    } else dropWaiting(tab.entries.filter((e) => e.isDir).map((e) => e.path))
+    } else dropWaiting(tab.entries.filter((e) => e.isDir).map((e) => e.path), tab)
     this.invalidateView()
     this.render()
   }
   private requestUsage(): void {
-    for (const e of this.tab.entries) if (e.isDir && !e.isLink) requestSize(e.path)
+    for (const e of this.tab.entries) if (e.isDir && !e.isLink) requestSize(e.path, false, this.tab)
   }
   /** size an item takes: a folder's counted total (-1 while unknown), a file's own size */
   private usageOf(e: Entry): number {

@@ -103,6 +103,7 @@ export const features: Record<string, Phrase> = {
   'ファイルの中身も検索（Windows のインデックス対象の場所だけ）': "Search file contents too (only where Windows' index covers)",
   '（Windows のインデックスから）': " (from Windows' index)",
   '（Everything から）': ' (from Everything)',
+  '次の項目は、そのままでは処理できませんでした': 'These items could not be handled as they are',
   すべてのフォルダーを検索: 'Search all folders',
   'インデックスに無いフォルダーも含めて、フォルダーを順にたどって検索します': 'Walk every folder, including those the index leaves out',
   // commands

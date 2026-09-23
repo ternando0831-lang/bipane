@@ -9,6 +9,24 @@ export const SEVEN_ZIP_EXTS = new Set([
 /** `ext`: lower-case with the dot, as Entry.ext has it */
 export const isArchiveExt = (ext: string): boolean => ext === '.zip' || SEVEN_ZIP_EXTS.has(ext)
 
+/** Single-stream wrappers: what 7-Zip lists for them is the one file inside ("x.tar" for "x.tar.gz") */
+export const STREAM_EXTS = new Set(['.gz', '.tgz', '.bz2', '.tbz', '.tbz2', '.xz', '.txz', '.zst', '.tzst', '.lzma', '.z', '.taz'])
+
+const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
+
+/**
+ * One name from an archive as Windows can hold it: characters it does not allow (and "\", which it would take as a
+ * separator) become "_", trailing dots and spaces go, device names get a "_" in front. The same name always gives
+ * the same answer; a valid name comes back unchanged.
+ */
+export function safeName(name: string): string {
+  // eslint-disable-next-line no-control-regex
+  let s = name.replace(/[<>:"|?*\\\x00-\x1f]/g, '_').replace(/[. ]+$/, '')
+  if (!s) s = '_'
+  if (RESERVED.test(s)) s = '_' + s
+  return s
+}
+
 /** The folder name an archive extracts into: "photos.tar.gz" → "photos", "notes.7z" → "notes". */
 export function archiveBase(name: string): string {
   const m = /^(.+?)(\.tar\.(gz|bz2|xz|zst|lzma|z)|\.[^.]+)$/i.exec(name)

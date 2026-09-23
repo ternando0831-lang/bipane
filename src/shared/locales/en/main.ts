@@ -46,5 +46,9 @@ export const main: Record<string, Phrase> = {
   ディスクの空き容量が足りません: 'There is not enough free disk space',
   '7-Zip がエラーを返しました（{rc}）': '7-Zip reported an error ({rc})',
   '{name}: 中身が壊れています（元の書庫が壊れている可能性があります）': '{name}: its contents are damaged (the archive may be damaged)',
-  対応していない形式です: 'This format is not supported'
+  対応していない形式です: 'This format is not supported',
+  '{name}: Windows で使えない文字を含むため「{safe}」として展開しました': '{name}: extracted as "{safe}" (the name has characters Windows does not allow)',
+  展開できる項目がありませんでした: 'There was nothing that could be extracted',
+  '名前の文字コードを読み取れない項目が {n} 件あります（古い日本語の書庫など）。名前が正しく展開されていない可能性があります':
+    '{n} item names are in an encoding that could not be read (an old Japanese archive, for example). Their names may not have come out right'
 }

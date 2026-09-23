@@ -47,16 +47,17 @@ export async function startSearch(req: SearchRequest, wc: WebContents): Promise<
 type Row = [string, number, number, number, number]
 
 /** Rows from Everything / the index ([path, attributes, size, mtime, ctime]) as one batch and the end. */
-async function sendRows(req: SearchRequest, wc: WebContents, rows: Row[], how: { indexed?: boolean; everything?: boolean }): Promise<void> {
+async function sendRows(req: SearchRequest, wc: WebContents, rows: Row[], how: { indexed?: boolean; everything?: boolean }, truncated = rows.length >= req.maxResults): Promise<void> {
   const hits = rows.map(([p, attr, size, mtime, ctime]) => entryFromRow(p, attr, size, mtime, ctime)).filter((e) => !e.system && (req.includeHidden || !e.hidden))
   if (wc.isDestroyed()) return
   wc.send('search:batch', { id: req.id, hits, types: await typeNamesFor(hits) })
-  wc.send('search:done', { id: req.id, scanned: hits.length, truncated: rows.length >= req.maxResults, ...how })
+  wc.send('search:done', { id: req.id, scanned: hits.length, truncated, ...how })
 }
 
 export async function everythingStatus(): Promise<EverythingStatus> {
   if (!host.available()) return { status: 'missing' }
-  return host.call<EverythingStatus>('everythingStatus', {}, 5_000).catch(() => ({ status: 'missing' as const }))
+  // up to five 1-second questions on the helper's side
+  return host.call<EverythingStatus>('everythingStatus', {}, 8_000).catch(() => ({ status: 'missing' as const }))
 }
 
 /**
@@ -65,12 +66,19 @@ export async function everythingStatus(): Promise<EverythingStatus> {
  * not told about) would look empty, so the next source gets to look.
  */
 async function fromEverything(req: SearchRequest, wc: WebContents, state: { cancelled: boolean }): Promise<boolean> {
-  if (!host.available() || req.root.startsWith('\\\\')) return false
+  // a "\" or "/" in the query would make Everything match it against the path (a name never holds one: the walk
+  // finds nothing, and so must this)
+  if (!host.available() || req.root.startsWith('\\\\') || /[\\/]/.test(req.query)) return false
   try {
-    const r = await host.call<{ status: string; rows?: Row[] }>('everythingSearch', { path: req.root, query: req.query, max: req.maxResults }, 20_000)
+    const r = await host.call<{ status: string; rows?: Row[]; truncated?: boolean }>(
+      'everythingSearch',
+      // what the walk leaves out, Everything's answer must leave out too (hidden folders, protected ones, SKIP_DIRS)
+      { path: req.root, query: req.query, max: req.maxResults, includeHidden: req.includeHidden, skip: [...SKIP_DIRS] },
+      20_000
+    )
     if (state.cancelled) return true
     if (r.status !== 'ready' || !r.rows?.length) return false
-    await sendRows(req, wc, r.rows, { everything: true })
+    await sendRows(req, wc, r.rows, { everything: true }, !!r.truncated)
     return true
   } catch (err) {
     console.error('[search] Everything did not answer:', describeError(err))

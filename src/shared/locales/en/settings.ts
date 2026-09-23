@@ -93,6 +93,8 @@ export const settings: Record<string, Phrase> = {
     'When Everything (voidtools) is running, searches through subfolders use its database: even a whole drive answers at once',
   'Everything {version} が動いています': 'Everything {version} is running',
   'Everything がデータベースを読み込んでいます': 'Everything is loading its database',
+  'Everything が管理者として動いているため使えません（Everything のサービスを使う設定にしてください）':
+    'Everything runs as administrator, so it cannot be used (set Everything to use its service)',
   'Everything が見つかりません（インストールして起動しておくと使われます）': 'Everything is not running (install and start it to use it)',
   '対象の場所はすぐに見つかり、ファイルの中身も検索できます。オフにすると毎回フォルダーをたどります':
     'Indexed places answer at once, file contents included. When off, every search walks the folders',

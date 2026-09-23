@@ -597,7 +597,9 @@ function everythingNote(): HTMLElement {
           ? t('Everything {version} が動いています', { version: s.version ?? '' })
           : s.status === 'loading'
             ? t('Everything がデータベースを読み込んでいます')
-            : t('Everything が見つかりません（インストールして起動しておくと使われます）')
+            : s.status === 'blocked'
+              ? t('Everything が管理者として動いているため使えません（Everything のサービスを使う設定にしてください）')
+              : t('Everything が見つかりません（インストールして起動しておくと使われます）')
     })
   refresh()
   window.addEventListener('focus', refresh)
