@@ -14,7 +14,6 @@ export const common: Record<string, Phrase> = {
   ミュージック: 'Music',
   ビデオ: 'Videos',
   'ユーザー フォルダー': 'User folder',
-  ピン留め: 'Pinned',
   仮置き: 'Shelf',
   // commands
   開く: 'Open',

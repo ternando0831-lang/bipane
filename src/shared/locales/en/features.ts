@@ -22,7 +22,6 @@ export const features: Record<string, Phrase> = {
     'Command palette (find any command, tab or folder by name; type a path to go there)',
   'クイックルック（大きなプレビュー。←→ で前後の項目、Enter で開く、Space / Esc で閉じる）':
     'Quick Look (large preview; ←→ for the previous / next item, Enter to open, Space / Esc to close)',
-  コマンドパレット: 'Command palette',
   項目: 'Items',
   // クイックルック
   クイックルック: 'Quick Look',
@@ -67,6 +66,13 @@ export const features: Record<string, Phrase> = {
   '今開いているタブ一式に名前を付けて保存し、あとで丸ごと開き直せます': 'Save all open tabs under a name and reopen them together later',
   '{n} タブ': (v) => plural(v['n'] ?? '', 'tab'),
   '{a} + {b} タブ': (v) => `${v['a']} + ${v['b']} tabs`,
+  // extensions, OneDrive status, access denied
+  ファイル名の拡張子: 'File name extensions',
+  エクスプローラーの設定に合わせる: 'Same as File Explorer',
+  常に表示する: 'Always show',
+  '表示しない（名前の変更では拡張子も編集できます）': 'Hide (renaming still shows the whole name)',
+  オンライン時に利用可能: 'Available when online',
+  '{path} にアクセスできません': "Can't open {path}",
   // フラット表示 / 容量の内訳 / インデックス検索
   フラット表示: 'Flat view',
   容量の内訳: 'Disk usage',

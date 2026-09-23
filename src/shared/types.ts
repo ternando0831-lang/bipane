@@ -213,7 +213,7 @@ export interface ExploreApi {
     /** Visible subfolder names of `dir` (navigation tree), sorted. */
     subdirs(dir: string): Promise<string[]>
     /** Expand %ENV%, ~, relative segments against `base`; say what the result is. */
-    resolve(input: string, base: string): Promise<{ path: string; kind: 'dir' | 'file' | 'missing' }>
+    resolve(input: string, base: string): Promise<{ path: string; kind: 'dir' | 'file' | 'missing' | 'denied' }>
     /** First `maxBytes` of a file as text (UTF-8 / UTF-16 BOM / Shift_JIS auto-detected). */
     readHead(path: string, maxBytes: number): Promise<{ text: string; truncated: boolean; binary: boolean; encoding: string }>
     mkdir(path: string): Promise<void>
@@ -282,6 +282,8 @@ export interface ExploreApi {
      * from maximized. When it turns false the page paints the Mica fallback color itself.
      */
     hasMica(): Promise<boolean>
+    /** Explorer's "hide extensions for known file types" (Windows setting) */
+    hideExtensions(): Promise<boolean>
     onMica(cb: (on: boolean) => void): () => void
     /** The Windows accent color (#rrggbb) and its changes. */
     accent(): Promise<string>

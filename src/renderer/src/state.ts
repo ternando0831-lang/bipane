@@ -176,6 +176,21 @@ export interface Settings {
   startup: StartupMode
   /** UI language: follow Windows, or fixed (applied at the next page load, see lang.ts) */
   lang: LangSetting
+  /** file-name extensions: follow Explorer's setting, or always / never show them */
+  extensions: ExtMode
+}
+export type ExtMode = 'auto' | 'show' | 'hide'
+/** Explorer's own choice (read at start; `extensions: 'auto'` follows it) */
+export const system = { hideExtensions: false }
+/** Whether names are shown without their extension (the name itself never changes). */
+export function hideExtensions(): boolean {
+  return settings.extensions === 'hide' || (settings.extensions === 'auto' && system.hideExtensions)
+}
+/** The name as the list shows it: without the extension when they are hidden (never down to nothing: ".env"). */
+export function displayName(e: Entry): string {
+  if (e.isDir || !e.ext || !hideExtensions()) return e.name
+  const base = e.name.slice(0, e.name.length - e.ext.length)
+  return base || e.name
 }
 
 export const RECENT_MAX = 10
@@ -191,7 +206,8 @@ export const settings: Settings = {
   syncNav: false,
   folderViews: {},
   startup: 'home',
-  lang: langSetting
+  lang: langSetting,
+  extensions: 'auto'
 }
 
 const sameKey = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
@@ -262,6 +278,7 @@ export interface PersistedState {
   folderViews?: Record<string, ViewMode>
   startup?: StartupMode
   lang?: LangSetting
+  extensions?: ExtMode
   /** カラーラベル: [path, color] pairs (labels.ts sanitizes) */
   labels?: unknown
   /** ワークスペース (workspaces.ts sanitizes) */
@@ -337,6 +354,7 @@ export function loadPersisted(): PersistedState | null {
       folderViews: sanitizeFolderViews(s.folderViews),
       startup: s.startup === 'restore' ? 'restore' : 'home',
       lang: s.lang === 'ja' || s.lang === 'en' ? s.lang : 'auto',
+      extensions: s.extensions === 'show' || s.extensions === 'hide' ? s.extensions : 'auto',
       labels: s.labels,
       workspaces: s.workspaces
     }

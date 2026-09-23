@@ -166,7 +166,7 @@ export class HomeView {
       const icon = iconEl(stubEntry(f.path, f.isDir, f.at), 32)
       return this.card({ label: f.name, sub: `${parentOf(f.path) ?? ''}  ·  ${formatDate(f.at)}`, path: f.path, isDir: f.isDir, icon })
     })
-    const more = [this.section(t('ドライブ'), ICON_DRIVE, driveCards), this.section(t('最近使ったファイル'), ICON_CLOCK, fileCards, 'hsec-files')]
+    const more = [this.section(t('ドライブ'), ICON_DRIVE, driveCards), this.section(t('最近使った項目'), ICON_CLOCK, fileCards, 'hsec-files')]
     this.root.append(...more.filter((s): s is HTMLElement => !!s))
   }
 }

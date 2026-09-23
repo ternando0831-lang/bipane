@@ -73,6 +73,7 @@ const api: ExploreApi = {
     systemDark: () => ipcRenderer.invoke('win:systemDark'),
     onSystemTheme: on<boolean>('win:systemTheme'),
     hasMica: () => ipcRenderer.invoke('win:hasMica'),
+    hideExtensions: () => ipcRenderer.invoke('win:hideExtensions'),
     onMica: on<boolean>('win:mica'),
     accent: () => ipcRenderer.invoke('win:accent'),
     onAccent: on<string>('win:accent')

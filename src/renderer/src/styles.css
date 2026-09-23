@@ -739,8 +739,9 @@ body.resizing * {
 }
 .address {
   position: relative;
-  flex: 1;
-  min-width: 0;
+  /* the address and the search box give way together on a narrow pane; the address never vanishes */
+  flex: 1 1 200px;
+  min-width: 110px;
   height: 32px;
   margin-left: 4px;
 }
@@ -842,7 +843,7 @@ body.resizing * {
 .filterwrap {
   position: relative;
   flex: 0 1 280px;
-  min-width: 150px;
+  min-width: 110px;
   height: 32px;
   margin-left: 4px;
 }
@@ -902,8 +903,9 @@ body.resizing * {
 .list-header {
   height: 32px;
   padding: 0 0 0 14px;
-  /* the columns keep their widths; a filler track runs the header's surface to the pane edge */
-  grid-template-columns: var(--cols, 280px 144px 150px 84px) 1fr;
+  /* the columns keep their widths; a filler track runs the header's surface to the pane edge. Its minimum lets the
+     header scroll as far as the rows do (rows' 20px slack + the 12px vertical scrollbar the header doesn't have) */
+  grid-template-columns: var(--cols, 280px 144px 150px 84px) minmax(32px, 1fr);
   color: var(--ink-2);
   flex-shrink: 0;
   background: var(--surface);
@@ -980,6 +982,14 @@ body.resizing * {
 }
 .list.drop-here {
   box-shadow: inset 0 0 0 2px var(--accent-soft);
+}
+/* details on a pane narrower than its columns: scroll sideways (the header follows, pane.ts) instead of cutting
+   サイズ / 種類 off at the edge */
+.list.mode-details {
+  overflow-x: auto;
+}
+.list.mode-details .list-rows {
+  min-width: calc(var(--details-max) + 20px);
 }
 .list-spacer {
   width: 1px;
@@ -2485,4 +2495,25 @@ body.resizing * {
 }
 .sb-link:hover {
   opacity: 0.8;
+}
+/* OneDrive status after a name (online-only / on this device / always kept) */
+.cloud {
+  display: inline-grid;
+  place-items: center;
+  margin-left: 6px;
+  vertical-align: middle;
+  color: #3b82f6;
+  flex-shrink: 0;
+}
+.cloud.c2,
+.cloud.c3 {
+  color: #16a34a;
+}
+.cloud.c3 svg path {
+  fill: currentColor;
+  stroke: var(--surface);
+}
+.set-sub {
+  margin: 10px 0 4px;
+  color: var(--ink-3);
 }

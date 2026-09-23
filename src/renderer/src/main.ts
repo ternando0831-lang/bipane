@@ -9,7 +9,7 @@ import { applyColumnStyles, PaneView, type PaneHost } from './pane'
 import { Preview } from './preview'
 import { Sidebar } from './sidebar'
 import { baseName, HOME_PATH, isHomePath, isInsideOf, isSameFolderTransfer, isSamePath, joinPath, parentOf, sameVolume, transferProblem } from './format'
-import { isFavorite, loadPersisted, newTab, noteRecent, remapPath, rememberFolderView, savePersisted, settings, toggleFavorite, type ViewMode } from './state'
+import { isFavorite, loadPersisted, newTab, noteRecent, remapPath, rememberFolderView, savePersisted, settings, system, toggleFavorite, type ViewMode } from './state'
 import { settingsDialog } from './settings-dialog'
 import { alert, confirm, infoToast, prompt } from './dialog'
 import { exportLabels, importLabels, onLabelsChanged } from './labels'
@@ -289,6 +289,10 @@ async function openSettings(): Promise<void> {
     applyTheme()
   }
   if (r.showHidden !== settings.showHidden) setShowHidden(r.showHidden)
+  if (r.extensions !== settings.extensions) {
+    settings.extensions = r.extensions
+    for (const p of panes) p.renderList()
+  }
   const langChanged = r.lang !== settings.lang
   settings.lang = r.lang
   persist()
@@ -399,6 +403,7 @@ function persist(): void {
     folderViews: settings.folderViews,
     startup: settings.startup,
     lang: settings.lang,
+    extensions: settings.extensions,
     labels: exportLabels(),
     workspaces: exportWorkspaces()
   })
@@ -444,6 +449,13 @@ async function boot(): Promise<void> {
   settings.folderViews = saved?.folderViews ?? {}
   settings.startup = saved?.startup ?? 'home'
   settings.lang = saved?.lang ?? 'auto'
+  settings.extensions = saved?.extensions ?? 'auto'
+  void api.win.hideExtensions().then((h) => {
+    if (system.hideExtensions === h) return
+    system.hideExtensions = h
+    // rows built for the other layout are redone (a pane may not have its tabs yet this early in the boot)
+    if (settings.extensions === 'auto') for (const p of panes) if (p.tabs.length && !p.isHome) p.renderList()
+  })
   importLabels(saved?.labels)
   importWorkspaces(saved?.workspaces)
   sidebar.renderLabels()

@@ -160,5 +160,5 @@ export const renderer: Record<string, Phrase> = {
   最近から削除: 'Remove from recent',
   よく使う場所と最近の項目: 'Your frequent places and recent items',
   ドライブ: 'Drives',
-  最近使ったファイル: 'Recent files'
+  最近使った項目: 'Recent items'
 }

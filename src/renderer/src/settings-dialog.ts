@@ -1,13 +1,14 @@
 import type { LangSetting } from '@shared/i18n'
 import { t } from '@shared/i18n'
 import { modal } from './dialog'
-import { settings, type StartupMode, type Theme } from './state'
+import { settings, type ExtMode, type StartupMode, type Theme } from './state'
 
 export interface SettingsResult {
   startup: StartupMode
   showHidden: boolean
   theme: Theme
   lang: LangSetting
+  extensions: ExtMode
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -42,6 +43,7 @@ export async function settingsDialog(): Promise<SettingsResult | null> {
   let getStartup!: () => StartupMode
   let getTheme!: () => Theme
   let getLang!: () => LangSetting
+  let getExt!: () => ExtMode
   let hidden!: HTMLInputElement
   const r = await modal({
     title: t('設定'),
@@ -68,6 +70,17 @@ export async function settingsDialog(): Promise<SettingsResult | null> {
       hidden.checked = settings.showHidden
       row.append(hidden, el('span', 'set-option-text', t('隠しファイルを表示する（Ctrl+H）')))
       view.append(row)
+      view.append(el('div', 'set-sub', t('ファイル名の拡張子')))
+      getExt = radios<ExtMode>(
+        view,
+        'ext',
+        [
+          ['auto', t('エクスプローラーの設定に合わせる')],
+          ['show', t('常に表示する')],
+          ['hide', t('表示しない（名前の変更では拡張子も編集できます）')]
+        ],
+        settings.extensions
+      )
       getTheme = radios<Theme>(
         sec(t('テーマ')),
         'theme',
@@ -96,5 +109,5 @@ export async function settingsDialog(): Promise<SettingsResult | null> {
     ]
   })
   if (r !== 'ok') return null
-  return { startup: getStartup(), showHidden: hidden.checked, theme: getTheme(), lang: getLang() }
+  return { startup: getStartup(), showHidden: hidden.checked, theme: getTheme(), lang: getLang(), extensions: getExt() }
 }

@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { execFile } from 'node:child_process'
 import { resolveLang, setLang } from '@shared/i18n'
 import type { IconRequest, NativeMenuRequest, NativeMenuResult, OpRequest, SearchRequest, StatInfo, ThumbRequest } from '@shared/types'
 import { listDir, listDrives, listSubdirs, quickPlaces, recentFiles, describeError } from './listing'
@@ -254,8 +255,9 @@ function registerIpc(): void {
       try {
         const st = await fs.stat(full)
         return { path: full, kind: st.isDirectory() ? 'dir' : 'file' }
-      } catch {
-        return { path: full, kind: 'missing' }
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code
+        return { path: full, kind: code === 'EPERM' || code === 'EACCES' ? 'denied' : 'missing' }
       }
     })
   )
@@ -364,6 +366,20 @@ function registerIpc(): void {
   ipc.on('win:setTheme', (_e, mode: ThemeMode) => applyTheme(mode))
   ipc.handle('win:systemDark', () => nativeTheme.shouldUseDarkColors)
   ipc.handle('win:hasMica', () => HAS_MICA && !micaLost)
+  // Explorer's 「登録されている拡張子は表示しない」 (HideFileExt), read with reg.exe (no shell, fixed arguments)
+  ipc.handle(
+    'win:hideExtensions',
+    () =>
+      new Promise<boolean>((resolve) => {
+        execFile(
+          path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'reg.exe'),
+          ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced', '/v', 'HideFileExt'],
+          { windowsHide: true, timeout: 3000 },
+          // no value at all means Windows' default, which hides them
+          (err, out) => resolve(err ? true : /HideFileExt\s+REG_DWORD\s+0x0*1\b/i.test(String(out)))
+        )
+      })
+  )
   // the user's Windows accent color (Settings → 個人用設定 → 色), as #rrggbb
   ipc.handle('win:accent', () => '#' + systemPreferences.getAccentColor().slice(0, 6))
   systemPreferences.on('accent-color-changed', (_e, c: string) => {

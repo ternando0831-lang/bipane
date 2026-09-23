@@ -49,6 +49,8 @@ import {
   VIEW_LABEL,
   VIEW_MODES,
   viewForFolder,
+  displayName,
+  hideExtensions,
   type ColumnKey,
   type Tab,
   type ViewMode
@@ -136,6 +138,17 @@ export function dropEffectFor(e: DragEvent): 'copy' | 'move' {
   const allowed = e.dataTransfer?.effectAllowed ?? 'uninitialized'
   const moveOk = allowed === 'move' || allowed === 'copyMove' || allowed === 'linkMove' || allowed === 'all' || allowed === 'uninitialized'
   return !e.ctrlKey && moveOk ? 'move' : 'copy'
+}
+
+/** OneDrive status marks (Explorer's 状態 column): a cloud for online-only, a check for files on this device */
+const CLOUD_GLYPH = {
+  online: 'M4.5 12.5h7a2.5 2.5 0 0 0 .4-5 3.6 3.6 0 0 0-6.9-.8A2.9 2.9 0 0 0 4.5 12.5Z',
+  local: 'M8 14a6 6 0 1 0 0-12 6 6 0 0 0 0 12ZM5.6 8.1l1.7 1.7 3.2-3.4'
+}
+const CLOUD_TITLE: Record<number, string> = {
+  1: t('オンライン時に利用可能'),
+  2: t('このデバイスで使用可能'),
+  3: t('常にこのデバイスに保持')
 }
 
 function confirmMany(n: number): Promise<boolean> {
@@ -465,7 +478,11 @@ export class PaneView {
 
   private bind(): void {
     this.root.addEventListener('mousedown', () => this.host.activate(this), true)
-    this.scroller.addEventListener('scroll', () => this.scheduleRows())
+    this.scroller.addEventListener('scroll', () => {
+      this.scheduleRows()
+      // details wider than the pane scroll sideways: the column header moves with the rows
+      if (this.header.scrollLeft !== this.scroller.scrollLeft) this.header.scrollLeft = this.scroller.scrollLeft
+    })
     this.scroller.addEventListener('keydown', (e) => this.onListKey(e))
     this.scroller.addEventListener('mousedown', (e) => {
       if ((e.target as HTMLElement).closest('.rename-input')) return // typing in the in-place editor
@@ -1090,7 +1107,9 @@ export class PaneView {
         if (err) void alert(t('開けませんでした'), err)
       })
     } else {
-      await alert(t('パスが見つかりません'), r.path)
+      // a folder that exists but may not be opened (System Volume Information) is not "not found"
+      if (r.kind === 'denied') await alert(t('{path} にアクセスできません', { path: r.path }), t('アクセスが拒否されました'))
+      else await alert(t('パスが見つかりません'), r.path)
     }
   }
 
@@ -1982,7 +2001,7 @@ export class PaneView {
     const base = down.ctrlKey ? new Set(this.tab.selected) : new Set<string>()
     const toContent = (ev: MouseEvent): { x: number; y: number } => {
       const r = scroller.getBoundingClientRect()
-      return { x: ev.clientX - r.left, y: ev.clientY - r.top + scroller.scrollTop - ROWS_TOP }
+      return { x: ev.clientX - r.left + scroller.scrollLeft, y: ev.clientY - r.top + scroller.scrollTop - ROWS_TOP }
     }
     const start = toContent(down)
     let box: HTMLElement | null = null
@@ -2396,7 +2415,7 @@ export class PaneView {
   private buildRow(e: Entry, t: Tab): HTMLElement {
     const row = h('div', 'row', { draggable: 'true' })
     row.dataset['mode'] = t.view
-    row.dataset['sig'] = t.view === 'details' ? columnSig() : t.view
+    row.dataset['sig'] = this.rowLayoutSig(t)
     // tooltips where the name may be clipped or the folder matters (grid modes, search hits)
     if (t.search) row.title = e.path
     else if (t.view !== 'details') row.title = e.name
@@ -2423,10 +2442,13 @@ export class PaneView {
         if (now === 'fallback') this.pageThumb(e, put)
         else if (now) put(now, false)
       }
-      row.append(thumb, h('div', 'name', {}, e.name))
+      const nm = h('div', 'name', {}, displayName(e))
+      this.cloudBadge(nm, e)
+      row.append(thumb, nm)
       return row
     }
-    const nameCell = h('div', 'col col-name', {}, iconEl(e), h('span', 'name', {}, e.name))
+    const nameCell = h('div', 'col col-name', {}, iconEl(e), h('span', 'name', {}, displayName(e)))
+    this.cloudBadge(nameCell, e)
     if (t.search && t.view === 'details') {
       const rel = parentOf(e.path)?.slice(t.path.length).replace(/^\\/, '') ?? ''
       if (rel) nameCell.append(h('span', 'sub', {}, rel))
@@ -2441,6 +2463,18 @@ export class PaneView {
       }
     }
     return row
+  }
+
+  /** What a row's layout depends on: a row built for another layout is rebuilt. */
+  private rowLayoutSig(tab: Tab): string {
+    return (tab.view === 'details' ? columnSig() : tab.view) + (hideExtensions() ? '|noext' : '')
+  }
+  /** OneDrive (cloud files) status after the name, like Explorer's 状態 column: online-only, on this device, always kept. */
+  private cloudBadge(into: HTMLElement, e: Entry): void {
+    if (!e.cloud) return
+    const b = h('span', `cloud c${e.cloud}`, { title: CLOUD_TITLE[e.cloud] })
+    b.append(svg(e.cloud === 1 ? CLOUD_GLYPH.online : CLOUD_GLYPH.local, 14))
+    into.append(b)
   }
 
   /** The カラーラベル dot at the start of the name (kept up to date on every render: a Map lookup per visible row). */
@@ -2503,7 +2537,7 @@ export class PaneView {
     const end = Math.min(v.length, lastRow * cols)
     const keep = new Set<string>()
     if (this.editing) keep.add(this.editing.path) // the editor's row stays even when scrolled out
-    const sig = t.view === 'details' ? columnSig() : t.view
+    const sig = this.rowLayoutSig(t)
     for (let i = start; i < end; i++) {
       const e = v[i]
       let row = this.rowEls.get(e.path)
