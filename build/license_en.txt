@@ -4,38 +4,45 @@ Copyright (c) 2026 ternando0831-lang. All rights reserved.
 
 By installing or using Explore Me (the "Software"), you agree to these terms. The Software is made by ternando0831-lang (the "author").
 
-1. Use
-You may use the Software free of charge, for personal or business purposes.
+1. License
+The author grants you a free, non-exclusive, non-transferable license to install and use the Software on your devices, for personal or business purposes.
 
 2. Restrictions
 You may not:
 - redistribute the Software, in whole or in part, whether for a fee or free of charge (you are welcome to point others to the official download page);
 - modify or adapt the Software, or reverse engineer, decompile or disassemble it, except as far as applicable law allows;
-- sell, rent or lease the Software, or offer it as part of a product or service.
+- sell, rent or lease the Software, or distribute or provide the Software itself as part of another product or service.
 
 3. Copyright
-The Software is owned by its author. Third-party software included with the Software is covered by its own license, and the restrictions in section 2 do not apply to it (THIRD_PARTY_NOTICES.txt, LICENSE.electron.txt and LICENSES.chromium.html in the installation folder). 7-Zip, which the Software uses to extract archives (resources\7z in the installation folder, GNU LGPL), may be replaced or modified by you, and nothing in these terms prevents the analysis of the Software needed to do so.
+The Software is owned by its author. Third-party software included with the Software is covered by its own license, and the restrictions in section 2 do not apply to it (THIRD_PARTY_NOTICES.txt, LICENSE.electron.txt and LICENSES.chromium.html in the installation folder). 7-Zip, which the Software uses to extract archives (resources\7z in the installation folder, GNU LGPL), may be replaced or modified by you, and nothing in these terms prevents the analysis of the Software needed to do so. Its source code is available on the distribution page with each release.
 
 4. No warranty
 The Software is provided "as is", without warranty of any kind, express or implied, including merchantability, fitness for a particular purpose and non-infringement. The author has no obligation to provide support, fix defects or release updates, and may stop distributing the Software at any time.
 
 5. Limitation of liability
-Except in the case of the author's willful misconduct or gross negligence, the author is not liable for any damage arising from the use of, or inability to use, the Software, including loss or corruption of files and data. Back up important data before working with it.
+Except in the case of the author's willful misconduct or gross negligence, the author's liability for any damage arising from the use of, or inability to use, the Software (including loss or corruption of files and data) is limited to direct and ordinary damages, up to a total of JPY 10,000. Back up important data before working with it. Nothing in these terms excludes or limits any liability that cannot be excluded or limited under the law that applies to you.
 
 6. Network use and personal information
-The Software contacts its distribution server (GitHub) only to check for a new version, and only while automatic updates are on. It sends no usage data. Feedback is sent from your own mail app; the email address and the contents the author receives are used only to reply to you and to improve the Software, and are not disclosed to third parties except as required by law.
+While automatic updates are on, the Software asks its distribution server (GitHub) whether a new version is available, and downloads and installs new versions automatically. That request goes to GitHub, which may record your IP address under its own privacy statement. The Software sends no other information, such as how you use it.
+Feedback is sent from your own mail app. The email address and the contents the author receives are used only to reply to you and to improve the Software, are kept only as long as needed for those purposes, and are not disclosed to third parties except as required by law. To ask about, correct or delete this information, write to the feedback address shown in the Software (Settings → Feedback).
 
-7. Termination
-If you breach these terms, your permission to use the Software ends, and you must delete the Software.
+7. Other software and services
+Features that work with other software or services (such as Everything, Visual Studio Code, the Windows share sheet and GitHub) are subject to those products' own terms. The author is not responsible for them.
 
-8. Changes
-These terms may change with a new version of the Software. Using a version released after a change means you accept the changed terms.
+8. Termination
+You may stop using the Software at any time by uninstalling it. If you breach these terms, your license ends, and you must delete the Software. Sections 3, 4, 5, 6, 11, 12 and 13 remain in effect after the license ends.
 
-9. Severability
+9. Changes
+The author may change these terms when the change is to your benefit or is reasonable in light of the purpose of these terms. Before a change takes effect, the author announces the changed terms, what has changed and when the change takes effect on the distribution page (GitHub). The changed terms apply from that date, including to versions installed by automatic update.
+
+10. Transfer
+The author may transfer the rights and obligations under these terms, together with the Software, to a third party. You may not transfer yours.
+
+11. Severability
 If any provision of these terms is held invalid or unenforceable, the remaining provisions remain in full effect.
 
-10. Governing law and jurisdiction
+12. Governing law and jurisdiction
 These terms are governed by the laws of Japan. The district court with jurisdiction over the author's place of residence has exclusive jurisdiction in the first instance over any dispute relating to these terms or the Software.
 
-11. Language
+13. Language
 These terms are provided in English and Japanese. If the two versions differ, the English version prevails. (The Japanese version is LICENSE.ja.txt in the installation folder.)
