@@ -16,8 +16,19 @@ export type SizeFormat = 'auto' | 'kb'
 export type DateFormat = 'full' | 'relative'
 
 /** Features that can be switched off (their keys, menu items, palette entries and sidebar sections go with them). */
-export type FeatureKey = 'quickLook' | 'palette' | 'labels' | 'workspaces' | 'tray' | 'syncNav' | 'usage' | 'flat' | 'indexSearch' | 'thumbnails'
-export const FEATURE_KEYS: FeatureKey[] = ['quickLook', 'palette', 'labels', 'workspaces', 'tray', 'syncNav', 'usage', 'flat', 'indexSearch', 'thumbnails']
+export type FeatureKey =
+  | 'quickLook'
+  | 'palette'
+  | 'labels'
+  | 'workspaces'
+  | 'tray'
+  | 'syncNav'
+  | 'usage'
+  | 'flat'
+  | 'everything'
+  | 'indexSearch'
+  | 'thumbnails'
+export const FEATURE_KEYS: FeatureKey[] = ['quickLook', 'palette', 'labels', 'workspaces', 'tray', 'syncNav', 'usage', 'flat', 'everything', 'indexSearch', 'thumbnails']
 
 export interface Prefs {
   // 全般

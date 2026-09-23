@@ -450,12 +450,18 @@ const sections: Section[] = [
         syncNav: [t('同期ナビゲーション'), t('2 画面で、片方のフォルダー移動に反対側を追従させます（Ctrl+Shift+S）')],
         usage: [t('容量の内訳'), t('フォルダーの中身を、占めている容量の大きい順に並べます')],
         flat: [t('フラット表示'), t('サブフォルダーの中のファイルも 1 つの一覧にまとめて表示します')],
+        everything: [
+          t('Everything で検索'),
+          t('Everything（voidtools）が動いていれば、サブフォルダーの検索にそのデータベースを使います。ドライブ全体でもすぐに見つかります')
+        ],
         indexSearch: [t('Windows のインデックスで検索'), t('対象の場所はすぐに見つかり、ファイルの中身も検索できます。オフにすると毎回フォルダーをたどります')],
         thumbnails: [t('サムネイル'), t('中／大アイコンで、画像や動画の縮小版を表示します。オフにするとアイコンだけ')]
       }
       for (const k of FEATURE_KEYS) {
         const [title, desc] = FEATURES[k]
-        into.append(card({ title, desc, keywords: k, control: toggle((p) => p.features[k] !== false, (on) => setFeature(k, on)) }))
+        const c = card({ title, desc, keywords: k, control: toggle((p) => p.features[k] !== false, (on) => setFeature(k, on)) })
+        if (k === 'everything') c.querySelector('.s-card-text')!.append(everythingNote())
+        into.append(c)
       }
     }
   },
@@ -579,6 +585,24 @@ function commands(): Command[] {
   return commandList(noop)
 }
 const effectiveKey = (cmd: Command, p: Prefs): string => (cmd.id in p.keymap ? p.keymap[cmd.id] : (cmd.shortcut ?? ''))
+
+/** Whether Everything is there: asked when the page is built and whenever this window comes back to the front (it
+ *  may have been started meanwhile). */
+function everythingNote(): HTMLElement {
+  const note = el('div', 's-card-status', '')
+  const refresh = (): void =>
+    void api.search.everything().then((s) => {
+      note.textContent =
+        s.status === 'ready'
+          ? t('Everything {version} が動いています', { version: s.version ?? '' })
+          : s.status === 'loading'
+            ? t('Everything がデータベースを読み込んでいます')
+            : t('Everything が見つかりません（インストールして起動しておくと使われます）')
+    })
+  refresh()
+  window.addEventListener('focus', refresh)
+  return note
+}
 
 /** the shortcut recorder that is waiting for a key, if any */
 let stopRecording: (() => void) | null = null

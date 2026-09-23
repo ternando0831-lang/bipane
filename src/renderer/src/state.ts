@@ -50,6 +50,8 @@ export interface Tab {
     flat?: boolean
     /** answered from Windows' index (folders it leaves out are missing: 「すべてのフォルダーを検索」 walks them) */
     indexed?: boolean
+    /** answered by Everything (what it does not index is missing: 「すべてのフォルダーを検索」 walks it) */
+    everything?: boolean
   } | null
   /** 容量の内訳: sorted by the room each item takes, folders counted in the background */
   usage?: boolean

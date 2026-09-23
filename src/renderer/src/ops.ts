@@ -1,5 +1,6 @@
 import type { ConflictPolicy, OpProgress, OpRequest } from '@shared/types'
 import { t } from '@shared/i18n'
+import { archiveBase } from '@shared/archives'
 import { api } from './api'
 import { alert, confirm, conflict, ProgressToast } from './dialog'
 import { baseName, isSamePath, parentOf, uid } from './format'
@@ -158,12 +159,13 @@ export async function zipPaths(sources: string[], dir: string): Promise<string |
  * and whether it is new (extracting over an existing folder mixes with what was there: not something to undo).
  */
 export async function unzipInto(zip: string, destDir: string): Promise<{ folder: string; fresh: boolean } | null> {
-  let folder = `${destDir}\\${stripExt(baseName(zip))}`
+  const base = archiveBase(baseName(zip)) // "photos.tar.gz" → photos
+  let folder = `${destDir}\\${base}`
   let overwrite = false
   if (await api.fs.exists(folder)) {
     const c = await conflict([baseName(folder)], destDir)
     if (!c || c === 'skip') return null
-    if (c === 'rename') folder = await uniquePath(destDir, stripExt(baseName(zip)), '')
+    if (c === 'rename') folder = await uniquePath(destDir, base, '')
     else overwrite = true
   }
   const id = uid()

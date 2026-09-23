@@ -52,7 +52,8 @@ const api: ExploreApi = {
     start: (req: SearchRequest) => invoke('search:start', req),
     cancel: (id) => invoke('search:cancel', id),
     onBatch: on<SearchBatch>('search:batch'),
-    onDone: on<SearchDone>('search:done')
+    onDone: on<SearchDone>('search:done'),
+    everything: () => invoke('search:everything')
   },
   icon: {
     get: (req) => invoke('icon:get', req)

@@ -9,13 +9,15 @@ import { FEEDBACK_EMAIL, type FeedbackKind } from '@shared/app-info'
 import type { IconRequest, NativeMenuRequest, NativeMenuResult, OpRequest, SearchRequest, StatInfo, ThumbRequest } from '@shared/types'
 import { listDir, listDrives, listSubdirs, quickPlaces, recentFiles, describeError } from './listing'
 import { cancelOp, checkConflicts, closeAllWatchers, releaseWatches, removePaths, runOp, setWatchForeground, trashPaths, unwatchDir, watchDir } from './fsops'
-import { cancelSearch, startSearch } from './search'
+import { cancelSearch, everythingStatus, startSearch } from './search'
 import { cancelThumbs, getIconDataUrl, getThumb } from './icons'
 import * as shellhost from './shellhost'
 import * as shellx from './shellx'
 import { loadWindowState, trackWindowState } from './winstate'
 import { dirSize } from './dirsize'
 import { listZip, unzip, zipPaths } from './archive'
+import { extract7z, list7z } from './sevenzip'
+import { SEVEN_ZIP_EXTS } from '@shared/archives'
 import { isDefaultFileManager, repairDefaultFileManager, setDefaultFileManager } from './defaultfm'
 import { checkForUpdates, initUpdates, installUpdate, updateState } from './updater'
 
@@ -417,6 +419,7 @@ function registerIpc(): void {
     void startSearch(req, e.sender)
   })
   ipc.handle('search:cancel', (_e, id: string) => cancelSearch(id))
+  ipc.handle('search:everything', () => everythingStatus())
 
   // ---- icons / thumbnails ----
   ipc.handle('icon:get', (_e, req: IconRequest) => getIconDataUrl(req))
@@ -495,13 +498,18 @@ function registerIpc(): void {
     for (const w of allWindows()) w.webContents.send('win:accent', '#' + c.slice(0, 6))
   })
 
-  // ---- archive (Windows bsdtar) ----
+  // ---- archive: zip in-process (yazl / yauzl), everything else through 7-Zip (sevenzip.ts) ----
+  const isZip = (p: string): boolean => {
+    const ext = path.extname(p).toLowerCase()
+    if (ext !== '.zip' && !SEVEN_ZIP_EXTS.has(ext)) throw new Error(t('対応していない形式です'))
+    return ext === '.zip'
+  }
   ipc.handle('archive:zip', (e, req: { id: string; sources: string[]; out: string }) => {
     void zipPaths(req, e.sender)
   })
-  ipc.handle('archive:list', wrap((z: string) => listZip(z)))
+  ipc.handle('archive:list', wrap((z: string) => (isZip(z) ? listZip(z) : list7z(z))))
   ipc.handle('archive:unzip', (e, req: { id: string; zip: string; destDir: string; overwrite: boolean }) => {
-    void unzip(req, e.sender)
+    void (isZip(req.zip) ? unzip(req, e.sender) : extract7z(req, e.sender))
   })
 
   // ---- app ----

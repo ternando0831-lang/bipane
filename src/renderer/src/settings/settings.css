@@ -197,6 +197,15 @@ body:not(.ready) .s-main {
 .s-card-note:empty {
   display: none;
 }
+/* a state line under a card's description (Everything で検索: whether it is running) */
+.s-card-status {
+  font-size: 12px;
+  color: var(--ink-2);
+  margin-top: 2px;
+}
+.s-card-status:empty {
+  display: none;
+}
 /* search results: every page that has a hit, each under a smaller title */
 .searching .s-title {
   font-size: 20px;

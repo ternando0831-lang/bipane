@@ -61,6 +61,30 @@ for (const { dir, meta } of entries) {
   }
   lines.push('')
 }
+// 7-Zip (7z-wasm): not a package in the app but two files of its own in resources\7z (package.json extraResources),
+// under the LGPL + the unRAR restriction. The LGPL's full text ships next to them.
+{
+  const dir = path.join(root, 'node_modules', '7z-wasm')
+  const meta = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'))
+  lines.push(
+    '='.repeat(78),
+    `7-Zip 24.09, as 7z-wasm ${meta.version} (GNU LGPL 2.1 + unRAR restriction)`,
+    'https://www.7-zip.org/ / https://github.com/use-strict/7z-wasm',
+    '',
+    'Files: resources\\7z\\7zz.umd.js and resources\\7z\\7zz.wasm in the installation folder. Explore Me uses them',
+    'only to extract archives (7z, rar, tar and others); they can be replaced with another build of the library.',
+    'The full text of the GNU LGPL 2.1 is resources\\7z\\LGPL-2.1.txt. Source code: 7-Zip at',
+    'https://www.7-zip.org/download.html, the WebAssembly build at https://github.com/use-strict/7z-wasm.',
+    'The RAR decoder comes from unRAR; its source code may not be used to develop a RAR (WinRAR) compatible',
+    'archiver.',
+    '',
+    readFileSync(path.join(dir, 'License.txt'), 'utf8').trim(),
+    '',
+    readFileSync(path.join(dir, 'unRarLicense.txt'), 'utf8').trim(),
+    ''
+  )
+}
+
 const out = path.join(root, 'build', 'THIRD_PARTY_NOTICES.txt')
 writeFileSync(out, lines.join('\r\n'), 'utf8')
 console.log(`[notices] ${entries.length} packages → ${path.relative(root, out)}${missing.length ? `; no license file: ${missing.join(', ')}` : ''}`)

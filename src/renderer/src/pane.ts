@@ -1,5 +1,6 @@
 import type { Entry, QuickPlace, StatInfo } from '@shared/types'
 import { t } from '@shared/i18n'
+import { isArchiveExt } from '@shared/archives'
 import { api } from './api'
 import { HomeView } from './home'
 import { alert, confirm, isDialogOpen, prompt } from './dialog'
@@ -760,6 +761,7 @@ export class PaneView {
       t.search!.scanned = d.scanned
       t.search!.truncated = d.truncated
       t.search!.indexed = !!d.indexed
+      t.search!.everything = !!d.everything
       if (d.error) t.search!.error = d.error
       // renderList, not just the status: with no hits the list still says 検索中…
       if (t === this.tab) this.renderList()
@@ -1263,7 +1265,8 @@ export class PaneView {
       maxResults: 5000,
       includeHidden: settings.showHidden,
       content: this.searchContent,
-      // 設定 → 機能: Windows' index can be left out (every search walks the folders)
+      // 設定 → 機能: Everything and Windows' index can each be left out (with both off, every search walks)
+      useEverything: !walkAll && feature('everything'),
       useIndex: !walkAll && feature('indexSearch')
     })
   }
@@ -1791,7 +1794,7 @@ export class PaneView {
   /** ここに展開 / 反対側のペインに展開 */
   async unzipSelected(toOther: boolean): Promise<void> {
     const e = this.selectedEntries[0] ?? this.view[this.tab.cursor]
-    if (!e || e.ext !== '.zip') return
+    if (!e || e.isDir || !isArchiveExt(e.ext)) return
     const target = toOther ? this.host.other(this) : this
     if (toOther && (!this.host.otherVisible() || target.isHome)) {
       await alert(t('反対側のペインにフォルダーがありません'), t('2 画面にして反対側でフォルダーを開いてから実行してください。'))
@@ -2226,7 +2229,7 @@ export class PaneView {
         : []),
       { separator: true },
       { label: t('圧縮して zip にする'), icon: G.zip, action: () => void this.zipSelected() },
-      ...(one && one.ext === '.zip'
+      ...(one && !one.isDir && isArchiveExt(one.ext)
         ? [
             { label: t('ここに展開'), icon: G.zip, action: () => void this.unzipSelected(false) },
             ...(dual ? [{ label: t('反対側のペインに展開'), icon: G.zip, action: () => void this.unzipSelected(true) }] : [])
@@ -2731,11 +2734,13 @@ export class PaneView {
           ? ' …'
           : tab.search.truncated
             ? t('（上限で打ち切り）')
-            : tab.search.indexed
-              ? t('（Windows のインデックスから）')
-              : t(' / {n} 項目を走査', { n: tab.search.scanned.toLocaleString() }))
-      if (tab.search.indexed && !tab.search.running) {
-        // the index leaves some folders out (AppData, other drives' excluded parts): offer the full walk
+            : tab.search.everything
+              ? t('（Everything から）')
+              : tab.search.indexed
+                ? t('（Windows のインデックスから）')
+                : t(' / {n} 項目を走査', { n: tab.search.scanned.toLocaleString() }))
+      if ((tab.search.indexed || tab.search.everything) && !tab.search.running) {
+        // an index leaves some folders out (AppData, excluded folders, other drives): offer the full walk
         const q = tab.search.query
         extra = h('button', 'sb-link', { title: t('インデックスに無いフォルダーも含めて、フォルダーを順にたどって検索します') }, t('すべてのフォルダーを検索'))
         extra.addEventListener('click', () => void this.startSearch(q, true))

@@ -1,5 +1,6 @@
 import type { DriveInfo, QuickPlace } from '@shared/types'
 import { t } from '@shared/i18n'
+import { isArchiveExt } from '@shared/archives'
 import { api } from './api'
 import { baseName, isHomePath, HOME_PATH, parentOf } from './format'
 import { G } from './glyphs'
@@ -91,7 +92,7 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'tray', key: '仮置きに入れる／外す', icon: G.tray, shortcut: 'Ctrl+S', feature: 'tray', when: sel, run: () => c.trayToggle(a().selectedPaths) },
     { id: 'pin', key: 'ナビゲーションにピン留め／外す', icon: G.star, shortcut: 'Ctrl+D', when: folder, run: () => c.toggleFavorite(a().tab.path) },
     { id: 'zip', key: '圧縮して zip にする', icon: G.zip, when: sel, run: () => void a().zipSelected() },
-    { id: 'unzip', key: 'ここに展開', icon: G.zip, when: () => a().cursorEntry?.ext === '.zip', run: () => void a().unzipSelected(false) },
+    { id: 'unzip', key: 'ここに展開', icon: G.zip, when: () => isArchiveExt(a().cursorEntry?.ext ?? ''), run: () => void a().unzipSelected(false) },
     { id: 'size', key: 'フォルダーのサイズを計算', icon: G.size, shortcut: 'Alt+S', when: () => a().selectedEntries.some((e) => e.isDir), run: () => a().computeSelectedSizes() },
     { id: 'properties', key: 'プロパティ', icon: G.properties, shortcut: 'Alt+Enter', when: folder, run: () => a().showProperties() },
     { id: 'terminal', key: 'ターミナルで開く', icon: G.terminal, shortcut: 'Ctrl+`', when: folder, run: () => void api.shell.openTerminal(a().tab.path) },

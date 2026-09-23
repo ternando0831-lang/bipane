@@ -14,7 +14,7 @@ You may not:
 - sell, rent or lease the Software, or offer it as part of a product or service.
 
 3. Copyright
-The Software is owned by its author. Third-party software included with the Software is covered by its own license (THIRD_PARTY_NOTICES.txt, LICENSE.electron.txt and LICENSES.chromium.html in the installation folder).
+The Software is owned by its author. Third-party software included with the Software is covered by its own license, and the restrictions in section 2 do not apply to it (THIRD_PARTY_NOTICES.txt, LICENSE.electron.txt and LICENSES.chromium.html in the installation folder). 7-Zip, which the Software uses to extract archives (resources\7z in the installation folder, GNU LGPL), may be replaced or modified by you, and nothing in these terms prevents the analysis of the Software needed to do so.
 
 4. No warranty
 The Software is provided "as is", without warranty of any kind, express or implied, including merchantability, fitness for a particular purpose and non-infringement.

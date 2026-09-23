@@ -88,6 +88,12 @@ export const settings: Record<string, Phrase> = {
   'フォルダーの中身を、占めている容量の大きい順に並べます': 'List what a folder holds by the room it takes, biggest first',
   'サブフォルダーの中のファイルも 1 つの一覧にまとめて表示します': 'Show the files of all subfolders in one list',
   'Windows のインデックスで検索': "Search with Windows' index",
+  'Everything で検索': 'Search with Everything',
+  'Everything（voidtools）が動いていれば、サブフォルダーの検索にそのデータベースを使います。ドライブ全体でもすぐに見つかります':
+    'When Everything (voidtools) is running, searches through subfolders use its database: even a whole drive answers at once',
+  'Everything {version} が動いています': 'Everything {version} is running',
+  'Everything がデータベースを読み込んでいます': 'Everything is loading its database',
+  'Everything が見つかりません（インストールして起動しておくと使われます）': 'Everything is not running (install and start it to use it)',
   '対象の場所はすぐに見つかり、ファイルの中身も検索できます。オフにすると毎回フォルダーをたどります':
     'Indexed places answer at once, file contents included. When off, every search walks the folders',
   サムネイル: 'Thumbnails',

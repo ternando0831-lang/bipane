@@ -37,5 +37,14 @@ export const main: Record<string, Phrase> = {
   '{name}: シンボリック リンク／ジャンクションは含めません': '{name}: symbolic links / junctions are not included',
   '{name}: 展開先の外を指しているため展開しません': '{name}: not extracted, it points outside the destination folder',
   '{name}: パスワード付きの項目は展開できません': '{name}: password-protected items cannot be extracted',
-  '{name}: シンボリック リンクは展開しません': '{name}: symbolic links are not extracted'
+  '{name}: シンボリック リンクは展開しません': '{name}: symbolic links are not extracted',
+  // sevenzip.ts
+  '書庫を読んでいます…': 'Reading the archive…',
+  パスワード付きの書庫は展開できません: 'Password-protected archives cannot be extracted',
+  '書庫として開けませんでした（壊れているか、対応していない形式です）': 'Could not open it as an archive (it is damaged or in a format that is not supported)',
+  書庫が壊れています: 'The archive is damaged',
+  ディスクの空き容量が足りません: 'There is not enough free disk space',
+  '7-Zip がエラーを返しました（{rc}）': '7-Zip reported an error ({rc})',
+  '{name}: 中身が壊れています（元の書庫が壊れている可能性があります）': '{name}: its contents are damaged (the archive may be damaged)',
+  対応していない形式です: 'This format is not supported'
 }

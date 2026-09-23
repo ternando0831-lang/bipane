@@ -111,6 +111,14 @@ export interface SearchRequest {
   content?: boolean
   /** false: walk the folders even where Windows' index could answer (「すべて検索」) */
   useIndex?: boolean
+  /** false: do not ask Everything (voidtools) even when it is running */
+  useEverything?: boolean
+}
+
+/** Everything (voidtools): running with its database loaded, starting up, or not there. */
+export interface EverythingStatus {
+  status: 'ready' | 'loading' | 'missing'
+  version?: string
 }
 
 export interface SearchBatch {
@@ -127,6 +135,8 @@ export interface SearchDone {
   error?: string
   /** answered from Windows' index (instant, but folders the index leaves out are not in it) */
   indexed?: boolean
+  /** answered by Everything (instant; what it does not index — network folders, excluded ones — is not in it) */
+  everything?: boolean
 }
 
 /** Progress / result of a folder-size computation (`fs.dirSize`). */
@@ -240,6 +250,8 @@ export interface ExploreApi {
     cancel(id: string): Promise<void>
     onBatch(cb: (b: SearchBatch) => void): () => void
     onDone(cb: (d: SearchDone) => void): () => void
+    /** Is Everything there to answer searches? (設定 → 機能 shows it) */
+    everything(): Promise<EverythingStatus>
   }
   icon: {
     /** Shell icon as a data URL ('' when there is none), rendered at `px` device pixels. */
@@ -301,10 +313,11 @@ export interface ExploreApi {
   }
   /** Absolute paths of dropped files. Pass an array of File — a FileList turns into `{}` across the bridge. */
   archive: {
-    /** Create `out` (a .zip) from `sources` with Windows' bsdtar; progress on `fs:progress`, cancel via `fs.cancel`. */
+    /** Create `out` (a .zip) from `sources` (yazl); progress on `fs:progress`, cancel via `fs.cancel`. */
     zip(req: { id: string; sources: string[]; out: string }): Promise<void>
-    /** Top-level entry names and total entry count of a zip. */
+    /** Top-level entry names and total entry count of an archive (zip, or anything in SEVEN_ZIP_EXTS). */
     list(zip: string): Promise<{ names: string[]; count: number }>
+    /** Extract a zip (yauzl) or another archive (7-Zip) into `destDir`; progress on `fs:progress`. */
     unzip(req: { id: string; zip: string; destDir: string; overwrite: boolean }): Promise<void>
   }
   app: {

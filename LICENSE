@@ -14,7 +14,7 @@ Copyright (c) 2026 terua. All rights reserved.
 ・本ソフトウェアを販売・貸与すること、または本ソフトウェアを含む製品・サービスとして提供すること
 
 3. 著作権
-本ソフトウェアの著作権は作者に帰属します。本ソフトウェアに含まれる第三者のソフトウェアには、それぞれのライセンスが適用されます（インストール先の THIRD_PARTY_NOTICES.txt、LICENSE.electron.txt、LICENSES.chromium.html）。
+本ソフトウェアの著作権は作者に帰属します。本ソフトウェアに含まれる第三者のソフトウェアには、それぞれのライセンスが適用され、第 2 条の禁止事項は及びません（インストール先の THIRD_PARTY_NOTICES.txt、LICENSE.electron.txt、LICENSES.chromium.html）。書庫の展開に使う 7-Zip（インストール先の resources\7z、GNU LGPL）は、利用者が差し替えたり改変したりでき、そのために必要な範囲で本ソフトウェアを解析することを妨げません。
 
 4. 無保証
 本ソフトウェアは「現状のまま」提供され、明示・黙示を問わず、商品性・特定目的への適合性・権利の非侵害を含むいかなる保証もありません。
@@ -49,7 +49,7 @@ You may not:
 - sell, rent or lease the Software, or offer it as part of a product or service.
 
 3. Copyright
-The Software is owned by its author. Third-party software included with the Software is covered by its own license (THIRD_PARTY_NOTICES.txt, LICENSE.electron.txt and LICENSES.chromium.html in the installation folder).
+The Software is owned by its author. Third-party software included with the Software is covered by its own license, and the restrictions in section 2 do not apply to it (THIRD_PARTY_NOTICES.txt, LICENSE.electron.txt and LICENSES.chromium.html in the installation folder). 7-Zip, which the Software uses to extract archives (resources\7z in the installation folder, GNU LGPL), may be replaced or modified by you, and nothing in these terms prevents the analysis of the Software needed to do so.
 
 4. No warranty
 The Software is provided "as is", without warranty of any kind, express or implied, including merchantability, fitness for a particular purpose and non-infringement.
