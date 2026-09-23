@@ -106,6 +106,8 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'help', key: 'キーボードショートカット', shortcut: 'F1', run: () => c.toggleHelp() }
   ]
   list.push({ id: 'wsSave', key: 'ワークスペースとして保存…', icon: G.newTab, run: () => c.saveWorkspace() })
+  list.push({ id: 'usage', key: '容量の内訳', icon: G.size, when: folder, run: () => a().toggleUsage() })
+  list.push({ id: 'flat', key: 'フラット表示', icon: G.list, when: folder, run: () => void a().toggleFlat() })
   // カラーラベル: put one on the selection, take it off, list a color's items
   for (const col of LABEL_COLORS) {
     list.push({

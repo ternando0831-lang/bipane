@@ -103,6 +103,12 @@ export interface SearchRequest {
   maxResults: number
   /** Descend into hidden / dot-directories too. */
   includeHidden: boolean
+  /** 'flat' (フラット表示): every file below `root`, the query is ignored. Default: names matching the query. */
+  mode?: 'name' | 'flat'
+  /** also match file contents (only where Windows indexes) */
+  content?: boolean
+  /** false: walk the folders even where Windows' index could answer (「すべて検索」) */
+  useIndex?: boolean
 }
 
 export interface SearchBatch {
@@ -117,6 +123,8 @@ export interface SearchDone {
   scanned: number
   truncated: boolean
   error?: string
+  /** answered from Windows' index (instant, but folders the index leaves out are not in it) */
+  indexed?: boolean
 }
 
 /** Progress / result of a folder-size computation (`fs.dirSize`). */

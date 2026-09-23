@@ -1,8 +1,6 @@
-import { promises as fs } from 'node:fs'
-import path from 'node:path'
 import { WebContents } from 'electron'
 import type { DirSizeProgress } from '@shared/types'
-import { describeError } from './listing'
+import { describeError, listDir } from './listing'
 import { onDirChanged, registerJob } from './fsops'
 
 interface Cached {
@@ -46,36 +44,41 @@ export async function dirSize(req: { id: string; path: string }, wc: WebContents
   let dirs = 0
   let last = Date.now()
   const stack = [req.path]
-  try {
-    while (stack.length && !cancelled) {
-      const dir = stack.pop()!
-      let dirents
-      try {
-        dirents = await fs.readdir(dir, { withFileTypes: true })
-      } catch {
-        continue // access denied etc.: skip the branch, keep counting the rest
+  // the pane's own listing (sizes come with the names: no stat per file), a few folders at a time; links and
+  // junctions are never followed, a folder that cannot be read is skipped and the rest still counted
+  const worker = async (): Promise<void> => {
+    while (!cancelled) {
+      const dir = stack.pop()
+      if (dir === undefined) {
+        if (busy === 0) return
+        await new Promise((r) => setTimeout(r, 5)) // another worker may still add folders
+        continue
       }
-      for (const d of dirents) {
-        if (cancelled) break
-        const full = path.join(dir, d.name)
-        if (d.isSymbolicLink()) continue
-        if (d.isDirectory()) {
-          dirs++
-          stack.push(full)
-        } else if (d.isFile()) {
-          files++
-          try {
-            bytes += (await fs.stat(full)).size
-          } catch {
-            /* vanished meanwhile */
+      busy++
+      try {
+        const res = await listDir(dir)
+        for (const e of res.entries) {
+          if (e.isLink) continue
+          if (e.isDir) {
+            dirs++
+            stack.push(e.path)
+          } else {
+            files++
+            bytes += e.size
           }
         }
-        if (Date.now() - last > 200) {
-          last = Date.now()
-          send({ bytes, files, dirs })
-        }
+      } finally {
+        busy--
+      }
+      if (Date.now() - last > 200) {
+        last = Date.now()
+        send({ bytes, files, dirs })
       }
     }
+  }
+  let busy = 0
+  try {
+    await Promise.all([worker(), worker(), worker(), worker()])
     if (cancelled) {
       send({ bytes, files, dirs, done: true, error: 'cancelled' })
     } else {

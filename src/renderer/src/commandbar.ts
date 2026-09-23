@@ -64,7 +64,11 @@ export class CommandBar {
         })),
         { separator: true },
         { label: t('隠しファイル'), checked: settings.showHidden, shortcut: 'Ctrl+H', action: () => host.setShowHidden(!settings.showHidden) },
-        { label: t('プレビュー ウィンドウ'), checked: host.previewVisible(), shortcut: 'Alt+P', action: () => host.togglePreview() }
+        { label: t('プレビュー ウィンドウ'), checked: host.previewVisible(), shortcut: 'Alt+P', action: () => host.togglePreview() },
+        { separator: true },
+        // Explore Me's own ways of looking at a folder
+        { label: t('フラット表示'), checked: !!tab.search?.flat, action: () => void p().toggleFlat() },
+        { label: t('容量の内訳'), checked: !!tab.usage, action: () => p().toggleUsage() }
       ]
     })
     this.menuButton('more', G.more, '', t('その他'), () => {

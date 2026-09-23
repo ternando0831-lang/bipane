@@ -67,6 +67,15 @@ export const features: Record<string, Phrase> = {
   '今開いているタブ一式に名前を付けて保存し、あとで丸ごと開き直せます': 'Save all open tabs under a name and reopen them together later',
   '{n} タブ': (v) => plural(v['n'] ?? '', 'tab'),
   '{a} + {b} タブ': (v) => `${v['a']} + ${v['b']} tabs`,
+  // フラット表示 / 容量の内訳 / インデックス検索
+  フラット表示: 'Flat view',
+  容量の内訳: 'Disk usage',
+  '容量の内訳: 合計 {size}（Esc で戻る）': 'Disk usage: {size} in total (Esc to go back)',
+  ' ・あと {n} フォルダーを集計中': (v) => ` · counting ${plural(v['n'] ?? '', 'more folder')}`,
+  'ファイルの中身も検索（Windows のインデックス対象の場所だけ）': "Search file contents too (only where Windows' index covers)",
+  '（Windows のインデックスから）': " (from Windows' index)",
+  すべてのフォルダーを検索: 'Search all folders',
+  'インデックスに無いフォルダーも含めて、フォルダーを順にたどって検索します': 'Walk every folder, including those the index leaves out',
   // commands
   すべて選択: 'Select all',
   選択の切り替え: 'Invert selection',

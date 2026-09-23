@@ -213,6 +213,8 @@ namespace ShellHost {
         case "trash": OnOwnSta(id, delegate { return ShellOps.Trash(a.Strs("paths"), Hwnd(a)); }); break;
         case "theme": OnUi(id, delegate { ShellMenu.SetDark(a.Bool("dark")); return "null"; }); break;
         case "mica": OnPool(id, delegate { return ShellOps.ExtendFrame(new IntPtr(Convert.ToInt64(a.StrOr("hwnd", "0")))); }); break;
+        case "indexCovered": OnPool(id, delegate { return IndexSearch.Covered(a.Str("path")); }); break;
+        case "indexSearch": OnPool(id, delegate { return IndexSearch.Query(a.Str("path"), a.Str("query"), a.Bool("content"), a.Int("max", 5000)); }); break;
         default: Fail(id, new HostError("EINVAL", "unknown op " + op)); break;
       }
     }

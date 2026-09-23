@@ -2433,3 +2433,56 @@ body.resizing * {
   color: var(--ink-4);
   font-size: 11px;
 }
+
+/* ---------- 容量の内訳: a share bar under each row, the percentage after the size ---------- */
+.row.usage::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  bottom: 1px;
+  height: 3px;
+  width: calc((100% - 16px) * var(--pct, 0));
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.6;
+  pointer-events: none;
+}
+.row.usage .col-size[data-pct]::after {
+  content: attr(data-pct);
+  margin-left: 6px;
+  color: var(--ink-4);
+}
+/* 中身も検索 (search mode): a toggle left of the search icon */
+.filter-content {
+  position: absolute;
+  right: 32px;
+  top: 4px;
+  width: 26px;
+  height: 24px;
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+}
+.filter-content[hidden] {
+  display: none;
+}
+.filter-content:hover {
+  background: var(--hover);
+}
+.filter-content.on {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+.filterwrap.search .filter-input {
+  padding-right: 64px;
+}
+.sb-link {
+  margin-left: 12px;
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.sb-link:hover {
+  opacity: 0.8;
+}

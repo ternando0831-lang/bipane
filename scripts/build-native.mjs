@@ -34,6 +34,7 @@ const args = [
   '-r:System.Windows.Forms.dll',
   '-r:System.Drawing.dll',
   '-r:System.Web.Extensions.dll',
+  '-r:System.Data.dll',
   ...sources
 ]
 try {

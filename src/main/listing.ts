@@ -129,10 +129,17 @@ function attrFlags(dir: string): Promise<Map<string, string>> {
   })
 }
 
+/** One entry from a full path and its attributes (Windows' index answers this way: no reparse tag). */
+export function entryFromRow(full: string, attr: number, size: number, mtime: number, ctime: number): Entry {
+  const e = entriesFromRows(path.dirname(full), [[path.basename(full), attr, size, mtime, ctime, 0]])[0]
+  e.path = full
+  return e
+}
+
 /** Type names already asked for (per extension, '' = folder); they never change while the app runs. */
 const typeNameCache = new Map<string, string>()
 
-async function typeNamesFor(entries: Entry[]): Promise<Record<string, string>> {
+export async function typeNamesFor(entries: Entry[]): Promise<Record<string, string>> {
   const exts = new Set<string>(entries.map((e) => (e.isDir ? '' : e.ext)))
   const missing = [...exts].filter((x) => !typeNameCache.has(x))
   if (missing.length) {

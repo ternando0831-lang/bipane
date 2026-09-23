@@ -263,6 +263,12 @@ export class PaneView {
     // like Explorer: "show hidden" reveals hidden items but not protected OS files (hidden + system)
     let list = source.filter((e) => !e.system && (settings.showHidden || !e.hidden))
     if (q) list = list.filter((e) => e.name.toLowerCase().includes(q))
+    if (t.usage && !t.search) {
+      // 容量の内訳: biggest first, folders and files together (a folder still being counted sorts by what is known)
+      const size = new Map(list.map((e) => [e, this.usageOf(e)]))
+      this.viewCache = list.sort((a, b) => (size.get(b) ?? 0) - (size.get(a) ?? 0) || a.name.localeCompare(b.name))
+      return this.viewCache
+    }
     this.viewCache = sortEntries(list, t.sortKey, t.sortAsc)
     return this.viewCache
   }
@@ -345,7 +351,14 @@ export class PaneView {
     const address = h('div', 'address')
     address.append(this.crumbs, this.pathInput, this.suggest)
     this.filterMode.append(svg(ICON.search))
-    this.filterWrap.append(this.filterInput, this.filterMode)
+    this.filterWrap.append(this.filterInput, this.contentBtn, this.filterMode)
+    this.contentBtn.addEventListener('click', () => {
+      this.searchContent = !this.searchContent
+      this.contentBtn.classList.toggle('on', this.searchContent)
+      const q = this.tab.search?.query
+      if (this.tab.searchMode && q && !this.tab.search?.kind) void this.startSearch(q)
+      else this.filterInput.focus()
+    })
     this.pathBar.append(this.toolLeft, address, this.filterWrap)
 
     this.buildHeader()
@@ -705,6 +718,7 @@ export class PaneView {
       t.search!.running = false
       t.search!.scanned = d.scanned
       t.search!.truncated = d.truncated
+      t.search!.indexed = !!d.indexed
       if (d.error) t.search!.error = d.error
       // renderList, not just the status: with no hits the list still says 検索中…
       if (t === this.tab) this.renderList()
@@ -722,6 +736,7 @@ export class PaneView {
       // the status line sums the selection: only a selected folder matters, and one redraw per frame is plenty
       // (several totals report every 200 ms, and summing walks the whole selection)
       if (this.tab.selected.has(p)) this.scheduleStatus()
+      if (this.tab.usage && !this.tab.search) this.scheduleUsage()
     })
   }
 
@@ -988,9 +1003,11 @@ export class PaneView {
     t.loading = false
     if (t.viewAuto && !t.error) {
       // a freshly opened folder: its remembered view, or icons when it is mostly pictures / videos
-      t.view = viewForFolder(t.path, t.entries)
+      t.view = t.usage ? 'details' : viewForFolder(t.path, t.entries)
       t.viewAuto = false
     }
+    // 容量の内訳 carries on into the folder just opened: count its folders too
+    if (t.usage) for (const e of t.entries) if (e.isDir && !e.isLink) requestSize(e.path)
     if (t === this.tab) {
       // a re-list (watcher, after an operation) keeps the rows that did not change: rebuilding every row replays
       // each thumbnail's fade-in, and reading a file for its thumbnail alone fires the watcher (last access time)
@@ -1165,6 +1182,7 @@ export class PaneView {
     const where = tab && !this.isHome ? baseName(tab.path) : ''
     this.filterInput.placeholder = on ? t('{where} とサブフォルダーを検索（Enter）', { where }) : t('{where} を絞り込み', { where })
     this.filterMode.replaceChildren(svg(on ? ICON.subfolders : ICON.search))
+    this.contentBtn.hidden = !on // 中身も検索 only means something when searching subfolders
     // while the user is typing in the box, leave the text alone — unless the tab underneath changed
     if (tab && (force || document.activeElement !== this.filterInput)) this.filterInput.value = on ? (tab.search?.query ?? '') : tab.filter
   }
@@ -1176,18 +1194,100 @@ export class PaneView {
     this.filterInput.value = t.searchMode ? (t.search?.query ?? '') : t.filter
     this.focusFilter()
   }
-  private async startSearch(query: string): Promise<void> {
-    const t = this.tab
+  /** Search the folder and its subfolders: from Windows' index where it covers the folder (instant, and the file
+   *  contents with 中身も検索), otherwise by walking. `walkAll` skips the index (「すべてのフォルダーを検索」). */
+  private async startSearch(query: string, walkAll = false): Promise<void> {
+    const tab = this.tab
     if (!query.trim()) return
-    if (t.search?.running) await api.search.cancel(t.search.id)
-    t.search = { id: uid(), query, running: true, hits: [], scanned: 0, truncated: false }
-    t.filter = '' // a leftover filter must not silently narrow the search results
-    t.selected.clear()
-    t.cursor = -1
-    t.anchor = -1
+    if (tab.search?.running) await api.search.cancel(tab.search.id)
+    tab.search = { id: uid(), query, running: true, hits: [], scanned: 0, truncated: false }
+    tab.filter = '' // a leftover filter must not silently narrow the search results
+    tab.selected.clear()
+    tab.cursor = -1
+    tab.anchor = -1
     this.invalidate()
     this.render()
-    await api.search.start({ id: t.search.id, root: t.path, query, maxResults: 5000, includeHidden: settings.showHidden })
+    await api.search.start({
+      id: tab.search.id,
+      root: tab.path,
+      query,
+      maxResults: 5000,
+      includeHidden: settings.showHidden,
+      content: this.searchContent,
+      useIndex: !walkAll
+    })
+  }
+  /** 中身も検索: match file contents too (Windows' index only) */
+  private searchContent = false
+  private contentBtn = h('button', 'filter-content', { title: t('ファイルの中身も検索（Windows のインデックス対象の場所だけ）') }, svg('M3.5 1.5h6l3 3v10h-9zM5.5 8h5M5.5 10.5h5M5.5 5.5h2'))
+
+  /** フラット表示: every file below this folder in one list (the 場所 under each name); again or Esc returns. */
+  async toggleFlat(): Promise<void> {
+    const tab = this.tab
+    if (tab.search?.flat) return this.clearFilterAndSearch()
+    if (this.isHome) return
+    if (tab.search?.running) void api.search.cancel(tab.search.id)
+    const id = uid()
+    tab.search = { id, query: t('フラット表示'), running: true, hits: [], scanned: 0, truncated: false, kind: 'list', flat: true }
+    tab.searchMode = false
+    tab.filter = ''
+    tab.selected.clear()
+    tab.cursor = -1
+    tab.anchor = -1
+    this.applySearchMode(true)
+    this.invalidate()
+    this.render()
+    await api.search.start({ id, root: tab.path, query: '', maxResults: 50000, includeHidden: settings.showHidden, mode: 'flat' })
+  }
+
+  /**
+   * 容量の内訳: this folder's items by the room they take — folders' totals counted in the background, the biggest
+   * first, a bar for each one's share. Opening a folder keeps the mode (drill down); again or Esc ends it.
+   */
+  toggleUsage(): void {
+    const tab = this.tab
+    if (this.isHome) return
+    tab.usage = !tab.usage
+    if (tab.usage) {
+      if (tab.view !== 'details') tab.view = 'details' // the bars live in the details rows (not remembered)
+      this.requestUsage()
+    }
+    this.invalidateView()
+    this.render()
+  }
+  private requestUsage(): void {
+    for (const e of this.tab.entries) if (e.isDir && !e.isLink) requestSize(e.path)
+  }
+  /** size an item takes: a folder's counted total (-1 while unknown), a file's own size */
+  private usageOf(e: Entry): number {
+    if (!e.isDir) return e.size
+    return folderSize(e.path)?.bytes ?? -1
+  }
+  private usageTotal = 0
+  private usageTimer: ReturnType<typeof setTimeout> | null = null
+  /** totals arrive one folder at a time: re-sort at most every 400 ms */
+  private scheduleUsage(): void {
+    if (this.usageTimer) return
+    this.usageTimer = setTimeout(() => {
+      this.usageTimer = null
+      if (!this.tab.usage || this.tab.search) return
+      this.invalidateView()
+      this.renderList()
+    }, 400)
+  }
+  /** the share bar and percentage on a details row (usage mode) */
+  private applyUsage(row: HTMLElement, e: Entry): void {
+    const on = !!this.tab.usage && !this.tab.search && this.tab.view === 'details'
+    row.classList.toggle('usage', on)
+    const cell = row.querySelector<HTMLElement>('.col-size')
+    if (!on) {
+      if (cell) delete cell.dataset['pct']
+      return
+    }
+    const u = this.usageOf(e)
+    const pct = this.usageTotal > 0 && u > 0 ? u / this.usageTotal : 0
+    row.style.setProperty('--pct', String(pct))
+    if (cell) cell.dataset['pct'] = u < 0 ? '…' : pct >= 0.001 ? `${(pct * 100).toFixed(pct >= 0.1 ? 0 : 1)}%` : ''
   }
   private exitSearch(rerender: boolean, relist = true): void {
     const t = this.tab
@@ -1724,6 +1824,7 @@ export class PaneView {
     if (k === 'Escape') {
       handled()
       if (t.search || t.filter) this.clearFilterAndSearch()
+      else if (t.usage) this.toggleUsage()
       else {
         t.selected.clear()
         this.renderList()
@@ -2245,6 +2346,7 @@ export class PaneView {
   renderList(): void {
     const tab = this.tab
     const v = this.view
+    if (tab.usage && !tab.search) this.usageTotal = v.reduce((s, e) => s + Math.max(0, this.usageOf(e)), 0)
     const { cols, cellH } = this.layout()
     this.spacer.style.height = Math.ceil(v.length / cols) * cellH + 'px'
     this.empty.textContent = tab.error
@@ -2416,6 +2518,7 @@ export class PaneView {
       }
       row.dataset['i'] = String(i)
       this.applyLabel(row, e)
+      this.applyUsage(row, e)
       row.classList.toggle('selected', t.selected.has(e.path))
       row.classList.toggle('cursor', i === t.cursor)
       row.classList.toggle('hidden', e.hidden)
@@ -2444,19 +2547,39 @@ export class PaneView {
     const v = this.view
     const sel = this.selectedEntries
     let text: string
+    let extra: HTMLElement | null = null
     if (tab.search?.kind === 'list') {
-      // a list that is not a search (カラーラベル): what it is, how many, and the way back
-      text = t('{query}: {n} 件（Esc で戻る）', { query: tab.search.query, n: v.length.toLocaleString() }) + (tab.search.running ? ' …' : '')
+      // a list that is not a search (カラーラベル, フラット表示): what it is, how many, and the way back
+      text =
+        t('{query}: {n} 件（Esc で戻る）', { query: tab.search.query, n: v.length.toLocaleString() }) +
+        (tab.search.running ? ' …' : tab.search.truncated ? t('（上限で打ち切り）') : '')
     } else if (tab.search) {
       text =
         t('検索 "{query}": {n} 件', { query: tab.search.query, n: v.length }) +
-        (tab.search.running ? ' …' : tab.search.truncated ? t('（上限で打ち切り）') : t(' / {n} 項目を走査', { n: tab.search.scanned.toLocaleString() }))
+        (tab.search.running
+          ? ' …'
+          : tab.search.truncated
+            ? t('（上限で打ち切り）')
+            : tab.search.indexed
+              ? t('（Windows のインデックスから）')
+              : t(' / {n} 項目を走査', { n: tab.search.scanned.toLocaleString() }))
+      if (tab.search.indexed && !tab.search.running) {
+        // the index leaves some folders out (AppData, other drives' excluded parts): offer the full walk
+        const q = tab.search.query
+        extra = h('button', 'sb-link', { title: t('インデックスに無いフォルダーも含めて、フォルダーを順にたどって検索します') }, t('すべてのフォルダーを検索'))
+        extra.addEventListener('click', () => void this.startSearch(q, true))
+      }
+    } else if (tab.usage) {
+      let pending = 0
+      for (const e of v) if (e.isDir && !folderSize(e.path)?.done) pending++
+      text = t('容量の内訳: 合計 {size}（Esc で戻る）', { size: formatSize(this.usageTotal) }) + (pending ? t(' ・あと {n} フォルダーを集計中', { n: pending }) : '')
     } else {
       // Explorer's wording: "10 個の項目"
       text = t('{n} 個の項目', { n: v.length.toLocaleString() })
       if (tab.filter) text += t('（{n} 個中）', { n: tab.entries.filter((e) => !e.system && (settings.showHidden || !e.hidden)).length.toLocaleString() })
     }
     this.statusText.replaceChildren(h('span', '', {}, text))
+    if (extra) this.statusText.append(extra)
     if (sel.length) {
       // files count as they are; folders count once their total is known (Alt+S), "…" while computing
       let size = 0

@@ -45,7 +45,13 @@ export interface Tab {
     error?: string
     /** 'list': not a search but a gathered list in the same place (カラーラベル); the status line says so */
     kind?: 'search' | 'list'
+    /** フラット表示 */
+    flat?: boolean
+    /** answered from Windows' index (folders it leaves out are missing: 「すべてのフォルダーを検索」 walks them) */
+    indexed?: boolean
   } | null
+  /** 容量の内訳: sorted by the room each item takes, folders counted in the background */
+  usage?: boolean
   /** bumps on every load request; a response for an older request is dropped */
   loadSeq: number
   /** the next load picks the folder's own view (remembered, else guessed from its contents) */
