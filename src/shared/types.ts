@@ -293,8 +293,6 @@ export interface ExploreApi {
     minimize(): void
     toggleMaximize(): void
     close(): void
-    isMaximized(): Promise<boolean>
-    onMaximized(cb: (max: boolean) => void): () => void
     /** The app theme: Mica's tint, the caption buttons and the shell menus follow it. */
     setTheme(mode: 'system' | 'light' | 'dark'): void
     /** Whether the OS currently prefers dark colors. */

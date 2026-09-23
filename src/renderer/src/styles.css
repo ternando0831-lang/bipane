@@ -183,8 +183,8 @@ svg {
 /* ---------- window ---------- */
 /* Mica is for dark only. Light Mica barely separates the frame from the white surfaces (#f2f3f9 against #ffffff,
    tinted by the wallpaper), so light always paints Windows' own Mica fallback color. Dark paints it only where
-   Windows draws no Mica: while maximized (Electron 33 drops it there, it comes out black), before 22H2, and after a
-   restore the helper could not bring it back from (main's refreshMica). */
+   Windows draws no Mica: before 22H2, and after a restore the helper could not bring it back from (main's
+   refreshMica). Maximized windows keep Mica, like File Explorer (Electron 33 lost it there; 44 does not). */
 :root {
   --mica-solid: #f3f3f3;
 }
@@ -192,7 +192,6 @@ svg {
   --mica-solid: #202020;
 }
 :root[data-theme='light'] body,
-html.maximized body,
 html.no-mica body {
   background: var(--mica-solid);
 }

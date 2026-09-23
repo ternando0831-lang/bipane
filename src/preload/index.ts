@@ -84,8 +84,6 @@ const api: ExploreApi = {
     minimize: () => ipcRenderer.send('win:minimize'),
     toggleMaximize: () => ipcRenderer.send('win:toggleMaximize'),
     close: () => ipcRenderer.send('win:close'),
-    isMaximized: () => invoke('win:isMaximized'),
-    onMaximized: on<boolean>('win:maximized'),
     setTheme: (mode) => ipcRenderer.send('win:setTheme', mode),
     systemDark: () => invoke('win:systemDark'),
     onSystemTheme: on<boolean>('win:systemTheme'),

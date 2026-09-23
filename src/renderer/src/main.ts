@@ -86,11 +86,8 @@ function setAccent(c: string): void {
 }
 void api.win.accent().then(setAccent)
 api.win.onAccent(setAccent)
-// no Mica while maximized, before 22H2, or when it could not be brought back after a restore (see styles.css):
-// the page paints the fallback color itself
-const setMaximized = (on: boolean): void => void document.documentElement.classList.toggle('maximized', on)
-void api.win.isMaximized().then(setMaximized)
-api.win.onMaximized(setMaximized)
+// no Mica before 22H2, or when it could not be brought back after a restore (see styles.css): the page paints the
+// fallback color itself
 const setMica = (on: boolean): void => void document.documentElement.classList.toggle('no-mica', !on)
 void api.win.hasMica().then(setMica)
 api.win.onMica(setMica)

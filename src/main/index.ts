@@ -62,10 +62,10 @@ function paintChrome(): void {
   }
 }
 
-// Electron 33 drops the frame's glass margins while the window is maximized (on purpose: a maximized window overhangs
-// its monitor, and the glass would bleed onto the next one), so the page paints the Mica fallback color then. It
-// never puts them back on restore, which leaves Mica black: the helper extends the frame again. If it can't, the
-// page paints the fallback color for the rest of the session.
+// Electron 33 dropped the frame's glass margins while the window was maximized (Mica came out black) and never put
+// them back on restore, which left Mica black: the helper extends the frame again after a restore. If it can't, the
+// page paints the Mica fallback color for the rest of the session. Electron 44 draws Mica while maximized (also when
+// it starts maximized); whether it still loses it on restore is unchecked, so the refresh stays.
 let micaLost = false
 function refreshMica(): void {
   if (!HAS_MICA || micaLost || !win || win.isDestroyed()) return
@@ -138,11 +138,7 @@ function createWindow(): void {
     if (d.level === 'warning' || d.level === 'error') console.error(`[renderer] ${d.message} (${d.sourceId}:${d.lineNumber})`)
   })
   win.webContents.on('render-process-gone', (_e, d) => console.error('[renderer gone]', d.reason))
-  win.on('maximize', () => win?.webContents.send('win:maximized', true))
-  win.on('unmaximize', () => {
-    win?.webContents.send('win:maximized', false)
-    refreshMica()
-  })
+  win.on('unmaximize', refreshMica)
   win.on('closed', () => {
     win = null
     // the settings window belongs to the main one: it would otherwise keep the app running on its own
@@ -475,7 +471,6 @@ function registerIpc(): void {
   ipc.on('win:minimize', () => win?.minimize())
   ipc.on('win:toggleMaximize', () => (win?.isMaximized() ? win.unmaximize() : win?.maximize()))
   ipc.on('win:close', () => win?.close())
-  ipc.handle('win:isMaximized', () => !!win?.isMaximized())
   ipc.on('win:setTheme', (_e, mode: ThemeMode) => applyTheme(mode))
   ipc.handle('win:systemDark', () => nativeTheme.shouldUseDarkColors)
   ipc.handle('win:hasMica', () => HAS_MICA && !micaLost)
