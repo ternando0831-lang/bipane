@@ -124,6 +124,9 @@ export class Sidebar {
     window.addEventListener('focus', () => void this.loadDrives())
   }
 
+  get driveList(): DriveInfo[] {
+    return this.drives
+  }
   get placesList(): QuickPlace[] {
     return this.placeList
   }

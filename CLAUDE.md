@@ -61,6 +61,9 @@ Electron 33 + electron-vite + TypeScript（レンダラーはフレームワー�
 - **表示方法はフォルダーごと**（`settings.folderViews`、小文字パス → ViewMode、上限 1000）。`navigate` が `tab.viewAuto` を立て、`load` が記憶値か中身からの推定（画像・動画が 6 割以上ならアイコン）を適用する。`setView` がそのフォルダーに記憶する
 - 隠しファイルはエクスプローラーと同じ: 隠し属性だけで判定（`.git` のようなドット名は表示）、隠し + システム（保護された OS ファイル）は隠しファイル表示中も出さない
 - **OneDrive のクラウドのみのファイル（`Entry.cloud === 1`）は中身を読まない。** サムネイルは Windows のキャッシュだけ（`cacheOnly`）、プレビューは「表示する（ダウンロードされます）」を押したときだけ
-- UI 文言は日本語。ショートカット追加時は `index.html` のヘルプ、コンテキストメニュー（`pane.ts` の `showEntryMenu` / `showBackgroundMenu`）、コマンドバー（`commandbar.ts`）の表記も同時に更新する
+- **UI 文言は日本語で書き、必ず `t('日本語', { vars })`（`@shared/i18n`）を通す。** 日本語がそのままキーで、英語は `src/shared/locales/en/*.ts`（領域ごと。新機能は `features.ts`）。文を訳した断片の連結で作らない（`{n}` などのプレースホルダーで 1 キーに）。ショートカット表記はキーの外（`t('コピー') + '  Ctrl+C'`）。`index.html` の固定文言は `data-i18n` / `data-i18n-title`。main の文言は関数の中で `t()`（言語はレンダラーから `app:setLang` で届く）。変更したら `npm run i18n` で訳の抜け・食い違い（同じ日本語で意味が違う語は別のキーにする: 「更新」→「更新日時」）を 0 にする。**`pane.ts` などで局所変数に `t` を使わない**（`const t = this.tab` が `t()` を隠す）
+- 言語は起動時に `lang.ts` が決める（ほかのモジュールより先に import）。切り替えはタブを保ったまま再読み込み
+- ショートカット追加時は `index.html` のヘルプ、コンテキストメニュー（`pane.ts` の `showEntryMenu` / `showBackgroundMenu`）、コマンドバー（`commandbar.ts`）、コマンドパレットの操作一覧（`commands.ts`）の表記も同時に更新する
+- **Space はクイックルック**（名前ジャンプの入力から 1 秒以内は名前の一部）、Ctrl+Space が選択の切り替え（エクスプローラーと同じ）。Ctrl+K / Ctrl+Shift+P がコマンドパレット。クイックルックはプレビュー（`Preview`）をもう 1 つ大きな枠に作って描画を共有している（クラウドのみのファイルを読まない約束もそのまま効く）
 - **キー操作はエクスプローラー準拠**（文字入力＝名前ジャンプ、Backspace＝戻る、F5＝更新、F4 / Alt+D＝アドレスバー、F3 / Ctrl+E＝検索、Ctrl+Shift+2/3/5/6＝表示）。独自機能は衝突しないキーへ（2 画面の転送は Shift+F5 / F6）。矢印キーの分岐は Alt 付きを除外する（Alt+↑ がカーソル移動に吸われていた）
 - 右クリックは自前の Windows 11 風メニュー（`menu.ts`、上にアイコン列）。Shift+右クリック / Shift+F10 /「その他のオプションを確認」は補助プロセスの `menu`（Windows 本来のメニュー）。rename / delete / paste / newfolder / フォルダーを開く は補助プロセスが実行せずにアプリへ返し、アプリの処理（undo・その場の名前変更）で行う

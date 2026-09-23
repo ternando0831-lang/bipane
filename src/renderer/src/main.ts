@@ -15,6 +15,9 @@ import { alert, infoToast } from './dialog'
 import { redo, undo } from './undo'
 import { TrayPanel } from './tray'
 import { CommandBar } from './commandbar'
+import { QuickLook } from './quicklook'
+import { isPaletteOpen, openPalette } from './palette'
+import { paletteSource, type CommandContext } from './commands'
 
 const app = document.getElementById('app')!
 const panesEl = document.getElementById('panes')!
@@ -86,6 +89,7 @@ const host: PaneHost = {
     if (p.index !== activeIndex) return
     void preview.show(p.cursorEntry)
     commandBar?.update()
+    quickLook?.sync()
   },
   togglePreview: () => setPreview(!preview.visible),
   homePath: () => homePath,
@@ -130,7 +134,52 @@ const host: PaneHost = {
   places: () => sidebar.placesList,
   navigated: (p, from, to) => void syncOther(p, from, to),
   setSyncNav,
-  revealInNav: (p) => void sidebar.reveal(p)
+  revealInNav: (p) => void sidebar.reveal(p),
+  quickLook: () => openQuickLook()
+}
+
+// ---- クイックルック / コマンドパレット ----
+let quickLook: QuickLook | undefined
+function openQuickLook(): void {
+  const p = active()
+  if (p.isHome || !p.cursorEntry) return
+  quickLook ??= new QuickLook()
+  quickLook.open({
+    items: () => p.view,
+    cursor: () => p.tab.cursor,
+    moveTo: (i) => p.goTo(i),
+    open: (e) => p.openEntry(e),
+    reveal: (path) => preview.onReveal?.(path),
+    closed: () => p.focus()
+  })
+}
+function commandContext(): CommandContext {
+  return {
+    active,
+    panes: () => panes,
+    activate: (p) => host.activate(p),
+    dual: () => !single,
+    setSingle,
+    previewVisible: () => preview.visible,
+    togglePreview: () => setPreview(!preview.visible),
+    setShowHidden,
+    setSyncNav,
+    swapPanes,
+    cycleTheme,
+    openSettings: () => void openSettings(),
+    toggleHelp: () => document.getElementById('help')!.classList.toggle('open'),
+    undo: () => void doUndo(false),
+    redo: () => void doUndo(true),
+    quickLook: openQuickLook,
+    trayToggle: (paths) => host.trayToggle(paths),
+    toggleFavorite: doToggleFavorite,
+    revealInNav: (p) => void sidebar.reveal(p),
+    places: () => sidebar.placesList,
+    drives: () => sidebar.driveList
+  }
+}
+function showPalette(): void {
+  openPalette(paletteSource(commandContext()))
 }
 
 // ---- ペインの同期ナビゲーション ----
@@ -573,10 +622,16 @@ window.addEventListener(
   true
 )
 window.addEventListener('keydown', (e) => {
-  if (isDialogOpen()) return
+  // dialogs, the palette and クイックルック own the keyboard while they are up
+  if (isDialogOpen() || isPaletteOpen() || quickLook?.isOpen) return
   const tag = (e.target as HTMLElement).tagName
   const inInput = tag === 'INPUT' || tag === 'TEXTAREA'
   const k = e.key.toLowerCase()
+  if (e.ctrlKey && !e.altKey && ((k === 'k' && !e.shiftKey) || (k === 'p' && e.shiftKey))) {
+    e.preventDefault()
+    showPalette()
+    return
+  }
   if (e.key === 'Tab' && !inInput && !e.ctrlKey && !e.shiftKey) {
     e.preventDefault()
     if (!single) host.activate(host.other(active()))

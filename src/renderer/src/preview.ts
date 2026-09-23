@@ -5,6 +5,7 @@ import { fileUrl, formatDate, formatSize, IMAGE_EXT, parentOf, typeLabel, VIDEO_
 import { iconEl } from './icons'
 import { folderSize, onSizeUpdate, requestSize } from './dirsize'
 import { renderMarkdown } from './markdown'
+import { settings } from './state'
 
 const MARKDOWN_EXT = new Set(['.md', '.markdown'])
 const AUDIO_EXT = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac'])
@@ -127,7 +128,25 @@ export class Preview {
     this.meta.append(rows)
 
     if (e.isDir) {
-      this.stage.append(el('div', 'pv-empty', t('フォルダー')))
+      // a look inside: its first items (the listing reads names only — nothing is downloaded or opened)
+      const inside = el('div', 'pv-folder')
+      this.stage.append(inside)
+      void api.fs.list(e.path).then((r) => {
+        if (my !== this.seq) return
+        if (r.error) return void inside.append(el('div', 'pv-empty', r.error))
+        const items = r.entries
+          .filter((x) => !x.system && (settings.showHidden || !x.hidden))
+          .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
+        if (!items.length) return void inside.append(el('div', 'pv-empty', t('このフォルダーは空です')))
+        const SHOW = 200
+        for (const x of items.slice(0, SHOW)) {
+          const row = el('div', 'pv-folder-row' + (x.hidden ? ' hidden' : ''))
+          row.append(iconEl(x), el('span', 'pv-folder-name', x.name))
+          inside.append(row)
+        }
+        if (items.length > SHOW) inside.append(el('div', 'pv-more', t('…他 {n} 件', { n: (items.length - SHOW).toLocaleString() })))
+        addRow(t('項目'), t('{n} 個の項目', { n: items.length.toLocaleString() }))
+      })
       // size on demand: counting a big tree costs time, so it is a button until asked
       const s = folderSize(e.path)
       this.sizeCell = el('div', 'pv-v')

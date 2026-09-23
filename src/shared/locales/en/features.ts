@@ -16,6 +16,14 @@ export const features: Record<string, Phrase> = {
   ダーク: 'Dark',
   '言語 / Language': '言語 / Language',
   'Windows の表示言語に合わせる': 'Use Windows display language',
+  // help (index.html)
+  'Explore Me の機能': 'Explore Me extras',
+  'コマンドパレット（操作・タブ・フォルダーを名前で探して実行。パスを入力すると移動）':
+    'Command palette (find any command, tab or folder by name; type a path to go there)',
+  'クイックルック（大きなプレビュー。←→ で前後の項目、Enter で開く、Space / Esc で閉じる）':
+    'Quick Look (large preview; ←→ for the previous / next item, Enter to open, Space / Esc to close)',
+  コマンドパレット: 'Command palette',
+  項目: 'Items',
   // クイックルック
   クイックルック: 'Quick Look',
   前へ: 'Previous',

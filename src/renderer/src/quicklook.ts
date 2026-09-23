@@ -1,0 +1,157 @@
+import type { Entry } from '@shared/types'
+import { t } from '@shared/i18n'
+import { Preview } from './preview'
+import { formatSize } from './format'
+
+/**
+ * クイックルック: Space shows the item under the cursor full-window; the arrow keys walk the list (the pane's cursor
+ * moves along, so closing leaves you where you looked), Enter opens it, Space / Esc close. It is the preview pane's
+ * renderer on a bigger stage, so every type it shows (images, video, audio, PDF, text, Markdown, Windows' thumbnail)
+ * and every rule it keeps (online-only cloud files are not downloaded without asking) apply here too.
+ */
+export interface QuickLookHost {
+  /** what the viewer walks through: the active pane's items in their current order */
+  items(): Entry[]
+  cursor(): number
+  /** move the pane's cursor (and selection) to item i */
+  moveTo(i: number): void
+  open(e: Entry): void
+  /** a Markdown link to a local file: show it in the list */
+  reveal(path: string): void
+  /** the viewer closed: give the keyboard back to the list */
+  closed(): void
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag)
+  if (cls) e.className = cls
+  if (text !== undefined) e.textContent = text
+  return e
+}
+
+export class QuickLook {
+  private overlay = el('div', 'ql-overlay')
+  private box = el('div', 'ql-box')
+  private bar = el('div', 'ql-bar')
+  private title = el('div', 'ql-title')
+  private counter = el('div', 'ql-counter')
+  private stageRoot = el('div', 'ql-preview')
+  private preview = new Preview(this.stageRoot)
+  private host: QuickLookHost | null = null
+  private index = -1
+
+  constructor() {
+    const btn = (label: string, title: string, fn: () => void): HTMLButtonElement => {
+      const b = el('button', 'ql-btn', label)
+      b.title = title
+      b.addEventListener('click', fn)
+      return b
+    }
+    const prev = btn('‹', t('前へ') + '  ←', () => this.step(-1))
+    const next = btn('›', t('次へ') + '  →', () => this.step(1))
+    const open = btn(t('開く'), t('開く') + '  Enter', () => this.openCurrent())
+    const close = btn('✕', t('閉じる') + '  Esc', () => this.close())
+    close.classList.add('ql-close')
+    this.bar.append(prev, next, this.title, this.counter, open, close)
+    this.box.append(this.bar, this.stageRoot)
+    this.overlay.append(this.box)
+    this.overlay.tabIndex = -1
+    this.overlay.setAttribute('role', 'dialog')
+    this.overlay.setAttribute('aria-modal', 'true')
+    // a click on the dimmed backdrop closes it; clicks inside the box are for the content (video controls, links)
+    this.overlay.addEventListener('mousedown', (e) => {
+      if (e.target === this.overlay) this.close()
+    })
+    this.overlay.addEventListener('keydown', (e) => this.onKey(e))
+    this.preview.onReveal = (p) => {
+      this.close()
+      this.host?.reveal(p)
+    }
+  }
+
+  get isOpen(): boolean {
+    return this.overlay.isConnected
+  }
+
+  open(host: QuickLookHost): void {
+    const items = host.items()
+    const i = host.cursor()
+    if (!items[i]) return
+    this.host = host
+    this.index = i
+    document.body.append(this.overlay)
+    this.preview.setVisible(true)
+    this.overlay.focus({ preventScroll: true })
+    this.show()
+  }
+
+  close(): void {
+    if (!this.isOpen) return
+    this.preview.setVisible(false) // stops a playing video and lets go of its file
+    this.overlay.remove()
+    const h = this.host
+    this.host = null
+    h?.closed()
+  }
+
+  /** The list changed under the viewer (refresh, delete): follow the item by path, or close when it is gone. */
+  sync(): void {
+    if (!this.isOpen || !this.host) return
+    const items = this.host.items()
+    const cur = this.host.cursor()
+    if (!items[cur]) return this.close()
+    if (cur !== this.index) {
+      this.index = cur
+      this.show()
+    }
+  }
+
+  private get current(): Entry | undefined {
+    return this.host?.items()[this.index]
+  }
+
+  private show(): void {
+    const e = this.current
+    const items = this.host?.items() ?? []
+    if (!e) return
+    this.title.replaceChildren(el('span', 'ql-name', e.name))
+    if (!e.isDir) this.title.append(el('span', 'ql-size', formatSize(e.size)))
+    this.counter.textContent = `${this.index + 1} / ${items.length}`
+    void this.preview.show(e, true)
+  }
+
+  private step(d: number): void {
+    const items = this.host?.items() ?? []
+    if (!items.length) return
+    const i = Math.max(0, Math.min(items.length - 1, this.index + d))
+    if (i === this.index) return
+    this.index = i
+    this.host?.moveTo(i)
+    this.show()
+  }
+
+  private openCurrent(): void {
+    const e = this.current
+    if (!e) return
+    this.close()
+    this.host?.open(e)
+  }
+
+  private onKey(e: KeyboardEvent): void {
+    // the text inside (a Markdown source view, the PDF frame) keeps its own keys only when it has the focus
+    if (e.isComposing) return
+    const k = e.key
+    const done = (): void => {
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    if (k === 'Escape' || (k === ' ' && !(e.target instanceof HTMLMediaElement))) return done(), this.close()
+    if (k === 'ArrowRight' || k === 'ArrowDown' || k === 'PageDown') return done(), this.step(1)
+    if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'PageUp') return done(), this.step(-1)
+    if (k === 'Home') return done(), this.step(-Infinity)
+    if (k === 'End') return done(), this.step(Infinity)
+    if (k === 'Enter') return done(), this.openCurrent()
+    // everything else stays inside the viewer: the list underneath must not act on keys meant for it
+    if (!e.ctrlKey && !e.altKey) e.stopPropagation()
+  }
+}

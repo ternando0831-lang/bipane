@@ -94,6 +94,8 @@ export interface PaneHost {
   setSyncNav(on: boolean): void
   /** open the navigation pane's tree down to this folder (Ctrl+Shift+E) */
   revealInNav(path: string): void
+  /** Space: the large preview of the cursor item, walking this pane's list */
+  quickLook(): void
 }
 
 /** Push the column layout into CSS (shared by both panes: it is one global setting). */
@@ -1334,6 +1336,10 @@ export class PaneView {
     t.selected = new Set(this.view.map((e) => e.path)) // exactly what is visible, nothing hidden by the filter
     this.renderList()
   }
+  /** Put the cursor (and the selection) on item i and scroll it into view (クイックルック walking the list). */
+  goTo(i: number): void {
+    this.moveCursor(i, false)
+  }
   private moveCursor(to: number, shift: boolean): void {
     const n = this.view.length
     if (!n) return
@@ -1683,7 +1689,15 @@ export class PaneView {
     if (k === 'End') return handled(), this.moveCursor(n - 1, e.shiftKey)
     if (k === 'PageDown') return handled(), this.moveCursor(t.cursor + page, e.shiftKey)
     if (k === 'PageUp') return handled(), this.moveCursor(t.cursor - page, e.shiftKey)
-    if (k === ' ') return handled(), t.cursor >= 0 ? this.toggle(t.cursor) : undefined
+    if (k === ' ') {
+      handled()
+      // Ctrl+Space toggles the item (Explorer); a space while typing a name is part of it ("new f…");
+      // otherwise Space is クイックルック
+      if (ctrl) return t.cursor >= 0 ? this.toggle(t.cursor) : undefined
+      if (this.typeBuf && performance.now() - this.typeAt < 1000) return this.typeAhead(' ')
+      if (t.cursor < 0 && n) this.selectOnly(0)
+      return this.host.quickLook()
+    }
     if (k === 'Enter') {
       handled()
       const cur = this.view[t.cursor]

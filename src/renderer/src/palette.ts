@@ -1,0 +1,208 @@
+import { getLang, t } from '@shared/i18n'
+import { en } from '@shared/locales/en'
+import { svgIcon } from './menu'
+
+/**
+ * コマンドパレット (Ctrl+K / Ctrl+Shift+P): every command, the open tabs, pinned / recent folders and the drives in
+ * one box. Typing narrows by a fuzzy match (letters in order, word starts and runs score higher); a command is also
+ * found by its name in the other language (「コピー」 by "copy" and the other way round). Commands used recently come
+ * first. A typed path offers to go there.
+ */
+export interface PaletteItem {
+  /** stable id for the recently-used ranking */
+  id: string
+  label: string
+  /** second line / dim text: a folder's path, a command's group */
+  hint?: string
+  shortcut?: string
+  /** a glyph path (glyphs.ts) or a ready element (a shell icon) */
+  icon?: string | Element
+  /** more words it answers to */
+  keywords?: string[]
+  disabled?: boolean
+  run(): void
+}
+
+export interface PaletteSource {
+  items(): PaletteItem[]
+  /** an item for going to a typed path, or null when the text does not look like one */
+  pathItem(text: string): PaletteItem | null
+}
+
+/** The label's key in the other language, as extra words to match: a command labelled t('コピー') is also "Copy". */
+export function otherLanguage(key: string): string[] {
+  if (getLang() === 'ja') {
+    const e = en[key]
+    return typeof e === 'string' ? [e] : []
+  }
+  return [key]
+}
+
+const MRU_KEY = 'explore-me:palette-mru'
+function loadMru(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(MRU_KEY) ?? '[]')
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 50) : []
+  } catch {
+    return []
+  }
+}
+function noteMru(id: string): void {
+  try {
+    localStorage.setItem(MRU_KEY, JSON.stringify([id, ...loadMru().filter((x) => x !== id)].slice(0, 50)))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Fuzzy score of `q` in `s` (both lower case): -1 when the letters are not all there in order. */
+export function fuzzy(q: string, s: string): number {
+  if (!q) return 0
+  const at = s.indexOf(q)
+  if (at >= 0) return 1000 - at * 2 + (at === 0 ? 300 : /[\s\\/_\-.（(]/.test(s[at - 1] ?? '') ? 150 : 0) - s.length * 0.1
+  let score = 0
+  let prev = -2
+  let i = 0
+  for (const ch of q) {
+    const j = s.indexOf(ch, i)
+    if (j < 0) return -1
+    score += j === prev + 1 ? 12 : 1
+    if (j === 0 || /[\s\\/_\-.（(]/.test(s[j - 1] ?? '')) score += 8
+    prev = j
+    i = j + 1
+  }
+  return score - s.length * 0.1
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag)
+  if (cls) e.className = cls
+  if (text !== undefined) e.textContent = text
+  return e
+}
+
+let current: { close(): void } | null = null
+export function isPaletteOpen(): boolean {
+  return !!current
+}
+
+export function openPalette(src: PaletteSource, initial = ''): void {
+  current?.close()
+  const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const overlay = el('div', 'pal-overlay')
+  const box = el('div', 'pal flyout')
+  const input = el('input', 'pal-input')
+  input.spellcheck = false
+  input.placeholder = t('コマンド・タブ・フォルダーを検索（パスを入力して移動）')
+  input.value = initial
+  const list = el('div', 'pal-list')
+  list.setAttribute('role', 'listbox')
+  box.append(input, list)
+  overlay.append(box)
+
+  const all = src.items()
+  const mru = loadMru()
+  let shown: PaletteItem[] = []
+  let sel = 0
+
+  const render = (): void => {
+    const q = input.value.trim().toLowerCase()
+    const scored: Array<{ it: PaletteItem; s: number }> = []
+    for (const it of all) {
+      if (!q) {
+        scored.push({ it, s: 0 })
+        continue
+      }
+      // letters-in-order matching only for names; a path must contain the text as typed (scattered letters
+      // turn up somewhere in almost any long path)
+      let best = fuzzy(q, it.label.toLowerCase())
+      for (const h of it.keywords ?? []) {
+        const l = h.toLowerCase()
+        const s = l.length > 32 || l.includes('\\') ? (l.includes(q) ? fuzzy(q, l) - 200 : -1) : fuzzy(q, l)
+        best = Math.max(best, s)
+      }
+      if (best >= 0) scored.push({ it, s: best })
+    }
+    const rank = (id: string): number => {
+      const r = mru.indexOf(id)
+      return r < 0 ? 0 : 60 - r
+    }
+    scored.sort((a, b) => b.s + rank(b.it.id) - (a.s + rank(a.it.id)))
+    shown = scored.slice(0, 60).map((x) => x.it)
+    const p = src.pathItem(input.value.trim())
+    if (p) shown.unshift(p)
+    sel = Math.min(sel, Math.max(0, shown.length - 1))
+    list.replaceChildren()
+    if (!shown.length) list.append(el('div', 'pal-empty', t('一致するものがありません')))
+    shown.forEach((it, i) => {
+      const row = el('div', 'pal-item' + (i === sel ? ' sel' : '') + (it.disabled ? ' disabled' : ''))
+      row.setAttribute('role', 'option')
+      const ic = el('span', 'pal-icon')
+      if (typeof it.icon === 'string') ic.append(svgIcon(it.icon))
+      else if (it.icon) ic.append(it.icon.cloneNode(true))
+      const text = el('span', 'pal-text')
+      text.append(el('span', 'pal-label', it.label))
+      if (it.hint) text.append(el('span', 'pal-hint', it.hint))
+      row.append(ic, text)
+      if (it.shortcut) row.append(el('span', 'pal-key', it.shortcut))
+      row.addEventListener('mousemove', () => {
+        if (sel === i) return
+        sel = i
+        for (const [k, r] of [...list.children].entries()) r.classList.toggle('sel', k === i)
+      })
+      row.addEventListener('click', () => run(i))
+      list.append(row)
+    })
+    list.querySelector('.sel')?.scrollIntoView({ block: 'nearest' })
+  }
+
+  const close = (): void => {
+    overlay.remove()
+    document.removeEventListener('keydown', onKey, true)
+    current = null
+    if (prevFocus?.isConnected) prevFocus.focus({ preventScroll: true })
+  }
+  const run = (i: number): void => {
+    const it = shown[i]
+    if (!it || it.disabled) return
+    close()
+    noteMru(it.id)
+    it.run()
+  }
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.isComposing || e.keyCode === 229) return
+    const move = (d: number): void => {
+      e.preventDefault()
+      e.stopPropagation()
+      if (!shown.length) return
+      sel = (sel + d + shown.length) % shown.length
+      render()
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      close()
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      e.stopPropagation()
+      run(sel)
+    } else if (e.key === 'ArrowDown') move(1)
+    else if (e.key === 'ArrowUp') move(-1)
+    else if (e.key === 'PageDown') move(8)
+    else if (e.key === 'PageUp') move(-8)
+    else e.stopPropagation() // typing goes to the box, not to the window's shortcuts
+  }
+  input.addEventListener('input', () => {
+    sel = 0
+    render()
+  })
+  overlay.addEventListener('mousedown', (e) => {
+    if (e.target === overlay) close()
+  })
+  document.addEventListener('keydown', onKey, true)
+  document.body.append(overlay)
+  current = { close }
+  render()
+  input.focus()
+  input.select()
+}

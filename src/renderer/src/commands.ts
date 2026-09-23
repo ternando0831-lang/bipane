@@ -1,0 +1,197 @@
+import type { DriveInfo, QuickPlace } from '@shared/types'
+import { t } from '@shared/i18n'
+import { api } from './api'
+import { baseName, isHomePath, HOME_PATH, parentOf } from './format'
+import { G } from './glyphs'
+import { iconEl } from './icons'
+import { copyToClipboard } from './ops'
+import type { PaneView } from './pane'
+import { otherLanguage, type PaletteItem, type PaletteSource } from './palette'
+import { COLUMN_ORDER, COLUMNS, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
+import { stubEntry } from './format'
+
+/** What the command list needs from the window (main.ts). */
+export interface CommandContext {
+  active(): PaneView
+  panes(): [PaneView, PaneView]
+  activate(p: PaneView): void
+  dual(): boolean
+  setSingle(on: boolean): void
+  previewVisible(): boolean
+  togglePreview(): void
+  setShowHidden(on: boolean): void
+  setSyncNav(on: boolean): void
+  swapPanes(): void
+  cycleTheme(): void
+  openSettings(): void
+  toggleHelp(): void
+  undo(): void
+  redo(): void
+  quickLook(): void
+  trayToggle(paths: string[]): void
+  toggleFavorite(path: string): void
+  revealInNav(path: string): void
+  places(): QuickPlace[]
+  drives(): DriveInfo[]
+}
+
+interface Cmd {
+  id: string
+  /** Japanese label key (translated with t(); the other language's wording is searchable too) */
+  key: string
+  /** a label built from several translated parts (view / sort choices) */
+  label?: string
+  icon?: string
+  shortcut?: string
+  /** false: shown dimmed (needs a folder, a selection, two panes …) */
+  when?: () => boolean
+  run: () => void
+}
+
+/** Every command the palette can run. Kept next to their shortcuts so the palette doubles as a cheat sheet. */
+export function commandList(c: CommandContext): Cmd[] {
+  const a = (): PaneView => c.active()
+  const folder = (): boolean => !a().isHome
+  const sel = (): boolean => !a().isHome && a().selectedPaths.length > 0
+  const list: Cmd[] = [
+    { id: 'quicklook', key: 'クイックルック', icon: G.preview, shortcut: 'Space', when: () => !!a().cursorEntry, run: () => c.quickLook() },
+    { id: 'newFolder', key: '新しいフォルダー', icon: G.newFolder, shortcut: 'Ctrl+Shift+N', when: folder, run: () => void a().createFolder() },
+    { id: 'newFile', key: '新しいテキスト ドキュメント', icon: G.newFile, when: folder, run: () => void a().createFile() },
+    { id: 'rename', key: '名前の変更', icon: G.rename, shortcut: 'F2', when: sel, run: () => void a().rename() },
+    { id: 'delete', key: '削除', icon: G.delete, shortcut: 'Delete', when: sel, run: () => void a().deleteSelected(false) },
+    { id: 'deletePermanent', key: '完全に削除', icon: G.delete, shortcut: 'Shift+Delete', when: sel, run: () => void a().deleteSelected(true) },
+    { id: 'cut', key: '切り取り', icon: G.cut, shortcut: 'Ctrl+X', when: sel, run: () => void copyToClipboard(a().selectedPaths, true) },
+    { id: 'copy', key: 'コピー', icon: G.copy, shortcut: 'Ctrl+C', when: sel, run: () => void copyToClipboard(a().selectedPaths, false) },
+    { id: 'paste', key: '貼り付け', icon: G.paste, shortcut: 'Ctrl+V', when: folder, run: () => void a().paste() },
+    { id: 'copyPath', key: 'パスのコピー', icon: G.link, shortcut: 'Ctrl+Shift+C', when: folder, run: () => void api.shell.copyText(a().selectedPaths.join('\r\n') || a().tab.path) },
+    { id: 'selectAll', key: 'すべて選択', icon: G.selectAll, shortcut: 'Ctrl+A', when: folder, run: () => a().selectAll() },
+    { id: 'invert', key: '選択の切り替え', icon: G.invert, shortcut: 'Ctrl+I', when: folder, run: () => a().invertSelection() },
+    { id: 'deselect', key: '選択の解除', icon: G.clear, shortcut: 'Ctrl+Shift+A', when: sel, run: () => a().deselectAll() },
+    { id: 'undo', key: '元に戻す', icon: G.undo, shortcut: 'Ctrl+Z', run: () => c.undo() },
+    { id: 'redo', key: 'やり直す', icon: G.redo, shortcut: 'Ctrl+Y', run: () => c.redo() },
+    { id: 'toOtherCopy', key: '反対側へコピー', icon: G.toOtherCopy, shortcut: 'Shift+F5', when: () => sel() && c.dual(), run: () => void a().transferToOther('copy') },
+    { id: 'toOtherMove', key: '反対側へ移動', icon: G.toOtherMove, shortcut: 'Shift+F6', when: () => sel() && c.dual(), run: () => void a().transferToOther('move') },
+    { id: 'tray', key: '仮置きに入れる／外す', icon: G.tray, shortcut: 'Ctrl+S', when: sel, run: () => c.trayToggle(a().selectedPaths) },
+    { id: 'pin', key: 'ナビゲーションにピン留め／外す', icon: G.star, shortcut: 'Ctrl+D', when: folder, run: () => c.toggleFavorite(a().tab.path) },
+    { id: 'zip', key: '圧縮して zip にする', icon: G.zip, when: sel, run: () => void a().zipSelected() },
+    { id: 'unzip', key: 'ここに展開', icon: G.zip, when: () => a().cursorEntry?.ext === '.zip', run: () => void a().unzipSelected(false) },
+    { id: 'size', key: 'フォルダーのサイズを計算', icon: G.size, shortcut: 'Alt+S', when: () => a().selectedEntries.some((e) => e.isDir), run: () => a().computeSelectedSizes() },
+    { id: 'properties', key: 'プロパティ', icon: G.properties, shortcut: 'Alt+Enter', when: folder, run: () => a().showProperties() },
+    { id: 'terminal', key: 'ターミナルで開く', icon: G.terminal, shortcut: 'Ctrl+`', when: folder, run: () => void api.shell.openTerminal(a().tab.path) },
+    { id: 'explorer', key: 'エクスプローラーで開く', icon: G.explorer, when: folder, run: () => void api.shell.open(a().tab.path) },
+    { id: 'address', key: 'アドレス バーに移動', icon: G.link, shortcut: 'Alt+D', run: () => a().beginPathEdit() },
+    { id: 'filter', key: 'このフォルダーを絞り込み', icon: G.view, shortcut: 'Ctrl+E', when: folder, run: () => a().focusFilter() },
+    { id: 'searchSub', key: 'サブフォルダーも検索', icon: G.view, shortcut: 'Ctrl+Shift+F', when: folder, run: () => a().toggleSearchMode() },
+    { id: 'refresh', key: '最新の情報に更新', icon: G.refresh, shortcut: 'F5', run: () => void a().refresh() },
+    { id: 'back', key: '戻る', shortcut: 'Alt+←', run: () => a().back() },
+    { id: 'forward', key: '進む', shortcut: 'Alt+→', run: () => a().forward() },
+    { id: 'up', key: '上のフォルダーへ', shortcut: 'Alt+↑', when: folder, run: () => a().up() },
+    { id: 'newTab', key: '新しいタブ', icon: G.newTab, shortcut: 'Ctrl+T', run: () => void a().openTab(HOME_PATH) },
+    { id: 'dupTab', key: 'このフォルダーを新しいタブで開く', icon: G.newTab, shortcut: 'Ctrl+N', when: folder, run: () => void a().openTab(a().tab.path) },
+    { id: 'closeTab', key: 'タブを閉じる', shortcut: 'Ctrl+W', when: () => a().tabs.length > 1, run: () => a().closeTab(a().active) },
+    { id: 'reopenTab', key: '閉じたタブを開き直す', shortcut: 'Ctrl+Shift+T', run: () => a().reopenClosedTab() },
+    { id: 'hidden', key: '隠しファイルの表示を切り替え', icon: G.hidden, shortcut: 'Ctrl+H', run: () => c.setShowHidden(!settings.showHidden) },
+    { id: 'preview', key: 'プレビュー ウィンドウの表示を切り替え', icon: G.preview, shortcut: 'Alt+P', run: () => c.togglePreview() },
+    { id: 'layout', key: '2 画面と 1 画面を切り替え', icon: G.otherPane, shortcut: 'Ctrl+Shift+D', run: () => c.setSingle(c.dual()) },
+    { id: 'swap', key: '左右のペインを入れ替え', icon: G.otherPane, shortcut: 'Ctrl+U', when: () => c.dual(), run: () => c.swapPanes() },
+    { id: 'sync', key: 'ペインの同期ナビゲーション', icon: G.link, shortcut: 'Ctrl+Shift+S', when: () => c.dual(), run: () => c.setSyncNav(!settings.syncNav) },
+    { id: 'revealNav', key: 'ナビゲーション ウィンドウで表示', shortcut: 'Ctrl+Shift+E', when: folder, run: () => c.revealInNav(a().tab.path) },
+    { id: 'theme', key: 'テーマを切り替え（システム → ライト → ダーク）', icon: G.settings, shortcut: 'Ctrl+Shift+L', run: () => c.cycleTheme() },
+    { id: 'settings', key: '設定', icon: G.settings, shortcut: 'Ctrl+,', run: () => c.openSettings() },
+    { id: 'help', key: 'キーボードショートカット', shortcut: 'F1', run: () => c.toggleHelp() }
+  ]
+  // one entry per view mode and per sort column, so "large" / "日付" find them directly
+  for (const [i, m] of VIEW_MODES.entries()) {
+    list.push({
+      id: 'view-' + m,
+      key: '表示',
+      label: `${t('表示')}: ${VIEW_LABEL[m]}`,
+      icon: G[m],
+      shortcut: `Ctrl+Shift+${[6, 5, 3, 2][i]}`,
+      when: folder,
+      run: () => a().setView(m)
+    })
+  }
+  for (const k of COLUMN_ORDER as ColumnKey[]) {
+    list.push({
+      id: 'sort-' + k,
+      key: '並べ替え',
+      label: `${t('並べ替え')}: ${COLUMNS[k].label}`,
+      icon: G.sort,
+      when: folder,
+      run: () => a().sortBy(k, k !== 'mtime' && k !== 'birthtime' && k !== 'size')
+    })
+  }
+  return list
+}
+
+/** Palette contents: commands, the open tabs, and places to go. */
+export function paletteSource(c: CommandContext): PaletteSource {
+  return {
+    items: (): PaletteItem[] => {
+      const out: PaletteItem[] = commandList(c).map((cmd) => ({
+        id: 'cmd:' + cmd.id,
+        label: cmd.label ?? t(cmd.key),
+        icon: cmd.icon,
+        shortcut: cmd.shortcut,
+        keywords: [...otherLanguage(cmd.key), cmd.id],
+        disabled: cmd.when ? !cmd.when() : false,
+        run: cmd.run
+      }))
+      const [left, right] = c.panes()
+      for (const p of [left, right]) {
+        if (!c.dual() && p !== c.active()) continue
+        p.tabs.forEach((tab, i) => {
+          const name = isHomePath(tab.path) ? t('ホーム') : baseName(tab.path) || tab.path
+          out.push({
+            id: 'tab:' + tab.path.toLowerCase(),
+            label: name,
+            hint: `${t('タブ')} · ${c.dual() ? (p.index === 0 ? t('左') : t('右')) + ' · ' : ''}${isHomePath(tab.path) ? '' : tab.path}`,
+            icon: G.newTab,
+            keywords: [tab.path],
+            run: () => {
+              c.activate(p)
+              p.switchTab(i)
+              p.focus()
+            }
+          })
+        })
+      }
+      const go = (path: string, label: string, hint: string, kind: string, own = false): void => {
+        out.push({
+          id: `${kind}:${path.toLowerCase()}`,
+          label,
+          hint,
+          icon: iconEl(stubEntry(path, true, 0, own), 16),
+          keywords: [path],
+          run: () => {
+            void c.active().navigate(path)
+            c.active().focus()
+          }
+        })
+      }
+      for (const f of settings.favorites) go(f.path, f.name, f.path, 'pin')
+      for (const p of c.places()) go(p.path, p.name, p.path, 'place', true)
+      for (const r of settings.recent) go(r, baseName(r) || r, `${t('最近のフォルダー')} · ${parentOf(r) ?? ''}`, 'recent')
+      for (const d of c.drives()) go(d.path, `${d.label} (${d.path.slice(0, 2)})`, t('ドライブ'), 'drive', true)
+      return out
+    },
+    pathItem: (text: string): PaletteItem | null => {
+      // looks like a location: a drive, a network path, ~, %VAR%, or anything with a backslash
+      if (!/^([A-Za-z]:|\\\\|~|%)/.test(text) && !text.includes('\\')) return null
+      return {
+        id: 'path',
+        label: t('移動: {path}', { path: text }),
+        icon: G.open,
+        run: () =>
+          void api.fs.resolve(text, c.active().isHome ? (c.places().find((p) => p.kind === 'home')?.path ?? 'C:\\') : c.active().tab.path).then((r) => {
+            if (r.kind === 'dir') void c.active().navigate(r.path)
+            else if (r.kind === 'file') {
+              const parent = parentOf(r.path)
+              if (parent) void c.active().navigate(parent).then(() => c.active().focusName(baseName(r.path)))
+            }
+          })
+      }
+    }
+  }
+}
