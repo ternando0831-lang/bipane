@@ -71,6 +71,7 @@ async function loadOnce(): Promise<Updater | null> {
 function updateError(raw: string): string {
   if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|net::ERR_/.test(raw)) return t('インターネットに接続できません')
   if (/^\s*(HttpError: )?404\b/.test(raw)) return t('配信元が見つかりません')
+  if (/No published versions/i.test(raw)) return t('公開されている版がまだありません')
   if (/sha512 checksum mismatch|checksum/i.test(raw)) return t('ダウンロードしたファイルが壊れていました。次の確認でやり直します')
   return raw.split('\n')[0].slice(0, 120)
 }
