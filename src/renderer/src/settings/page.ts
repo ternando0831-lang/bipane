@@ -211,7 +211,20 @@ const sections: Section[] = [
       input.placeholder = 'C:\\Users\\…'
       const browse = el('button', 's-button', t('参照…'))
       folder.append(input, browse)
-      input.addEventListener('change', () => update({ startupFolder: input.value.trim() }))
+      // saved as it is typed (a moment after the last key) as well: closing the window straight after typing fires
+      // no change event, and the path was lost
+      let timer: ReturnType<typeof setTimeout> | null = null
+      const save = (): void => {
+        if (timer) clearTimeout(timer)
+        timer = null
+        if (prefs && input.value.trim() !== prefs.startupFolder) update({ startupFolder: input.value.trim() })
+      }
+      input.addEventListener('input', () => {
+        if (timer) clearTimeout(timer)
+        timer = setTimeout(save, 500)
+      })
+      input.addEventListener('change', save)
+      window.addEventListener('pagehide', save)
       browse.addEventListener('click', () =>
         void api.prefs.pickFolder().then((p) => {
           if (p) update({ startupFolder: p })
@@ -567,6 +580,8 @@ function commands(): Command[] {
 }
 const effectiveKey = (cmd: Command, p: Prefs): string => (cmd.id in p.keymap ? p.keymap[cmd.id] : (cmd.shortcut ?? ''))
 
+/** the shortcut recorder that is waiting for a key, if any */
+let stopRecording: (() => void) | null = null
 function buildShortcuts(into: HTMLElement): void {
   const cmds = commands()
   const head = el('div', 's-keys-head')
@@ -609,7 +624,9 @@ function buildShortcuts(into: HTMLElement): void {
       row.classList.toggle('off', !!cmd.feature && p.features[cmd.feature] === false)
     })
     clear.addEventListener('click', () => update({ keymap: { ...prefs!.keymap, [cmd.id]: '' } }))
+    // back to the default key: through assign(), so a command that took that key meanwhile gives it up (after asking)
     reset.addEventListener('click', () => {
+      if (cmd.shortcut) return void assign(cmd, cmd.shortcut)
       const next = { ...prefs!.keymap }
       delete next[cmd.id]
       update({ keymap: next })
@@ -631,14 +648,25 @@ function buildShortcuts(into: HTMLElement): void {
         stop()
         void assign(cmd, combo)
       }
+      // a click anywhere else, another page, the search or leaving the window ends it: keys typed afterwards (into
+      // the search box, a dialog) must not become a shortcut
+      const onPointer = (e: PointerEvent): void => {
+        if (!change.contains(e.target as Node)) stop()
+      }
       const stop = (): void => {
         window.removeEventListener('keydown', onKey, true)
+        window.removeEventListener('pointerdown', onPointer, true)
+        window.removeEventListener('blur', stop)
         chip.classList.remove('recording')
         recording = null
+        stopRecording = null
         syncAll()
       }
       recording = { id: cmd.id, chip, stop }
+      stopRecording = stop
       window.addEventListener('keydown', onKey, true)
+      window.addEventListener('pointerdown', onPointer, true)
+      window.addEventListener('blur', stop)
     })
   }
   into.append(table)
@@ -780,6 +808,7 @@ for (const s of sections) {
 }
 
 function show(id: string): void {
+  stopRecording?.()
   if (!pages.has(id)) id = sections[0].id
   current = id
   content.classList.remove('searching')
@@ -796,6 +825,7 @@ function show(id: string): void {
 
 /** Search: every page at once, only the cards (and shortcut rows) that match, each under its page's title. */
 function runSearch(): void {
+  stopRecording?.()
   const q = search.value.trim().toLowerCase()
   if (!q) return show(current)
   content.classList.add('searching')

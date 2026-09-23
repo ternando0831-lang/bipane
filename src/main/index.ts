@@ -16,7 +16,7 @@ import * as shellx from './shellx'
 import { loadWindowState, trackWindowState } from './winstate'
 import { dirSize } from './dirsize'
 import { listZip, unzip, zipPaths } from './archive'
-import { isDefaultFileManager, setDefaultFileManager } from './defaultfm'
+import { isDefaultFileManager, repairDefaultFileManager, setDefaultFileManager } from './defaultfm'
 import { checkForUpdates, initUpdates, installUpdate, updateState } from './updater'
 
 let win: BrowserWindow | null = null
@@ -349,6 +349,13 @@ function registerIpc(): void {
         const l = await listDir(root)
         return { path: root, kind: !l.error ? 'dir' : l.denied ? 'denied' : 'missing' }
       }
+      // relative to a server's share list: path.resolve does not know `\\server` alone (it gives C:\server\…)
+      const baseServer = typeof base === 'string' ? base.match(/^\\\\([^\\?.][^\\]*)\\?$/) : null
+      if (baseServer && s && !path.isAbsolute(s) && !/^[A-Za-z]:/.test(s)) {
+        const rel = s.replace(/^\.\\?/, '')
+        if (!rel || rel.startsWith('..')) return { path: '\\\\' + baseServer[1], kind: 'dir' } // nothing above a server
+        s = '\\\\' + baseServer[1] + '\\' + rel
+      }
       const full = s ? path.resolve(base, s) : base
       try {
         const st = await fs.stat(full)
@@ -633,6 +640,7 @@ app.whenReady().then(() => {
   shellhost.warmUp() // the first listing should not pay for starting the helper
   registerIpc()
   createWindow()
+  void repairDefaultFileManager().catch((err) => console.error('[defaultfm]', describeError(err)))
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })

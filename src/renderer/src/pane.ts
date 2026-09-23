@@ -62,7 +62,7 @@ import { keyLabel } from './keys'
 import { apps, openInCode, shareFiles } from './apps'
 import { batchRenameDialog, type RenamePair } from './rename-dialog'
 import { commonLabel, forgetLabels, LABEL_COLORS, LABEL_HEX, LABEL_NAME, labeledPaths, labelOf, setLabel, type LabelColor } from './labels'
-import { cancelSize, folderSize, onSizeUpdate, requestSize } from './dirsize'
+import { cancelSize, dropWaiting, folderSize, onSizeUpdate, requestSize } from './dirsize'
 import { pruneThumbs, shellThumb, thumbKey, videoThumb } from './thumbs'
 
 
@@ -507,11 +507,17 @@ export class PaneView {
       const ent = this.entryOf(row)
       if (ent && this.tab.selected.size > 1 && this.tab.selected.has(ent.path)) this.selectOnly(this.view.indexOf(ent))
       // 設定 → 操作 → シングルクリックで開く
-      if (ent && settings.singleClick && !e.altKey) this.openEntry(ent)
+      // (the second click of a habitual double-click must not open again, or open what landed under the pointer)
+      if (ent && settings.singleClick && !e.altKey && e.detail === 1) {
+        this.singleOpenAt = performance.now()
+        this.openEntry(ent)
+      }
     })
     this.scroller.addEventListener('dblclick', (e) => {
       this.cancelSlowRename()
       if (this.editing) return
+      // single-click mode: a double-click's second half lands on what the first one opened — nothing more to do
+      if (settings.singleClick && performance.now() - this.singleOpenAt < 800) return
       const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
       if (row) {
         // one click already opened it; the check box is not a place to open from
@@ -520,7 +526,7 @@ export class PaneView {
       }
       // 設定 → 操作: the empty part of the list goes up a folder (not the scrollbar)
       const r = this.scroller.getBoundingClientRect()
-      if (settings.dblClickUp && !this.isHome && !this.tab.search && e.clientX < r.left + this.scroller.clientWidth) this.up()
+      if (settings.dblClickUp && !this.isHome && !this.tab.search && e.clientX < r.left + this.scroller.clientWidth && e.clientY < r.top + this.scroller.clientHeight) this.up()
     })
     // Explorer: clicking the name of the item that is already the only selection starts renaming it (after the
     // double-click time, so a double-click still opens it)
@@ -1012,6 +1018,8 @@ export class PaneView {
     }
     t.loading = true
     if (!silent) {
+      // 容量の内訳: the folders of the one left that have not started counting would hold up the new one's
+      if (t.usage) dropWaiting(t.entries.filter((e) => e.isDir).map((e) => e.path))
       // never show the previous folder's items under the new path while the listing is on its way
       t.entries = []
       t.error = null
@@ -1293,7 +1301,7 @@ export class PaneView {
     if (tab.usage) {
       if (tab.view !== 'details') tab.view = 'details' // the bars live in the details rows (not remembered)
       this.requestUsage()
-    }
+    } else dropWaiting(tab.entries.filter((e) => e.isDir).map((e) => e.path))
     this.invalidateView()
     this.render()
   }
@@ -1303,6 +1311,7 @@ export class PaneView {
   /** size an item takes: a folder's counted total (-1 while unknown), a file's own size */
   private usageOf(e: Entry): number {
     if (!e.isDir) return e.size
+    if (e.isLink) return 0 // a link or junction takes no room of its own (and is never counted: no loops)
     return folderSize(e.path)?.bytes ?? -1
   }
   private usageTotal = 0
@@ -1843,8 +1852,9 @@ export class PaneView {
       if (ctrl) return t.cursor >= 0 ? this.toggle(t.cursor) : undefined
       if (this.typeBuf && performance.now() - this.typeAt < 1000) return this.typeAhead(' ')
       if (t.cursor < 0 && n) this.selectOnly(0)
-      // クイックルック switched off (設定 → 機能): Space selects the focused item, as in Explorer
-      if (!feature('quickLook')) return t.cursor >= 0 ? this.selectOnly(t.cursor) : undefined
+      // クイックルック switched off (設定 → 機能) or moved to another key (設定 → ショートカット): Space selects the
+      // focused item, as in Explorer
+      if (!feature('quickLook') || keyLabel('quicklook', 'Space') !== 'Space') return t.cursor >= 0 ? this.selectOnly(t.cursor) : undefined
       return this.host.quickLook()
     }
     if (k === 'Enter') {
@@ -2005,7 +2015,7 @@ export class PaneView {
     if (!ent) {
       // the scrollbar lives inside the scroller's box: a press on it must not start a rubber band
       const r = this.scroller.getBoundingClientRect()
-      if (e.clientX >= r.left + this.scroller.clientWidth) return
+      if (e.clientX >= r.left + this.scroller.clientWidth || e.clientY >= r.top + this.scroller.clientHeight) return // and the horizontal one (details on a narrow pane)
       if (!e.ctrlKey) {
         this.tab.selected.clear()
         this.renderList()
@@ -2127,6 +2137,8 @@ export class PaneView {
     raf = requestAnimationFrame(autoscroll)
   }
   private suppressClick = false
+  /** when single-click mode last opened something (its double-click tail is ignored) */
+  private singleOpenAt = 0
 
   // ---------- menus ----------
   /** The selection's property sheet (one combined sheet for several items), else the cursor item, else the folder. */
@@ -2730,7 +2742,7 @@ export class PaneView {
       }
     } else if (tab.usage) {
       let pending = 0
-      for (const e of v) if (e.isDir && !folderSize(e.path)?.done) pending++
+      for (const e of v) if (e.isDir && !e.isLink && !folderSize(e.path)?.done) pending++
       text = t('容量の内訳: 合計 {size}（Esc で戻る）', { size: formatSize(this.usageTotal) }) + (pending ? t(' ・あと {n} フォルダーを集計中', { n: pending }) : '')
     } else {
       // Explorer's wording: "10 個の項目"

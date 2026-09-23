@@ -4,11 +4,11 @@ import { getLang, t } from '@shared/i18n'
 import './styles.css'
 import { api } from './api'
 import { isDialogOpen } from './dialog'
-import { copyOrMove, onOpCompleted, onRenamed, setFileHolder } from './ops'
+import { copyOrMove, onOpCompleted, onRenamed, setFileHolder, whenOpsIdle } from './ops'
 import { applyColumnStyles, PaneView, type PaneHost } from './pane'
 import { Preview } from './preview'
 import { Sidebar } from './sidebar'
-import { baseName, HOME_PATH, isHomePath, isInsideOf, isSameFolderTransfer, isSamePath, joinPath, parentOf, sameVolume, transferProblem } from './format'
+import { baseName, HOME_PATH, isHomePath, isInsideOf, isSameFolderTransfer, isSamePath, joinPath, normalizePath, parentOf, sameVolume, transferProblem } from './format'
 import {
   feature,
   isFavorite,
@@ -302,16 +302,25 @@ function openSettings(section?: string): void {
   api.prefs.openWindow(section)
 }
 
+let langReloadQueued = false
 /** A change from the settings window: apply what it touches, save, and the window gets the new snapshot. */
 function applyPrefs(patch: Partial<Prefs>): void {
   const before = prefsSnapshot()
   Object.assign(settings, patch)
   const changed = (k: keyof Prefs): boolean => JSON.stringify(before[k]) !== JSON.stringify(settings[k])
   if (changed('lang')) {
-    // every label is built in the language chosen at load: reload, keeping this session's tabs
+    // every label is built in the language chosen at load: reload, keeping this session's tabs — once the running
+    // copies / moves are through (a reload would drop their progress and cancel button)
     persist()
-    sessionStorage.setItem(RELOAD_KEY, '1')
-    location.reload()
+    if (!langReloadQueued) {
+      langReloadQueued = true
+      const waits = whenOpsIdle(() => {
+        persist()
+        sessionStorage.setItem(RELOAD_KEY, '1')
+        location.reload()
+      })
+      if (waits) infoToast(t('表示言語は、実行中の処理が終わってから切り替わります'))
+    }
     return
   }
   if (changed('theme')) applyTheme()
@@ -434,7 +443,8 @@ function animatePanes(toSingle: boolean): void {
   )
 }
 
-function setSingle(on: boolean): void {
+/** `homeOnReveal`: a pane that appears starts on the home page (not when its tabs were just set, a workspace) */
+function setSingle(on: boolean, homeOnReveal = true): void {
   const wasSingle = single
   single = on
   // the second pane grows in / shrinks away; at boot (and without animations) it just appears
@@ -448,7 +458,7 @@ function setSingle(on: boolean): void {
   if (on && activeIndex === 1) host.activate(panes[0])
   // going from one pane to two: the freshly revealed pane starts on the home page
   // (switching to a home tab it already has, so toggling layouts never piles up home tabs)
-  if (!on && wasSingle && booted && !panes[1].isHome) {
+  if (!on && wasSingle && booted && homeOnReveal && !panes[1].isHome) {
     const h = panes[1].tabs.findIndex((t) => isHomePath(t.path))
     if (h >= 0) panes[1].switchTab(h)
     else void panes[1].openTab(HOME_PATH)
@@ -583,8 +593,10 @@ async function boot(): Promise<void> {
     let valid: Array<{ path: string; view?: ViewMode }> = [{ path: HOME_PATH }]
     let activeTab = 0
     // 設定 → 起動時 → a folder: it opens on the left (the right pane keeps the home page)
-    if (settings.startup === 'folder' && !relaunch && i === 0 && settings.startupFolder && (await api.fs.exists(settings.startupFolder))) {
-      valid = [{ path: settings.startupFolder }]
+    // resolved like the address bar: `C:/x`, %USERPROFILE%, ~ and trailing slashes all end up as one canonical path
+    if (settings.startup === 'folder' && !relaunch && i === 0 && settings.startupFolder) {
+      const r = await api.fs.resolve(settings.startupFolder, home)
+      if (r.kind === 'dir') valid = [{ path: normalizePath(r.path) }]
     }
     if (settings.startup === 'restore' || relaunch) {
       const s = saved?.panes[i]
@@ -750,7 +762,7 @@ function openWorkspace(id: string): void {
   }
   splitRatio = w.splitRatio
   applySplit()
-  setSingle(w.single)
+  setSingle(w.single, false) // the right pane already holds the workspace's tabs
   host.activate(panes[w.single ? 0 : w.activePane])
   active().focus()
   touchWorkspace(id)
@@ -843,7 +855,10 @@ window.addEventListener(
     if (inInput && !e.ctrlKey && !e.altKey && !/^F\d/.test(combo.split('+').pop() ?? '')) return
     const cmds = commandList(commandContext())
     const own = cmds.find((c) => settings.keymap[c.id] && sameCombo(settings.keymap[c.id], combo))
-    const freed = own ? undefined : cmds.find((c) => c.shortcut && c.id in settings.keymap && sameCombo(c.shortcut, combo))
+    // a default key given up is only held back in the list: in a text field Ctrl+A / C / V / Z are editing, and
+    // Space is also the name jump's space and (with クイックルック moved elsewhere) selection — pane.ts decides
+    const freed =
+      own || inInput || combo === 'Space' ? undefined : cmds.find((c) => c.shortcut && c.id in settings.keymap && sameCombo(c.shortcut, combo))
     if (!own && !freed) return
     e.preventDefault()
     e.stopImmediatePropagation()

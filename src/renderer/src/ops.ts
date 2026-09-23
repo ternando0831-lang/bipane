@@ -65,8 +65,26 @@ api.fs.onProgress((p) => {
     toasts.delete(p.id)
     waiters.get(p.id)?.(p)
     waiters.delete(p.id)
+    // after the finishing touches (undo journal, refresh) that run once the waiter resolves
+    if (!toasts.size && idleWaiters.length) setTimeout(flushIdle, 0)
   }
 })
+
+const idleWaiters: (() => void)[] = []
+function flushIdle(): void {
+  if (toasts.size) return
+  for (const cb of idleWaiters.splice(0)) cb()
+}
+/** Run `cb` once no copy / move / archive job is running (now when none is). A reload in the middle of one would
+ *  lose its progress, its cancel button and the conflict questions still to come. Returns whether it waits. */
+export function whenOpsIdle(cb: () => void): boolean {
+  if (!toasts.size) {
+    cb()
+    return false
+  }
+  idleWaiters.push(cb)
+  return true
+}
 
 /** Run a copy / move request with a progress toast; resolves with the final progress message. */
 export async function runRequest(req: OpRequest, title: string, journal = true): Promise<OpProgress> {

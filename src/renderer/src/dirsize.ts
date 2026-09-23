@@ -37,7 +37,9 @@ export function requestSize(path: string, fresh = false): void {
   if (cur && !cur.done) return // in flight
   if (cur && !cur.error && Date.now() - (cur.at ?? 0) < (fresh ? 3000 : TTL)) return
   sizes.set(k, cur && !cur.error ? { ...cur, done: false } : { bytes: 0, files: 0, dirs: 0, done: false })
-  waiting.push(path)
+  // the newest request goes first: what the user is looking at now (the folder just opened in 容量の内訳, Alt+S) must
+  // not wait behind the folders of one left a minute ago
+  waiting.unshift(path)
   pump()
 }
 
@@ -51,6 +53,19 @@ function pump(): void {
     const id = uid()
     jobs.set(id, path)
     void api.fs.dirSize({ id, path })
+  }
+}
+
+/** Drop the requests for these folders that have not started yet (a 容量の内訳 view that was left). Running walks
+ *  finish: their totals are still useful, and the queue behind them is short. */
+export function dropWaiting(paths: string[]): void {
+  const drop = new Set(paths.map(key))
+  for (let i = waiting.length - 1; i >= 0; i--) {
+    const k = key(waiting[i])
+    if (!drop.has(k)) continue
+    waiting.splice(i, 1)
+    const cur = sizes.get(k)
+    if (cur && !cur.done) sizes.delete(k)
   }
 }
 
@@ -77,6 +92,8 @@ export function forgetSize(path: string): void {
 }
 
 api.fs.onDirSize((p) => {
+  // a walk this side already let go of (cancelled): its last messages must not overwrite a newer one for the folder
+  if (!jobs.has(p.id)) return
   const k = key(p.path)
   if (p.error === 'cancelled') {
     sizes.delete(k)

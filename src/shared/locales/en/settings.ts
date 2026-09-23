@@ -11,7 +11,9 @@ export const settings: Record<string, Phrase> = {
   'Windows の設定に合わせるか、ライト／ダークに固定します（Ctrl+Shift+L でも切り替え）':
     'Follow Windows, or always use light or dark (Ctrl+Shift+L switches too)',
   '変更すると、開いているウィンドウを読み込み直します（タブはそのまま）': 'The windows reload when you change it (your tabs stay)',
+  '表示言語は、実行中の処理が終わってから切り替わります':'The language changes once the running operations finish',
   既定のアプリ: 'Default apps',
+  'インストールした Explore Me でだけ設定できます': 'Only an installed Explore Me can do this',
   // 起動とウィンドウ
   起動とウィンドウ: 'Startup and windows',
   '参照…': 'Browse…',

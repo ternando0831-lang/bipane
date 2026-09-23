@@ -64,8 +64,9 @@ export class QuickLook {
     })
     this.overlay.addEventListener('keydown', (e) => this.onKey(e))
     this.preview.onReveal = (p) => {
+      const h = this.host // close() lets go of the host
       this.close()
-      this.host?.reveal(p)
+      h?.reveal(p)
     }
   }
 
@@ -80,14 +81,14 @@ export class QuickLook {
     this.host = host
     this.index = i
     document.body.append(this.overlay)
-    this.preview.setVisible(true)
+    this.preview.setVisible(true, false) // the viewer has its own entrance; no sliding width inside it
     this.overlay.focus({ preventScroll: true })
     this.show()
   }
 
   close(): void {
     if (!this.isOpen) return
-    this.preview.setVisible(false) // stops a playing video and lets go of its file
+    this.preview.setVisible(false, false) // stops a playing video and lets go of its file
     this.overlay.remove()
     const h = this.host
     this.host = null
@@ -132,9 +133,10 @@ export class QuickLook {
 
   private openCurrent(): void {
     const e = this.current
-    if (!e) return
+    const h = this.host // close() lets go of the host
+    if (!e || !h) return
     this.close()
-    this.host?.open(e)
+    h.open(e)
   }
 
   private onKey(e: KeyboardEvent): void {

@@ -36,6 +36,39 @@ namespace ShellHost {
       return "true";
     }
 
+    /// <summary>
+    /// Our verb is the default but runs an exe that is gone (installed again into another folder: the old copy's
+    /// uninstaller runs as an update and leaves the keys). Every folder opened from Windows would fail to open, so
+    /// point it at this copy. "true" when it did.
+    /// </summary>
+    public static string Repair(string command, string label, string icon) {
+      bool broken = false;
+      foreach (string cls in Classes) {
+        using (RegistryKey shell = Registry.CurrentUser.OpenSubKey(cls)) {
+          if (shell == null || !Verb.Equals(shell.GetValue("") as string)) continue;
+        }
+        using (RegistryKey cmd = Registry.CurrentUser.OpenSubKey(cls + "\\" + Verb + "\\command")) {
+          string exe = ExeOf(cmd == null ? null : cmd.GetValue("") as string);
+          if (exe == null || !System.IO.File.Exists(exe)) broken = true;
+        }
+      }
+      if (!broken) return "false";
+      Set(true, command, label, icon);
+      return "true";
+    }
+
+    /// <summary>the program of a command line: the quoted first token, or everything up to the first space</summary>
+    static string ExeOf(string command) {
+      if (string.IsNullOrEmpty(command)) return null;
+      command = command.TrimStart();
+      if (command.StartsWith("\"")) {
+        int end = command.IndexOf('"', 1);
+        return end > 1 ? command.Substring(1, end - 1) : null;
+      }
+      int sp = command.IndexOf(' ');
+      return sp < 0 ? command : command.Substring(0, sp);
+    }
+
     public static string Set(bool on, string command, string label, string icon) {
       foreach (string cls in Classes) {
         using (RegistryKey shell = Registry.CurrentUser.CreateSubKey(cls)) {

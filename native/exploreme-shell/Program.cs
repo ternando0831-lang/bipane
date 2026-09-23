@@ -218,6 +218,7 @@ namespace ShellHost {
         case "indexSearch": OnPool(id, delegate { return IndexSearch.Query(a.Str("path"), a.Str("query"), a.Bool("content"), a.Int("max", 5000)); }); break;
         case "defaultFmGet": OnPool(id, delegate { return DefaultFm.Get(a.Str("command")); }); break;
         case "defaultFmSet": OnPool(id, delegate { return DefaultFm.Set(a.Bool("on"), a.Str("command"), a.Str("label"), a.Str("icon")); }); break;
+        case "defaultFmRepair": OnPool(id, delegate { return DefaultFm.Repair(a.Str("command"), a.Str("label"), a.Str("icon")); }); break;
         default: Fail(id, new HostError("EINVAL", "unknown op " + op)); break;
       }
     }

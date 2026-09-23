@@ -83,6 +83,8 @@ export class Preview {
   setVisible(on: boolean, animate = true): Promise<void> {
     const r = this.root
     const wasOpen = !r.hidden
+    // toggled again half-way: carry on from the width it has reached instead of jumping to either end
+    const mid = this.sliding && !r.hidden ? r.getBoundingClientRect().width : null
     this.shown = on
     this.sliding?.cancel()
     this.sliding = null
@@ -90,19 +92,21 @@ export class Preview {
       r.hidden = false
       void this.show(this.current, true)
     } else this.releaseMedia()
-    if (!animate || !motionOk() || wasOpen === on || (!on && r.hidden)) {
+    if (!animate || !motionOk() || (mid === null && (wasOpen === on || (!on && r.hidden)))) {
       r.hidden = !on
+      r.classList.remove('sliding')
       return Promise.resolve()
     }
     // the content keeps its full width and is clipped, so it slides in rather than re-wrapping every frame
     const w = r.offsetWidth
+    const from = mid ?? (on ? 0 : w)
     r.style.setProperty('--pv-w', `${w}px`)
     r.classList.add('sliding')
     const frames = [
-      { width: '0px', opacity: 0 },
-      { width: `${w}px`, opacity: 1 }
+      { width: `${from}px`, opacity: w ? Math.min(1, from / w) : 0 },
+      { width: on ? `${w}px` : '0px', opacity: on ? 1 : 0 }
     ]
-    const a = r.animate(on ? frames : frames.reverse(), { duration: on ? 240 : 200, easing: EASE, fill: 'forwards' })
+    const a = r.animate(frames, { duration: on ? 240 : 200, easing: EASE, fill: 'forwards' })
     this.sliding = a
     return a.finished.then(
       () => {
@@ -111,7 +115,10 @@ export class Preview {
         a.cancel()
         if (this.sliding === a) this.sliding = null
       },
-      () => r.classList.remove('sliding') // cancelled by the next toggle, which takes over
+      // cancelled by the next toggle, which takes over: the class is its business now (this runs after it started)
+      () => {
+        if (!this.sliding) r.classList.remove('sliding')
+      }
     )
   }
 

@@ -1,6 +1,8 @@
 // "Open folders with Explore Me" (the default verb of file-system folders and drives, per user). The registry work
 // is the helper's (DefaultFm.cs): reg.exe prints an unset default value as localized text that reads like a value.
 import { app } from 'electron'
+import { readdirSync } from 'node:fs'
+import path from 'node:path'
 import { t } from '@shared/i18n'
 import * as host from './shellhost'
 
@@ -15,6 +17,22 @@ function command(): string {
   return app.isPackaged ? `${exe}${profile} "%1"` : `${exe} "${app.getAppPath()}"${profile} "%1"`
 }
 
+const verbArgs = (): Record<string, unknown> => ({ command: command(), label: t('Explore Me で開く'), icon: `"${process.execPath}",0` })
+
+/**
+ * An installed copy: its uninstaller sits next to the exe and takes the registration away with it. A packaged folder
+ * without one (a copied build) could be deleted with the keys still pointing at it, and then no folder opened from
+ * Windows would open at all — so only an installed copy (or a development run) may register.
+ */
+function installed(): boolean {
+  if (!app.isPackaged) return true
+  try {
+    return readdirSync(path.dirname(process.execPath)).some((n) => /^Uninstall .*\.exe$/i.test(n))
+  } catch {
+    return false
+  }
+}
+
 export async function isDefaultFileManager(): Promise<boolean> {
   if (!host.available()) return false
   return host.call<boolean>('defaultFmGet', { command: command() })
@@ -22,5 +40,13 @@ export async function isDefaultFileManager(): Promise<boolean> {
 
 export async function setDefaultFileManager(on: boolean): Promise<void> {
   if (!host.available()) throw new Error(t('補助プロセスが動いていないため設定できません'))
-  await host.call('defaultFmSet', { on, command: command(), label: t('Explore Me で開く'), icon: `"${process.execPath}",0` })
+  if (on && !installed()) throw new Error(t('インストールした Explore Me でだけ設定できます'))
+  await host.call('defaultFmSet', { on, ...verbArgs() })
+}
+
+/** At start-up: a registration whose exe is gone (installed again elsewhere) is pointed at this installed copy. */
+export async function repairDefaultFileManager(): Promise<void> {
+  if (!app.isPackaged || !installed() || !host.available()) return
+  const fixed = await host.call<boolean>('defaultFmRepair', verbArgs())
+  if (fixed) console.log('[defaultfm] re-pointed the folder verb at', process.execPath)
 }

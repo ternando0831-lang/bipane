@@ -22,8 +22,18 @@ function set(next: UpdateState): void {
   for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('app:updateState', state)
 }
 
-async function load(): Promise<Updater | null> {
-  if (updater || !updatesSupported()) return updater
+// one load for everyone: the start-up check and 更新を確認 pressed meanwhile must not each wire the listeners
+let loading: Promise<Updater | null> | null = null
+function load(): Promise<Updater | null> {
+  if (!updatesSupported()) return Promise.resolve(null)
+  loading ??= loadOnce().catch((err: unknown) => {
+    loading = null // a later check may try again
+    throw err
+  })
+  return loading
+}
+
+async function loadOnce(): Promise<Updater | null> {
   // electron-updater is CommonJS and defines `autoUpdater` with a getter, which a dynamic import does not see as a
   // named export: it is on the default export (the plain destructuring gave undefined in the installed build)
   const mod = (await import('electron-updater')) as unknown as { autoUpdater?: Updater; default?: { autoUpdater?: Updater } }
