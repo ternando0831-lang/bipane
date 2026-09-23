@@ -56,11 +56,32 @@ export function unescapeXml(s: string): string {
   })
 }
 
-/** Attributes of one start tag, by local name: `<sheet name="A" r:id="rId1"/>` → { name: 'A', id: 'rId1' }. */
+/**
+ * Attributes of one start tag, under the name as written and under the local name:
+ * `<sheet name="A" r:id="rId1"/>` → { name: 'A', 'r:id': 'rId1', id: 'rId1' }. An unprefixed attribute keeps the
+ * local name for itself (`<p:sldId id="256" r:id="rId2"/>` gives id 256 whatever the order): read relationship ids
+ * with `relId`.
+ */
 export function tagAttrs(tag: string): Record<string, string> {
   const out: Record<string, string> = {}
-  for (const m of tag.matchAll(/([\w.-]+:)?([\w.-]+)\s*=\s*("([^"]*)"|'([^']*)')/g)) out[m[2]] = unescapeXml(m[4] ?? m[5] ?? '')
+  const own = new Set<string>()
+  for (const m of tag.matchAll(/([\w.-]+:)?([\w.-]+)\s*=\s*("([^"]*)"|'([^']*)')/g)) {
+    const v = unescapeXml(m[4] ?? m[5] ?? '')
+    if (m[1]) {
+      out[m[1] + m[2]] = v
+      if (!own.has(m[2])) out[m[2]] = v
+    } else {
+      out[m[2]] = v
+      own.add(m[2])
+    }
+  }
   return out
+}
+
+/** The relationship id of a tag (`r:id`, whatever the prefix is called). */
+export function relId(a: Record<string, string>): string | undefined {
+  for (const [k, v] of Object.entries(a)) if (/^[\w.-]+:id$/.test(k)) return v
+  return undefined
 }
 
 /** A path inside the zip: `rel` against the folder of `base` ("word/document.xml" + "media/a.png"). */

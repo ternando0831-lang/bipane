@@ -2,7 +2,7 @@
 // zip. It is a look at the content, not a rendering of the layout.
 import { t } from '@shared/i18n'
 import { button, el, type ViewCtx } from './ctx'
-import { attr, find, kid, kids, parseXml, readParts, relationships, tagAttrs, unescapeXml } from './xml'
+import { attr, find, kid, kids, parseXml, readParts, relationships, relId, tagAttrs, unescapeXml } from './xml'
 
 const TEXT_MAX = 300_000
 export const SHEET_ROWS = 200
@@ -111,7 +111,7 @@ export async function xlsx(ctx: ViewCtx): Promise<void> {
   const sheets: Sheet[] = []
   for (const m of wb.matchAll(/<(\w+:)?sheet\b[^>]*>/g)) {
     const a = tagAttrs(m[0])
-    const target = rels.get(a['id'])
+    const target = rels.get(relId(a) ?? '')
     if (!target || a['state'] === 'hidden' || a['state'] === 'veryHidden') continue
     sheets.push({
       name: a['name'] ?? '',
@@ -288,7 +288,7 @@ export async function pptx(ctx: ViewCtx): Promise<void> {
   const pres = parts['ppt/presentation.xml']?.text
   if (!pres) return unreadable(ctx, parts['ppt/presentation.xml']?.tooBig)
   const rels = relationships(parts['ppt/_rels/presentation.xml.rels']?.text, 'ppt/presentation.xml')
-  const order = [...pres.matchAll(/<(\w+:)?sldId\b[^>]*>/g)].map((m) => rels.get(tagAttrs(m[0])['id'])).filter((x): x is string => !!x)
+  const order = [...pres.matchAll(/<(\w+:)?sldId\b[^>]*>/g)].map((m) => rels.get(relId(tagAttrs(m[0])) ?? '')).filter((x): x is string => !!x)
   ctx.row(t('スライド'), String(order.length))
   const shown = order.slice(0, 100)
   const slides = shown.length ? await readParts(ctx.e.path, shown, 4 * 1024 * 1024) : {}
@@ -306,7 +306,9 @@ export async function pptx(ctx: ViewCtx): Promise<void> {
     const sec = el('section', 'pv-slide')
     sec.append(el('h4', '', t('スライド {n}', { n: i + 1 })))
     for (const p of xml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g)) {
-      const s = unescapeXml(p[1].replace(/<a:br\b[^>]*\/>/g, '<a:t>\n</a:t>').match(/<a:t>([^<]*)<\/a:t>/g)?.map((x) => x.slice(5, -6)).join('') ?? '')
+      // runs (<a:t>, also with xml:space and other attributes) and line breaks, in order
+      let s = ''
+      for (const r of p[1].matchAll(/<a:t(?:\s[^>]*)?>([^<]*)<\/a:t>|<a:br\b[^>]*\/>/g)) s += r[1] === undefined ? '\n' : unescapeXml(r[1])
       if (s.trim()) sec.append(el('p', '', s))
     }
     page.append(sec)

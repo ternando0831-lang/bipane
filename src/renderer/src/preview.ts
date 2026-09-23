@@ -210,7 +210,17 @@ export class Preview {
     }
     // Windows' own details (duration, camera, author…) come in beside whatever the viewer shows
     void this.details(e, my, addRow, shownKeys)
-    await this.render(ctx)
+    try {
+      await this.render(ctx)
+    } catch {
+      // a viewer that could not read the file (an empty "new document", a broken zip): what it drew so far goes,
+      // Windows' thumbnail and details stay
+      if (!ctx.alive()) return
+      this.releaseMedia()
+      this.stage.replaceChildren()
+      for (const b of this.head.querySelectorAll('.pv-toggle')) b.remove()
+      await ctx.fallback(t('読み込めませんでした'))
+    }
   }
 
   /** The viewer for the file's kind; anything unknown is looked at: text, or Windows' thumbnail. */
