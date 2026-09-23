@@ -198,17 +198,17 @@ export function infoToast(message: string, ms = 1800): void {
 /** A notice that stays until acted on or dismissed (e.g. an update ready to install). */
 export function actionToast(message: string, actionLabel: string, onAction: () => void): void {
   const root = el('div', 'toast acrylic info')
-  const head = el('div', 'toast-head')
-  head.append(el('span', '', message))
-  const act = el('button', 'toast-cancel', actionLabel)
+  // like a Windows notification: the message gets the full width, the buttons their own row (never wrapped)
+  const act = el('button', 'btn primary', actionLabel)
   act.addEventListener('click', () => {
     root.remove()
     onAction()
   })
-  const later = el('button', 'toast-cancel', t('あとで'))
+  const later = el('button', 'btn', t('あとで'))
   later.addEventListener('click', () => root.remove())
-  head.append(act, later)
-  root.append(head)
+  const actions = el('div', 'toast-actions')
+  actions.append(act, later)
+  root.append(el('div', 'toast-msg', message), actions)
   document.getElementById('toasts')!.append(root)
 }
 

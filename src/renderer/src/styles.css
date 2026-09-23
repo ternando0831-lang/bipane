@@ -1818,15 +1818,29 @@ body.resizing * {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   font-weight: 600;
   margin-bottom: 6px;
 }
 .toast-cancel {
+  flex-shrink: 0;
   height: 24px;
   padding: 0 10px;
   border-radius: 4px;
   border: 1px solid var(--button-line);
   background: var(--button);
+  white-space: nowrap;
+}
+.toast-msg {
+  font-weight: 600;
+}
+.toast-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+.toast-actions .btn {
+  white-space: nowrap;
 }
 .toast-cancel:hover {
   background: var(--button-hover);
