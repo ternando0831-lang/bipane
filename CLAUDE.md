@@ -20,6 +20,9 @@ Electron 33 + electron-vite + TypeScript（レンダラーはフレームワー�
 - Windows のプロパティシートは `Get-Process` の `MainWindowHandle` に出ない。存在確認は `EnumWindows` で「自プロセスの可視ウィンドウ数」を数える（`shellx.ts` の `PS_WINDOW_COUNT`）
 - **ユーザーが Explore Me を使っている間は、試験用に別のインスタンスを立てる。** `--user-data-dir=<scratchpad>\profile` を付けると単一インスタンスのロック・localStorage・ウィンドウ位置が別になり、ユーザーのタブや設定を汚さない。ウィンドウはタイトルではなく**起動した PID のもの**を EnumWindows で探す（タイトルは両方 `… — Explore Me`）。ユーザーのインスタンスを止めない
 - 補助プロセスの exe はユーザーのインスタンスがロックしている。開発時は環境変数 `EXPLOREME_SHELL_EXE` で別の場所にビルドした exe を使える（`shellhost.ts`、未パッケージ時のみ）。csc は PowerShell から Windows パスで呼ぶ（Git Bash の `native/*.cs` は csc が解釈できない）
+- **インストール版でしか出ない不具合がある**（2026-09-23: 自動更新の読み込み失敗、配信先の自動検出、アンインストール後に残るフォルダー）。配布前は `npm run dist` → `/S` でサイレントインストール → **`--user-data-dir` を付けて起動**（付けないとユーザーの `%APPDATA%\Explore Me` を使う）→ `Uninstall Explore Me.exe /S /currentuser` まで通す。インストール先は `%LOCALAPPDATA%\Programs\Explore Me`
+- **自動更新は配信先が無くても試せる**: electron-builder の設定を一時ファイルにして `publish: { provider: 'generic', url: 'http://127.0.0.1:8765/' }` と `extraMetadata.version` を変えた 2 版を作り、新しい方のフォルダーを 127.0.0.1 だけで配る（scratchpad の `feed.mjs`）。古い方を入れて起動 → 検出・ダウンロード → 終了で更新まで確かめる
+- Git Bash から `\\server` のような引数を渡すと MSYS の変換で `\server` に化ける。UNC を引数で試すときは PowerShell ツールから渡す
 - **Bash ツールのヒアドキュメントでは `\\` が `\` に潰れる**（`'C:\\Windows'` が `C:Windows` になった）。バックスラッシュを含む試験用 JS は Write ツールでファイルに書く
 
 ## 補助プロセス（exploreme-shell.exe）
@@ -63,6 +66,7 @@ Electron 33 + electron-vite + TypeScript（レンダラーはフレームワー�
 - **ショートカットの変更**: コマンドは `commands.ts` の `id` と既定キー（`shortcut`）。ユーザーの割り当ては `settings.keymap`（id → キー、`''` はなし）で、`main.ts` の window 捕捉フェーズの keydown が既存の処理より先に走らせる（既定キーを外したコマンドはそのキーを握りつぶす）。キーの文字列は `keys.ts` の `comboOf`。**メニュー・コマンドバーのショートカット表記は `keyLabel(id, 既定)` を通す**（変更後のキーが出る）
 - **動きは控えめに**（ユーザー方針「ゴテゴテにしなくていい」）: 83〜260ms、動かすのはフェード・数 px・幅だけ。出入りするもの（新しいタブ・閉じるタブ・プレビュー・2 画面目・ホーム画面・設定のページ）にだけ付ける。**描画のたびに作り直す要素に入場アニメーションを付けない**（毎回やり直してちらつく。タブは要素をタブの ID で使い回して解決）。幅の開閉は Web Animations（`motion.ts` の `motionOk()` でアニメーション効果オフの Windows では止める。CSS 側は `prefers-reduced-motion` で全停止）。終わった後に `relayout()`
 - タブはエクスプローラーと同じ幅 240px（125% で実測 300px）＋フォルダーのアイコン、入りきらないと 88px まで縮む
+- **配布**: `build.publish` は配信先が決まるまで `null`（無いと electron-builder が git のリモート＝非公開リポジトリを配信先にして `app-update.yml` を作る）。electron-updater は CommonJS で `autoUpdater` が getter なので、動的 import では `mod.default.autoUpdater` から取る。アンインストーラーの後始末は `build/installer.nsh` の `customUnInstall`（既定のファイラーの登録・更新用キャッシュ・空のインストール先。更新時は何もしない）。利用規約は `build/license_ja.txt` / `license_en.txt`（BOM 付き UTF-8、インストーラーが言語で選ぶ）、同梱ライブラリのライセンスは `npm run notices` で `build/THIRD_PARTY_NOTICES.txt` を作り直す
 - **フィードバック**は設定ウィンドウから、メールアプリの下書き（`mailto:`、宛先は `src/shared/app-info.ts` の `FEEDBACK_EMAIL`＝配布物で公開される）。アプリから直接は送らない（サーバー無し）。添えるのはアプリ・Windows・Electron の版と言語だけ（パスやファイル名は入れない）
 - **起動時は既定で左右ともホームタブ 1 枚**（`settings.startup = 'home'`）。設定で `restore`（前回のタブ）/ `folder`（左に指定フォルダー）、起動時の画面（前回・2 画面・1 画面）を選べる。起動のたびにホームタブを「足す」実装にしない（起動ごとにタブが 1 枚ずつ増えた）
 - **既定のファイラー化**は HKCU の `Directory\shell` / `Drive\shell` の既定の動詞を `ExploreMe` にする（補助プロセスの `DefaultFm.cs`。reg.exe は未設定の既定値を「(値が設定されていません)」と表示名で返すので使わない）。元の既定値は `ExploreMePrevious` に保存し、オフとアンインストール（`build/installer.nsh`、更新時は除く）で戻す。空になったキーは消す。**アプリ自身がフォルダーをエクスプローラーで開くときは `shell.openInExplorer`（explorer.exe を直接）**。`shell.open` はフォルダーの既定の動詞＝自分に戻ってくる。登録コマンドは起動時の `--user-data-dir` を引き継ぐ（検証用インスタンスで試すとき、ユーザーのプロファイルで別のアプリが立ち上がらない）
