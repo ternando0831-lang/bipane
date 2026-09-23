@@ -195,6 +195,23 @@ export function infoToast(message: string, ms = 1800): void {
   setTimeout(() => root.remove(), ms)
 }
 
+/** A notice that stays until acted on or dismissed (e.g. an update ready to install). */
+export function actionToast(message: string, actionLabel: string, onAction: () => void): void {
+  const root = el('div', 'toast acrylic info')
+  const head = el('div', 'toast-head')
+  head.append(el('span', '', message))
+  const act = el('button', 'toast-cancel', actionLabel)
+  act.addEventListener('click', () => {
+    root.remove()
+    onAction()
+  })
+  const later = el('button', 'toast-cancel', t('あとで'))
+  later.addEventListener('click', () => root.remove())
+  head.append(act, later)
+  root.append(head)
+  document.getElementById('toasts')!.append(root)
+}
+
 /** Non-modal progress toast bound to an operation id. */
 export class ProgressToast {
   private root = el('div', 'toast acrylic')

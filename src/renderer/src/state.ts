@@ -178,6 +178,8 @@ export interface Settings {
   lang: LangSetting
   /** file-name extensions: follow Explorer's setting, or always / never show them */
   extensions: ExtMode
+  /** look for a new version at startup (installed builds with a release feed only) */
+  autoUpdate: boolean
 }
 export type ExtMode = 'auto' | 'show' | 'hide'
 /** Explorer's own choice (read at start; `extensions: 'auto'` follows it) */
@@ -207,7 +209,8 @@ export const settings: Settings = {
   folderViews: {},
   startup: 'home',
   lang: langSetting,
-  extensions: 'auto'
+  extensions: 'auto',
+  autoUpdate: true
 }
 
 const sameKey = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
@@ -279,6 +282,7 @@ export interface PersistedState {
   startup?: StartupMode
   lang?: LangSetting
   extensions?: ExtMode
+  autoUpdate?: boolean
   /** カラーラベル: [path, color] pairs (labels.ts sanitizes) */
   labels?: unknown
   /** ワークスペース (workspaces.ts sanitizes) */
@@ -355,6 +359,7 @@ export function loadPersisted(): PersistedState | null {
       startup: s.startup === 'restore' ? 'restore' : 'home',
       lang: s.lang === 'ja' || s.lang === 'en' ? s.lang : 'auto',
       extensions: s.extensions === 'show' || s.extensions === 'hide' ? s.extensions : 'auto',
+      autoUpdate: s.autoUpdate !== false,
       labels: s.labels,
       workspaces: s.workspaces
     }

@@ -1,0 +1,67 @@
+// Updates through electron-updater. Active only in an installed build whose package carries app-update.yml, which
+// electron-builder writes when `build.publish` names where releases live; a development run or a portable folder
+// build has none and never checks. The new version downloads in the background and installs when the app quits
+// (or right away from the toast's button).
+import { app, type BrowserWindow } from 'electron'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+import type { UpdateState } from '@shared/types'
+
+type Updater = typeof import('electron-updater').autoUpdater
+
+let updater: Updater | null = null
+let state: UpdateState = { status: 'unavailable' }
+let target: BrowserWindow | null = null
+
+export function updatesSupported(): boolean {
+  return app.isPackaged && existsSync(path.join(process.resourcesPath, 'app-update.yml'))
+}
+
+function set(next: UpdateState): void {
+  state = next
+  if (target && !target.isDestroyed()) target.webContents.send('app:updateState', state)
+}
+
+async function load(): Promise<Updater | null> {
+  if (updater || !updatesSupported()) return updater
+  const { autoUpdater } = await import('electron-updater')
+  autoUpdater.autoDownload = true
+  autoUpdater.autoInstallOnAppQuit = true
+  autoUpdater.on('checking-for-update', () => set({ status: 'checking' }))
+  autoUpdater.on('update-not-available', () => set({ status: 'latest' }))
+  autoUpdater.on('update-available', (i) => set({ status: 'downloading', version: i.version, percent: 0 }))
+  autoUpdater.on('download-progress', (p) => set({ ...state, status: 'downloading', percent: Math.round(p.percent) }))
+  autoUpdater.on('update-downloaded', (i) => set({ status: 'ready', version: i.version }))
+  autoUpdater.on('error', (err) => {
+    console.error('[update]', err.message)
+    set({ status: 'error', message: err.message })
+  })
+  updater = autoUpdater
+  return updater
+}
+
+export function initUpdates(win: BrowserWindow): void {
+  target = win
+  if (!updatesSupported()) state = { status: 'unavailable' }
+  else state = { status: 'idle' }
+}
+
+export function updateState(): UpdateState {
+  return state
+}
+
+/** A check that fails (offline, the release server down) only lands in the state; it never throws at the caller. */
+export async function checkForUpdates(): Promise<UpdateState> {
+  const u = await load().catch((err: Error) => {
+    console.error('[update]', err.message)
+    return null
+  })
+  if (!u) return state
+  if (state.status === 'checking' || state.status === 'downloading' || state.status === 'ready') return state
+  await u.checkForUpdates().catch(() => undefined) // reported through the 'error' event
+  return state
+}
+
+export function installUpdate(): void {
+  if (updater && state.status === 'ready') updater.quitAndInstall()
+}

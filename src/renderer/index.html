@@ -8,7 +8,18 @@
   <body>
     <div id="app">
       <header id="titlebar">
-        <div class="brand" title="Explore Me"><span class="brand-mark"></span></div>
+        <div class="brand" title="Explore Me">
+          <!-- build/icon-small.svg (the app icon's 16px drawing) -->
+          <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+            <defs>
+              <linearGradient id="bm-l" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6fb4ff" /><stop offset="1" stop-color="#3d7cf2" /></linearGradient>
+              <linearGradient id="bm-r" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9fd0ff" /><stop offset="1" stop-color="#5f9cf7" /></linearGradient>
+            </defs>
+            <path d="M2 7.5A2.5 2.5 0 0 1 4.5 5H12l2 2h13.5A2.5 2.5 0 0 1 30 9.5v16a2.5 2.5 0 0 1-2.5 2.5h-23A2.5 2.5 0 0 1 2 25.5z" fill="#2f4cc4" />
+            <rect x="2" y="11" width="13.5" height="17" rx="2.5" fill="url(#bm-l)" />
+            <rect x="16.5" y="11" width="13.5" height="17" rx="2.5" fill="url(#bm-r)" />
+          </svg>
+        </div>
         <div id="cmdbar" class="cmdbar"></div>
         <div id="title" class="title-path"></div>
         <div class="title-actions">

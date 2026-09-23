@@ -1,5 +1,17 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { DirSizeProgress, ExploreApi, OpProgress, OpRequest, SearchBatch, SearchDone, SearchRequest } from '@shared/types'
+import type { DirSizeProgress, ExploreApi, OpProgress, OpRequest, SearchBatch, SearchDone, SearchRequest, UpdateState } from '@shared/types'
+
+/**
+ * ipcRenderer.invoke with Electron's "Error invoking remote method 'fs:trash': Error: " taken off a rejection, so the
+ * dialogs show what the main process said and nothing else.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function invoke(channel: string, ...args: unknown[]): Promise<any> {
+  return ipcRenderer.invoke(channel, ...args).catch((err: unknown) => {
+    const msg = err instanceof Error ? err.message : String(err)
+    throw new Error(msg.replace(/^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/, ''))
+  })
+}
 
 function on<T>(channel: string): (cb: (v: T) => void) => () => void {
   return (cb) => {
@@ -11,82 +23,90 @@ function on<T>(channel: string): (cb: (v: T) => void) => () => void {
 
 const api: ExploreApi = {
   fs: {
-    list: (p) => ipcRenderer.invoke('fs:list', p),
-    drives: () => ipcRenderer.invoke('fs:drives'),
-    places: () => ipcRenderer.invoke('fs:places'),
-    recentFiles: (n) => ipcRenderer.invoke('fs:recentFiles', n),
-    exists: (p) => ipcRenderer.invoke('fs:exists', p),
-    stat: (p) => ipcRenderer.invoke('fs:stat', p),
-    listNames: (d) => ipcRenderer.invoke('fs:listNames', d),
-    subdirs: (d) => ipcRenderer.invoke('fs:subdirs', d),
-    resolve: (i, b) => ipcRenderer.invoke('fs:resolve', i, b),
-    readHead: (p, n) => ipcRenderer.invoke('fs:readHead', p, n),
-    mkdir: (p) => ipcRenderer.invoke('fs:mkdir', p),
-    createFile: (p) => ipcRenderer.invoke('fs:createFile', p),
-    rename: (a, b) => ipcRenderer.invoke('fs:rename', a, b),
-    trash: (ps) => ipcRenderer.invoke('fs:trash', ps),
-    remove: (ps) => ipcRenderer.invoke('fs:remove', ps),
-    checkConflicts: (s, d) => ipcRenderer.invoke('fs:checkConflicts', s, d),
-    run: (req: OpRequest) => ipcRenderer.invoke('fs:run', req),
-    cancel: (id) => ipcRenderer.invoke('fs:cancel', id),
-    watch: (p) => ipcRenderer.invoke('fs:watch', p),
-    unwatch: (p) => ipcRenderer.invoke('fs:unwatch', p),
+    list: (p) => invoke('fs:list', p),
+    drives: () => invoke('fs:drives'),
+    places: () => invoke('fs:places'),
+    recentFiles: (n) => invoke('fs:recentFiles', n),
+    exists: (p) => invoke('fs:exists', p),
+    stat: (p) => invoke('fs:stat', p),
+    listNames: (d) => invoke('fs:listNames', d),
+    subdirs: (d) => invoke('fs:subdirs', d),
+    resolve: (i, b) => invoke('fs:resolve', i, b),
+    readHead: (p, n) => invoke('fs:readHead', p, n),
+    mkdir: (p) => invoke('fs:mkdir', p),
+    createFile: (p) => invoke('fs:createFile', p),
+    rename: (a, b) => invoke('fs:rename', a, b),
+    trash: (ps) => invoke('fs:trash', ps),
+    remove: (ps) => invoke('fs:remove', ps),
+    checkConflicts: (s, d) => invoke('fs:checkConflicts', s, d),
+    run: (req: OpRequest) => invoke('fs:run', req),
+    cancel: (id) => invoke('fs:cancel', id),
+    watch: (p) => invoke('fs:watch', p),
+    unwatch: (p) => invoke('fs:unwatch', p),
     onProgress: on<OpProgress>('fs:progress'),
     onChanged: on<string>('fs:changed'),
-    dirSize: (req) => ipcRenderer.invoke('fs:dirSize', req),
+    dirSize: (req) => invoke('fs:dirSize', req),
     onDirSize: on<DirSizeProgress>('fs:dirSize')
   },
   search: {
-    start: (req: SearchRequest) => ipcRenderer.invoke('search:start', req),
-    cancel: (id) => ipcRenderer.invoke('search:cancel', id),
+    start: (req: SearchRequest) => invoke('search:start', req),
+    cancel: (id) => invoke('search:cancel', id),
     onBatch: on<SearchBatch>('search:batch'),
     onDone: on<SearchDone>('search:done')
   },
   icon: {
-    get: (req) => ipcRenderer.invoke('icon:get', req)
+    get: (req) => invoke('icon:get', req)
   },
   thumb: {
-    get: (req) => ipcRenderer.invoke('thumb:get', req),
-    cancel: (keys) => ipcRenderer.invoke('thumb:cancel', keys)
+    get: (req) => invoke('thumb:get', req),
+    cancel: (keys) => invoke('thumb:cancel', keys)
   },
   shell: {
-    open: (p) => ipcRenderer.invoke('shell:open', p),
-    openWith: (p) => ipcRenderer.invoke('shell:openWith', p),
-    showInExplorer: (p) => ipcRenderer.invoke('shell:showInExplorer', p),
-    properties: (ps) => ipcRenderer.invoke('shell:properties', ps),
-    openTerminal: (d) => ipcRenderer.invoke('shell:openTerminal', d),
-    copyFiles: (ps, cut) => ipcRenderer.invoke('shell:copyFiles', ps, cut),
-    readFiles: () => ipcRenderer.invoke('shell:readFiles'),
-    clearClipboard: () => ipcRenderer.invoke('shell:clearClipboard'),
-    copyText: (t) => ipcRenderer.invoke('shell:copyText', t),
-    readShortcut: (p) => ipcRenderer.invoke('shell:readShortcut', p),
+    open: (p) => invoke('shell:open', p),
+    openInExplorer: (p) => invoke('shell:openInExplorer', p),
+    openWith: (p) => invoke('shell:openWith', p),
+    showInExplorer: (p) => invoke('shell:showInExplorer', p),
+    properties: (ps) => invoke('shell:properties', ps),
+    openTerminal: (d) => invoke('shell:openTerminal', d),
+    copyFiles: (ps, cut) => invoke('shell:copyFiles', ps, cut),
+    readFiles: () => invoke('shell:readFiles'),
+    clearClipboard: () => invoke('shell:clearClipboard'),
+    copyText: (t) => invoke('shell:copyText', t),
+    readShortcut: (p) => invoke('shell:readShortcut', p),
     startDrag: (ps) => ipcRenderer.send('shell:startDrag', ps),
-    nativeMenu: (req) => ipcRenderer.invoke('shell:nativeMenu', req)
+    nativeMenu: (req) => invoke('shell:nativeMenu', req)
   },
   win: {
     minimize: () => ipcRenderer.send('win:minimize'),
     toggleMaximize: () => ipcRenderer.send('win:toggleMaximize'),
     close: () => ipcRenderer.send('win:close'),
-    isMaximized: () => ipcRenderer.invoke('win:isMaximized'),
+    isMaximized: () => invoke('win:isMaximized'),
     onMaximized: on<boolean>('win:maximized'),
     setTheme: (mode) => ipcRenderer.send('win:setTheme', mode),
-    systemDark: () => ipcRenderer.invoke('win:systemDark'),
+    systemDark: () => invoke('win:systemDark'),
     onSystemTheme: on<boolean>('win:systemTheme'),
-    hasMica: () => ipcRenderer.invoke('win:hasMica'),
-    hideExtensions: () => ipcRenderer.invoke('win:hideExtensions'),
+    hasMica: () => invoke('win:hasMica'),
+    hideExtensions: () => invoke('win:hideExtensions'),
     onMica: on<boolean>('win:mica'),
-    accent: () => ipcRenderer.invoke('win:accent'),
+    accent: () => invoke('win:accent'),
     onAccent: on<string>('win:accent')
   },
   archive: {
-    zip: (req) => ipcRenderer.invoke('archive:zip', req),
-    list: (z) => ipcRenderer.invoke('archive:list', z),
-    unzip: (req) => ipcRenderer.invoke('archive:unzip', req)
+    zip: (req) => invoke('archive:zip', req),
+    list: (z) => invoke('archive:list', z),
+    unzip: (req) => invoke('archive:unzip', req)
   },
   app: {
-    launchPaths: () => ipcRenderer.invoke('app:launchPaths'),
+    launchPaths: () => invoke('app:launchPaths'),
     onOpenPath: on<string>('app:openPath'),
-    setLang: (lang) => ipcRenderer.send('app:setLang', lang)
+    setLang: (lang) => ipcRenderer.send('app:setLang', lang),
+    version: () => invoke('app:version'),
+    isDefaultFileManager: () => invoke('app:isDefaultFileManager'),
+    setDefaultFileManager: (on) => invoke('app:setDefaultFileManager', on),
+    updateState: () => invoke('app:updateState'),
+    checkForUpdates: () => invoke('app:checkForUpdates'),
+    onUpdateState: on<UpdateState>('app:updateState'),
+    installUpdate: () => ipcRenderer.send('app:installUpdate')
   },
   pathsFromFiles: (files) => {
     const out: string[] = []

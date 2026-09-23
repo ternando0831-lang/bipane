@@ -16,7 +16,8 @@
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "i18n": "node scripts/i18n-check.mjs",
-    "dist": "node scripts/build-native.mjs && electron-vite build && electron-builder --win --dir"
+    "dist": "node scripts/build-native.mjs && electron-vite build && electron-builder --win nsis",
+    "dist:dir": "node scripts/build-native.mjs && electron-vite build && electron-builder --win --dir"
   },
   "devDependencies": {
     "@types/yauzl": "^3.4.0",
@@ -25,13 +26,17 @@
     "electron-builder": "^25.1.8",
     "electron-vite": "^2.3.0",
     "typescript": "^5.6.3",
-    "vite": "^5.4.11"
+    "vite": "^5.4.11",
+    "yauzl": "^3.4.0",
+    "yazl": "^3.3.1"
   },
   "build": {
     "appId": "dev.terua.exploreme",
     "productName": "Explore Me",
+    "copyright": "Copyright (C) 2026 terua",
     "directories": {
-      "output": "dist"
+      "output": "dist",
+      "buildResources": "build"
     },
     "files": [
       "out/**/*",
@@ -39,8 +44,24 @@
     ],
     "win": {
       "target": [
-        "dir"
-      ]
+        "nsis"
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Explore Me",
+      "installerLanguages": [
+        "ja_JP",
+        "en_US"
+      ],
+      "multiLanguageInstaller": true,
+      "include": "build/installer.nsh",
+      "artifactName": "ExploreMe-Setup-${version}.${ext}"
     },
     "extraResources": [
       {
@@ -50,8 +71,6 @@
     ]
   },
   "dependencies": {
-    "@fontsource-variable/inter": "^5.3.0",
-    "yauzl": "^3.4.0",
-    "yazl": "^3.3.1"
+    "electron-updater": "^6.8.9"
   }
 }

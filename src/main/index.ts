@@ -15,6 +15,8 @@ import * as shellx from './shellx'
 import { loadWindowState, trackWindowState } from './winstate'
 import { dirSize } from './dirsize'
 import { listZip, unzip, zipPaths } from './archive'
+import { isDefaultFileManager, setDefaultFileManager } from './defaultfm'
+import { checkForUpdates, initUpdates, installUpdate, updateState } from './updater'
 
 let win: BrowserWindow | null = null
 
@@ -29,6 +31,9 @@ function pathFromArgv(argv: string[], cwd: string): string | null {
   const rest = argv
     .slice(1)
     .filter((a) => !a.startsWith('-'))
+    // the shell runs `"exe" "%1"`, and for a drive `"C:\"` the backslash escapes the closing quote: `C:"` arrives
+    .map((a) => a.replace(/"+$/, ''))
+    .map((a) => (/^[A-Za-z]:$/.test(a) ? a + '\\' : a))
     .map((a) => path.resolve(cwd, a))
     .filter((a) => a.toLowerCase() !== appDir)
   return rest[0] ?? null
@@ -85,6 +90,8 @@ function createWindow(): void {
     height: state.height,
     minWidth: 760,
     minHeight: 480,
+    // an installed build shows its exe's icon; a development run would show Electron's
+    ...(app.isPackaged ? {} : { icon: path.join(app.getAppPath(), 'build', 'icon.ico') }),
     backgroundColor: HAS_MICA ? '#00000000' : t.solid,
     ...(HAS_MICA ? { backgroundMaterial: 'mica' as const } : {}),
     show: false,
@@ -104,6 +111,7 @@ function createWindow(): void {
   })
   if (state.maximized) win.maximize()
   trackWindowState(win)
+  initUpdates(win)
   shellhost.setOwnerWindow(win.getNativeWindowHandle().readBigInt64LE(0).toString())
   win.once('ready-to-show', () => win?.show())
   // The renderer owns every shortcut. Without this the default menu grabs Alt (menu bar), Ctrl+R (reload)
@@ -327,6 +335,7 @@ function registerIpc(): void {
 
   // ---- shell ----
   ipc.handle('shell:open', wrap((p: string) => shellx.openPath(p)))
+  ipc.handle('shell:openInExplorer', wrap((p: string) => shellx.openInExplorer(p)))
   ipc.handle('shell:openWith', wrap((p: string) => shellx.openWith(p)))
   ipc.handle('shell:showInExplorer', wrap((p: string) => shellx.showInExplorer(p)))
   ipc.handle('shell:properties', wrap((ps: string[]) => shellx.showProperties(ps)))
@@ -410,6 +419,12 @@ function registerIpc(): void {
     rendererBooted = true
     return launchQueue.splice(0)
   })
+  ipc.handle('app:version', () => app.getVersion())
+  ipc.handle('app:isDefaultFileManager', () => isDefaultFileManager().catch(() => false))
+  ipc.handle('app:setDefaultFileManager', wrap((on: boolean) => setDefaultFileManager(on === true)))
+  ipc.handle('app:updateState', () => updateState())
+  ipc.handle('app:checkForUpdates', () => checkForUpdates())
+  ipc.on('app:installUpdate', () => installUpdate())
   nativeTheme.on('updated', () => {
     paintChrome() // caption-button glyphs follow a system theme switch
     if (win && !win.isDestroyed()) win.webContents.send('win:systemTheme', nativeTheme.shouldUseDarkColors)

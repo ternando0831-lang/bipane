@@ -11,7 +11,7 @@ import { Sidebar } from './sidebar'
 import { baseName, HOME_PATH, isHomePath, isInsideOf, isSameFolderTransfer, isSamePath, joinPath, parentOf, sameVolume, transferProblem } from './format'
 import { isFavorite, loadPersisted, newTab, noteRecent, remapPath, rememberFolderView, savePersisted, settings, system, toggleFavorite, type ViewMode } from './state'
 import { settingsDialog } from './settings-dialog'
-import { alert, confirm, infoToast, prompt } from './dialog'
+import { actionToast, alert, confirm, infoToast, prompt } from './dialog'
 import { exportLabels, importLabels, onLabelsChanged } from './labels'
 import {
   exportWorkspaces,
@@ -281,8 +281,22 @@ function setShowHidden(on: boolean): void {
 
 /** 設定 (Ctrl+, / title-bar gear): apply what changed and save. */
 async function openSettings(): Promise<void> {
-  const r = await settingsDialog()
+  const [defaultFileManager, version, update] = await Promise.all([
+    api.app.isDefaultFileManager(),
+    api.app.version(),
+    api.app.updateState()
+  ])
+  const r = await settingsDialog({ defaultFileManager, version, update })
   if (!r) return
+  if (r.defaultFileManager !== defaultFileManager) {
+    try {
+      await api.app.setDefaultFileManager(r.defaultFileManager)
+      infoToast(r.defaultFileManager ? t('フォルダーを Explore Me で開くようにしました') : t('フォルダーをエクスプローラーで開くように戻しました'), 2600)
+    } catch (err) {
+      await alert(t('既定のファイラーを変更できませんでした'), (err as Error).message)
+    }
+  }
+  settings.autoUpdate = r.autoUpdate
   settings.startup = r.startup
   if (r.theme !== settings.theme) {
     settings.theme = r.theme
@@ -404,6 +418,7 @@ function persist(): void {
     startup: settings.startup,
     lang: settings.lang,
     extensions: settings.extensions,
+    autoUpdate: settings.autoUpdate,
     labels: exportLabels(),
     workspaces: exportWorkspaces()
   })
@@ -450,6 +465,9 @@ async function boot(): Promise<void> {
   settings.startup = saved?.startup ?? 'home'
   settings.lang = saved?.lang ?? 'auto'
   settings.extensions = saved?.extensions ?? 'auto'
+  settings.autoUpdate = saved?.autoUpdate ?? true
+  // a quiet check a little after startup (the first listing matters more); an installed build with a feed only
+  if (settings.autoUpdate) setTimeout(() => void api.app.checkForUpdates(), 8000)
   void api.win.hideExtensions().then((h) => {
     if (system.hideExtensions === h) return
     system.hideExtensions = h
@@ -529,6 +547,11 @@ async function openExternalPath(p: string): Promise<void> {
   pane.focus()
 }
 api.app.onOpenPath((p) => void openExternalPath(p))
+// a downloaded update installs by itself on quit; the toast offers doing it now
+api.app.onUpdateState((s) => {
+  if (s.status === 'ready')
+    actionToast(t('新しいバージョン {version} の準備ができました', { version: s.version }), t('再起動して更新'), () => api.app.installUpdate())
+})
 
 // ---- sidebar: 仮置き tray + sections ----
 const tray = new TrayPanel({

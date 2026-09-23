@@ -2203,7 +2203,7 @@ export class PaneView {
         { label: t('ペインの同期ナビゲーション'), icon: G.link, checked: settings.syncNav, shortcut: 'Ctrl+Shift+S', action: () => this.host.setSyncNav(!settings.syncNav) },
         { label: t('パスのコピー'), icon: G.link, action: () => void api.shell.copyText(p) },
         { label: t('ターミナルで開く'), icon: G.terminal, shortcut: 'Ctrl+`', action: () => void api.shell.openTerminal(p) },
-        { label: t('エクスプローラーで開く'), icon: G.explorer, action: () => void api.shell.open(p) },
+        { label: t('エクスプローラーで開く'), icon: G.explorer, action: () => void api.shell.openInExplorer(p) },
         { label: t('プロパティ'), icon: G.properties, shortcut: 'Alt+Enter', action: () => void api.shell.properties([p]) },
         { separator: true },
         { label: t('その他のオプションを確認'), icon: G.moreOptions, shortcut: 'Shift+F10', action: () => void this.showNativeMenu(x, y, false, true) }

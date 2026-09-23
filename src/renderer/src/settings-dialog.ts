@@ -1,5 +1,7 @@
 import type { LangSetting } from '@shared/i18n'
 import { t } from '@shared/i18n'
+import type { UpdateState } from '@shared/types'
+import { api } from './api'
 import { modal } from './dialog'
 import { settings, type ExtMode, type StartupMode, type Theme } from './state'
 
@@ -9,6 +11,34 @@ export interface SettingsResult {
   theme: Theme
   lang: LangSetting
   extensions: ExtMode
+  defaultFileManager: boolean
+  autoUpdate: boolean
+}
+
+/** What the dialog shows that lives outside the page (the registry, the updater). */
+export interface SettingsContext {
+  defaultFileManager: boolean
+  version: string
+  update: UpdateState
+}
+
+function updateText(s: UpdateState): string {
+  switch (s.status) {
+    case 'unavailable':
+      return t('この版は自動更新に対応していません（開発版・フォルダー版）')
+    case 'idle':
+      return ''
+    case 'checking':
+      return t('更新を確認しています…')
+    case 'latest':
+      return t('最新の状態です')
+    case 'downloading':
+      return s.version ? t('バージョン {version} をダウンロードしています（{percent}%）', { version: s.version, percent: s.percent ?? 0 }) : t('ダウンロードしています…')
+    case 'ready':
+      return t('バージョン {version} の準備ができました。終了すると更新されます', { version: s.version })
+    case 'error':
+      return t('更新を確認できませんでした: {message}', { message: s.message })
+  }
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -38,13 +68,29 @@ function radios<T extends string>(parent: HTMLElement, name: string, options: Ar
   return () => (group.querySelector<HTMLInputElement>('input:checked')?.value ?? current) as T
 }
 
+function checkbox(parent: HTMLElement, label: string, checked: boolean, hint?: string): HTMLInputElement {
+  const row = el('label', 'set-option')
+  const input = el('input')
+  input.type = 'checkbox'
+  input.checked = checked
+  const text = el('span', 'set-option-text')
+  text.append(el('span', '', label))
+  if (hint) text.append(el('span', 'set-hint', hint))
+  row.append(input, text)
+  parent.append(row)
+  return input
+}
+
 /** 設定 (Ctrl+,): returns the new values, or null when cancelled. */
-export async function settingsDialog(): Promise<SettingsResult | null> {
+export async function settingsDialog(ctx: SettingsContext): Promise<SettingsResult | null> {
   let getStartup!: () => StartupMode
   let getTheme!: () => Theme
   let getLang!: () => LangSetting
   let getExt!: () => ExtMode
   let hidden!: HTMLInputElement
+  let defaultFm!: HTMLInputElement
+  let autoUpdate!: HTMLInputElement
+  let offUpdate = (): void => undefined
   const r = await modal({
     title: t('設定'),
     body: (c) => {
@@ -64,12 +110,7 @@ export async function settingsDialog(): Promise<SettingsResult | null> {
         settings.startup
       )
       const view = sec(t('表示'))
-      const row = el('label', 'set-option')
-      hidden = el('input')
-      hidden.type = 'checkbox'
-      hidden.checked = settings.showHidden
-      row.append(hidden, el('span', 'set-option-text', t('隠しファイルを表示する（Ctrl+H）')))
-      view.append(row)
+      hidden = checkbox(view, t('隠しファイルを表示する（Ctrl+H）'), settings.showHidden)
       view.append(el('div', 'set-sub', t('ファイル名の拡張子')))
       getExt = radios<ExtMode>(
         view,
@@ -102,12 +143,38 @@ export async function settingsDialog(): Promise<SettingsResult | null> {
         ],
         settings.lang
       )
+      defaultFm = checkbox(
+        sec(t('既定のファイラー')),
+        t('フォルダーを Explore Me で開く'),
+        ctx.defaultFileManager,
+        t('デスクトップ・スタート・ほかのアプリから開いたフォルダーも Explore Me で開きます。エクスプローラーは右クリックの「エクスプローラーで開く」から使えます')
+      )
+      const about = sec(t('バージョン情報'))
+      about.append(el('div', 'set-version', `Explore Me ${ctx.version}`))
+      autoUpdate = checkbox(about, t('起動時に更新を確認する'), settings.autoUpdate)
+      const status = el('div', 'set-hint set-update', updateText(ctx.update))
+      const check = el('button', 'set-button', t('今すぐ確認'))
+      const unavailable = ctx.update.status === 'unavailable'
+      autoUpdate.disabled = unavailable
+      check.disabled = unavailable
+      check.addEventListener('click', () => void api.app.checkForUpdates().then((s) => (status.textContent = updateText(s))))
+      offUpdate = api.app.onUpdateState((s) => (status.textContent = updateText(s)))
+      about.append(check, status)
     },
     buttons: [
       { label: t('キャンセル'), value: 'cancel' },
       { label: t('OK'), value: 'ok', primary: true }
     ]
   })
+  offUpdate()
   if (r !== 'ok') return null
-  return { startup: getStartup(), showHidden: hidden.checked, theme: getTheme(), lang: getLang(), extensions: getExt() }
+  return {
+    startup: getStartup(),
+    showHidden: hidden.checked,
+    theme: getTheme(),
+    lang: getLang(),
+    extensions: getExt(),
+    defaultFileManager: defaultFm.checked,
+    autoUpdate: autoUpdate.checked
+  }
 }

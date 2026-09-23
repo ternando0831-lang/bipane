@@ -251,6 +251,8 @@ export interface ExploreApi {
   }
   shell: {
     open(path: string): Promise<string>
+    /** A folder in Explorer itself — not the folders' default verb, which may be Explore Me. */
+    openInExplorer(path: string): Promise<void>
     openWith(path: string): Promise<void>
     showInExplorer(path: string): Promise<void>
     /** Native property sheet; several paths (same folder) get the combined multi-item sheet. */
@@ -304,6 +306,27 @@ export interface ExploreApi {
     onOpenPath(cb: (p: string) => void): () => void
     /** the page's UI language, so the main process speaks the same one (its error messages) */
     setLang(lang: 'ja' | 'en'): void
+    /** The app's version (package.json) */
+    version(): Promise<string>
+    /** Whether folders opened from Windows (the desktop, Start, other apps) open in Explore Me. */
+    isDefaultFileManager(): Promise<boolean>
+    /** Rejects with a message when the registry could not be written. */
+    setDefaultFileManager(on: boolean): Promise<void>
+    updateState(): Promise<UpdateState>
+    checkForUpdates(): Promise<UpdateState>
+    onUpdateState(cb: (s: UpdateState) => void): () => void
+    /** Quit and install a downloaded update. */
+    installUpdate(): void
   }
   pathsFromFiles(files: File[]): string[]
 }
+
+/**
+ * unavailable = a development run or a build without a release feed (never checks); idle = not checked yet;
+ * latest = checked, nothing newer; ready = downloaded, installs on quit.
+ */
+export type UpdateState =
+  | { status: 'unavailable' | 'idle' | 'checking' | 'latest' }
+  | { status: 'downloading'; version?: string; percent?: number }
+  | { status: 'ready'; version: string }
+  | { status: 'error'; message: string }
