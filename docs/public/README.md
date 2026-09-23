@@ -66,10 +66,10 @@ Choose **More info → Run anyway**.
 To make sure the file is the genuine one, compare its SHA-256 with the value on the release page. In PowerShell:
 
 ```powershell
-Get-FileHash .\ExploreMe-Setup-0.1.0.exe -Algorithm SHA256
+Get-FileHash .\ExploreMe-Setup-0.2.0.exe -Algorithm SHA256
 ```
 
-The installer is scanned on VirusTotal for each release. v0.1.0: [0 / 68 detections](https://www.virustotal.com/gui/file/bdbf9b5019b8655c13963fef48c4287a22ec304126816409d23b792a4a385a23) (scanned on 2026-09-23).
+The installer is scanned on VirusTotal for each release. v0.2.0: [0 / 67 detections](https://www.virustotal.com/gui/file/3b689a803871c502fd74468ed034a349b4c44a9d1d190f67d0b1db078ee0e566) (scanned on 2026-09-23).
 
 ## Updates
 
@@ -176,10 +176,10 @@ Windows 11 のエクスプローラーと同じ見た目・操作で使える、
 心配な場合は、ダウンロードしたファイルが本物か確かめられます。各リリースのページに SHA-256 の値を載せています。PowerShell で次を実行し、同じ値か比べてください。
 
 ```powershell
-Get-FileHash .\ExploreMe-Setup-0.1.0.exe -Algorithm SHA256
+Get-FileHash .\ExploreMe-Setup-0.2.0.exe -Algorithm SHA256
 ```
 
-インストーラーはリリースごとに VirusTotal で検査しています。v0.1.0: [検出 0 / 68](https://www.virustotal.com/gui/file/bdbf9b5019b8655c13963fef48c4287a22ec304126816409d23b792a4a385a23)（2026-09-23 に検査）。
+インストーラーはリリースごとに VirusTotal で検査しています。v0.2.0: [検出 0 / 67](https://www.virustotal.com/gui/file/3b689a803871c502fd74468ed034a349b4c44a9d1d190f67d0b1db078ee0e566)（2026-09-23 に検査）。
 
 ## 更新
 
