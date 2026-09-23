@@ -28,7 +28,7 @@ import { FEATURE_KEYS, sanitizePatch, sanitizePrefs, type Prefs } from './prefs'
 import { setFormatPrefs } from './format'
 import { EASE, motionOk } from './motion'
 import { actionToast, alert, confirm, infoToast, prompt } from './dialog'
-import { exportLabels, importLabels, onLabelsChanged } from './labels'
+import { batchLabelChanges, exportLabels, importLabels, onLabelsChanged } from './labels'
 import {
   exportWorkspaces,
   findWorkspace,
@@ -618,17 +618,17 @@ async function boot(): Promise<void> {
 
 /** `explore-me <path>` from a shell or a second launch: a folder opens in a new tab, a file is revealed. */
 async function openExternalPath(p: string): Promise<void> {
-  const st = await api.fs.stat(p)
-  if (!st) return
+  // resolve, not stat: a server's share list (`\\server`) is a place to open but has nothing to stat
+  const r = await api.fs.resolve(p, homePath)
   const pane = active()
-  if (st.isDir) {
-    await pane.openTab(p)
-  } else {
-    const parent = parentOf(p)
+  if (r.kind === 'dir') {
+    await pane.openTab(r.path)
+  } else if (r.kind === 'file') {
+    const parent = parentOf(r.path)
     if (!parent) return
     await pane.openTab(parent)
-    pane.focusName(baseName(p))
-  }
+    pane.focusName(baseName(r.path))
+  } else return
   pane.focus()
 }
 api.app.onOpenPath((p) => void openExternalPath(p))
@@ -770,15 +770,18 @@ onLabelsChanged(() => {
 onOpCompleted((r) => {
   if (r.kind !== 'move' || !r.progress.results) return
   let n = 0
-  for (const x of r.progress.results) {
-    if (x.skipped || x.merged) continue
-    remapPath(x.src, x.dest)
-    for (const p of panes) {
-      p.remapTabs(x.src, x.dest)
-      p.renameHit(x.src, x.dest)
+  // labels follow each item: one save and redraw for the whole move, not one per item
+  batchLabelChanges(() => {
+    for (const x of r.progress.results ?? []) {
+      if (x.skipped || x.merged) continue
+      remapPath(x.src, x.dest)
+      for (const p of panes) {
+        p.remapTabs(x.src, x.dest)
+        p.renameHit(x.src, x.dest)
+      }
+      n++
     }
-    n++
-  }
+  })
   if (n) {
     listsChanged()
     void tray.validate()

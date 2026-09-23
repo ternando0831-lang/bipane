@@ -1,0 +1,32 @@
+﻿Explore Me Terms of Use
+
+Copyright (c) 2026 terua. All rights reserved.
+
+By installing or using Explore Me (the "Software"), you agree to these terms.
+
+1. Use
+You may use the Software free of charge, for personal or business purposes.
+
+2. Restrictions
+You may not:
+- redistribute the Software, in whole or in part, whether for a fee or free of charge (you are welcome to point others to the official download page);
+- modify or adapt the Software, or reverse engineer, decompile or disassemble it, except as far as applicable law allows;
+- sell, rent or lease the Software, or offer it as part of a product or service.
+
+3. Copyright
+The Software is owned by its author. Third-party software included with the Software is covered by its own license (THIRD_PARTY_NOTICES.txt, LICENSE.electron.txt and LICENSES.chromium.html in the installation folder).
+
+4. No warranty
+The Software is provided "as is", without warranty of any kind, express or implied, including merchantability, fitness for a particular purpose and non-infringement.
+
+5. Limitation of liability
+The author is not liable for any damage arising from the use of, or inability to use, the Software, including loss or corruption of files and data. Back up important data before working with it.
+
+6. Network use
+The Software contacts its distribution server only to check for a new version, and only while automatic updates are on. It sends no usage data. Feedback is sent from your own mail app.
+
+7. Changes
+These terms may change with a new version of the Software. Using a version released after a change means you accept the changed terms.
+
+8. Governing law
+These terms are governed by the laws of Japan.

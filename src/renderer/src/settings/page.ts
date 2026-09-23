@@ -3,14 +3,17 @@
 // and sends changes (api.prefs, relayed by the main process).
 // first: the UI language is fixed before any other module builds its labels
 import { applyStaticText, langSetting } from '../lang'
-import { t } from '@shared/i18n'
+import { getLang, t } from '@shared/i18n'
 import type { UpdateState } from '@shared/types'
 import { FEEDBACK_EMAIL, type FeedbackKind } from '@shared/app-info'
 import '../styles.css'
 import './settings.css'
 import { api } from '../api'
 import { commandList, type Command, type CommandContext } from '../commands'
-import { confirm } from '../dialog'
+import { confirm, modal } from '../dialog'
+import licenseJa from '../../../../build/license_ja.txt?raw'
+import licenseEn from '../../../../build/license_en.txt?raw'
+import thirdParty from '../../../../build/THIRD_PARTY_NOTICES.txt?raw'
 import { assignable, comboOf, sameCombo } from '../keys'
 import { FEATURE_KEYS, sanitizePrefs, type FeatureKey, type Prefs } from '../prefs'
 
@@ -720,7 +723,31 @@ function buildAbout(into: HTMLElement): void {
   void api.app.updateState().then(show)
   api.app.onUpdateState(show)
   check.addEventListener('click', () => void api.app.checkForUpdates().then(show))
-  into.append(hero, updates, auto)
+
+  // the terms (free to use; no redistribution or modification) and what the bundled packages are licensed under
+  const terms = el('button', 's-button', t('利用規約'))
+  const notices = el('button', 's-button', t('サードパーティのライセンス'))
+  const buttons = el('div', 's-actions')
+  buttons.append(terms, notices)
+  terms.addEventListener('click', () => void showText(t('利用規約'), getLang() === 'ja' ? licenseJa : licenseEn))
+  notices.addEventListener('click', () => void showText(t('サードパーティのライセンス'), thirdParty))
+  const license = card({
+    title: t('ライセンス'),
+    desc: t('無料で使えます。再配布・改変・販売はできません。無保証です'),
+    keywords: 'license terms eula 利用規約',
+    control: buttons
+  })
+  into.append(hero, updates, auto, license)
+}
+
+/** A long text (the terms, the notices) in a dialog that scrolls. */
+async function showText(title: string, text: string): Promise<void> {
+  await modal({
+    title,
+    wide: true,
+    body: (c) => c.append(el('pre', 's-license', text.replace(/^﻿/, '').replace(/\r\n/g, '\n'))),
+    buttons: [{ label: t('閉じる'), value: 'ok', primary: true }]
+  })
 }
 
 // ---------------------------------------------------------------- layout: nav, pages, search

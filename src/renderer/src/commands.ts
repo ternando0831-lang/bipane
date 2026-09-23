@@ -5,6 +5,7 @@ import { baseName, isHomePath, HOME_PATH, parentOf } from './format'
 import { G } from './glyphs'
 import { iconEl } from './icons'
 import { copyToClipboard } from './ops'
+import { alert } from './dialog'
 import type { PaneView } from './pane'
 import { otherLanguage, type PaletteItem, type PaletteSource } from './palette'
 import { COLUMN_ORDER, COLUMNS, feature, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
@@ -240,6 +241,9 @@ export function paletteSource(c: CommandContext): PaletteSource {
               const parent = parentOf(r.path)
               if (parent) void c.active().navigate(parent).then(() => c.active().focusName(baseName(r.path)))
             }
+            // same words as the address bar: the palette has closed, so say why nothing opened
+            else if (r.kind === 'denied') void alert(t('{path} にアクセスできません', { path: r.path }), t('アクセスが拒否されました'))
+            else void alert(t('パスが見つかりません'), r.path)
           })
       }
     }

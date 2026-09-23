@@ -16,8 +16,9 @@
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "i18n": "node scripts/i18n-check.mjs",
-    "dist": "node scripts/build-native.mjs && electron-vite build && electron-builder --win nsis",
-    "dist:dir": "node scripts/build-native.mjs && electron-vite build && electron-builder --win --dir"
+    "dist": "node scripts/build-native.mjs && node scripts/notices.mjs && electron-vite build && electron-builder --win nsis",
+    "dist:dir": "node scripts/build-native.mjs && node scripts/notices.mjs && electron-vite build && electron-builder --win --dir",
+    "notices": "node scripts/notices.mjs"
   },
   "devDependencies": {
     "@types/yauzl": "^3.4.0",
@@ -38,6 +39,7 @@
       "output": "dist",
       "buildResources": "build"
     },
+    "publish": null,
     "files": [
       "out/**/*",
       "package.json"
@@ -67,6 +69,18 @@
       {
         "from": "resources/exploreme-shell.exe",
         "to": "exploreme-shell.exe"
+      },
+      {
+        "from": "build/THIRD_PARTY_NOTICES.txt",
+        "to": "THIRD_PARTY_NOTICES.txt"
+      },
+      {
+        "from": "build/license_ja.txt",
+        "to": "LICENSE.ja.txt"
+      },
+      {
+        "from": "build/license_en.txt",
+        "to": "LICENSE.en.txt"
       }
     ]
   },

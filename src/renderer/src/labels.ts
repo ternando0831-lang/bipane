@@ -36,6 +36,10 @@ export function onLabelsChanged(cb: () => void): void {
   listeners.add(cb)
 }
 function changed(): void {
+  if (batching) {
+    pendingChange = true
+    return
+  }
   for (const cb of listeners) cb()
 }
 
@@ -93,21 +97,40 @@ export function remapLabels(from: string, to: string): void {
   if (any) changed()
 }
 
-/** Items that are gone (deleted, or found missing when listed): their labels go too. */
+/** Items that are gone (deleted, or found missing when listed): their labels go too, and those of anything inside
+ *  them. One pass over the labels, each checked against the gone paths by its own ancestors (a thousand deleted
+ *  items against twenty thousand labels used to be a thousand full passes). */
 export function forgetLabels(paths: string[]): void {
+  if (!paths.length || !labels.size) return
+  const gone = new Set(paths.map((p) => p.toLowerCase().replace(/\\+$/, '')))
   let any = false
-  for (const p of paths) {
-    const f = p.toLowerCase()
-    const prefix = f.endsWith('\\') ? f : f + '\\'
-    for (const k of [...labels.keys()]) {
-      if (k === f || k.startsWith(prefix)) {
+  for (const k of [...labels.keys()]) {
+    for (let at = k.length; at > 0; at = k.lastIndexOf('\\', at - 1)) {
+      if (gone.has(k.slice(0, at))) {
         labels.delete(k)
         any = true
+        break
       }
     }
   }
   if (any) changed()
 }
+
+/** Run several label changes (a move of many items) with one notification at the end instead of one each. */
+export function batchLabelChanges(fn: () => void): void {
+  batching++
+  try {
+    fn()
+  } finally {
+    batching--
+    if (!batching && pendingChange) {
+      pendingChange = false
+      changed()
+    }
+  }
+}
+let batching = 0
+let pendingChange = false
 
 /** Persisted form: [path, color] pairs, oldest first. */
 export function exportLabels(): Array<[string, LabelColor]> {

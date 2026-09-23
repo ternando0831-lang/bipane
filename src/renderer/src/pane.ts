@@ -1,4 +1,4 @@
-import type { Entry, QuickPlace } from '@shared/types'
+import type { Entry, QuickPlace, StatInfo } from '@shared/types'
 import { t } from '@shared/i18n'
 import { api } from './api'
 import { HomeView } from './home'
@@ -2612,14 +2612,30 @@ export class PaneView {
     this.invalidate()
     this.render()
     const paths = labeledPaths(color)
-    const stats = await Promise.all(paths.map((p) => api.fs.stat(p).catch(() => null)))
-    const gone: string[] = []
+    // a few hundred at a time: thousands of labels must not become thousands of calls in flight at once
+    const statAll = async (list: string[]): Promise<Array<StatInfo | null>> => {
+      const out: Array<StatInfo | null> = []
+      for (let i = 0; i < list.length; i += 200) {
+        out.push(...(await Promise.all(list.slice(i, i + 200).map((p) => api.fs.stat(p).catch(() => null)))))
+      }
+      return out
+    }
+    const stats = await statAll(paths)
+    const missing: string[] = []
     const hits: Entry[] = []
     stats.forEach((st, i) => {
-      if (!st) return void gone.push(paths[i])
+      if (!st) return void missing.push(paths[i])
       hits.push({ ...stubEntry(paths[i], st.isDir, st.mtime), size: st.size, birthtime: st.birthtime })
     })
-    if (gone.length) forgetLabels(gone) // deleted or renamed outside the app
+    // deleted or renamed outside the app: only when the folder it was in is there. An unplugged drive or an
+    // unreachable share answers "not found" too, and must not cost the labels on it
+    if (missing.length) {
+      const parents = [...new Set(missing.map((p) => parentOf(p)).filter((p): p is string => !!p))]
+      const parentStats = await statAll(parents)
+      const reachable = new Set(parents.filter((_, i) => !!parentStats[i]))
+      const gone = missing.filter((p) => reachable.has(parentOf(p) ?? ''))
+      if (gone.length) forgetLabels(gone)
+    }
     if (tab.search?.id !== id) return
     tab.search.hits = hits
     tab.search.running = false

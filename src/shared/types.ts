@@ -33,6 +33,8 @@ export interface DirListing {
   path: string
   entries: Entry[]
   error?: string
+  /** the error was a refusal (no permission, sign-in needed), not a missing folder */
+  denied?: boolean
   /** Explorer's type names for the extensions in this listing (key '' = folder), when known */
   types?: Record<string, string>
 }

@@ -122,6 +122,11 @@ export const settings: Record<string, Phrase> = {
   'メールアプリで下書きを開きました。内容を確かめて送信してください': 'A draft is open in your mail app. Check it and send it',
   'メールアプリを開けませんでした。アドレスをコピーして、お使いのメールから送ってください': "Couldn't open a mail app. Copy the address and write from your own mail",
   アドレスをコピーしました: 'Address copied',
+  // ライセンス
+  ライセンス: 'License',
+  利用規約: 'Terms of use',
+  サードパーティのライセンス: 'Third-party licenses',
+  '無料で使えます。再配布・改変・販売はできません。無保証です': 'Free to use. No redistribution, modification or resale. No warranty',
   // バージョン情報
   'Windows のための、タブと 2 画面のファイラー': 'A tabbed, two-pane file manager for Windows',
   'バージョン {version}': 'Version {version}',

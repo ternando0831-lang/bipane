@@ -165,7 +165,7 @@ export async function listDir(dir: string): Promise<DirListing> {
       const entries = entriesFromRows(dir, r.entries)
       return { path: dir, entries, types: await typeNamesFor(entries) }
     } catch (err) {
-      if (!host.isHostFailure(err)) return { path: dir, entries: [], error: describeError(err) }
+      if (!host.isHostFailure(err)) return { path: dir, entries: [], error: describeError(err), denied: isDenied(err) }
       // the helper is gone: fall through to the Node implementation
     }
   }
@@ -210,8 +210,14 @@ async function listDirNode(dir: string): Promise<DirListing> {
     }
     return { path: dir, entries }
   } catch (err) {
-    return { path: dir, entries: [], error: describeError(err) }
+    return { path: dir, entries: [], error: describeError(err), denied: isDenied(err) }
   }
+}
+
+/** A refusal (no permission, a share asking for a sign-in) rather than a missing folder. */
+function isDenied(err: unknown): boolean {
+  const code = (err as { code?: unknown })?.code
+  return code === 'EACCES' || code === 'EPERM'
 }
 
 export function describeError(err: unknown): string {

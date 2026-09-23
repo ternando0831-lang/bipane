@@ -36,14 +36,27 @@ export function requestSize(path: string, fresh = false): void {
   const cur = sizes.get(k)
   if (cur && !cur.done) return // in flight
   if (cur && !cur.error && Date.now() - (cur.at ?? 0) < (fresh ? 3000 : TTL)) return
-  const id = uid()
-  jobs.set(id, path)
   sizes.set(k, cur && !cur.error ? { ...cur, done: false } : { bytes: 0, files: 0, dirs: 0, done: false })
-  void api.fs.dirSize({ id, path })
+  waiting.push(path)
+  pump()
+}
+
+// At most a few walks at once: 容量の内訳 asks for every subfolder of a folder at the same time, and each walk runs
+// its own workers in the main process — dozens in parallel fought over the disk and flooded the progress channel.
+const MAX_RUNNING = 3
+const waiting: string[] = []
+function pump(): void {
+  while (jobs.size < MAX_RUNNING && waiting.length) {
+    const path = waiting.shift()!
+    const id = uid()
+    jobs.set(id, path)
+    void api.fs.dirSize({ id, path })
+  }
 }
 
 export function cancelSize(path: string): void {
   const k = key(path)
+  for (let i = waiting.length - 1; i >= 0; i--) if (key(waiting[i]) === k) waiting.splice(i, 1)
   for (const [id, p] of jobs) {
     if (key(p) === k) {
       void api.fs.cancel(id)
@@ -52,6 +65,7 @@ export function cancelSize(path: string): void {
   }
   const cur = sizes.get(k)
   if (cur && !cur.done) sizes.delete(k)
+  pump()
 }
 
 /** Drop what we know about `path` (its contents changed). */
@@ -67,10 +81,14 @@ api.fs.onDirSize((p) => {
   if (p.error === 'cancelled') {
     sizes.delete(k)
     jobs.delete(p.id)
+    pump()
     return
   }
   const s: FolderSize = { bytes: p.bytes, files: p.files, dirs: p.dirs, done: p.done, error: p.error, at: p.done ? Date.now() : undefined }
   sizes.set(k, s)
-  if (p.done) jobs.delete(p.id)
+  if (p.done) {
+    jobs.delete(p.id)
+    pump()
+  }
   for (const cb of listeners) cb(p.path, s)
 })

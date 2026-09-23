@@ -35,7 +35,8 @@ function pathFromArgv(argv: string[], cwd: string): string | null {
     // the shell runs `"exe" "%1"`, and for a drive `"C:\"` the backslash escapes the closing quote: `C:"` arrives
     .map((a) => a.replace(/"+$/, ''))
     .map((a) => (/^[A-Za-z]:$/.test(a) ? a + '\\' : a))
-    .map((a) => path.resolve(cwd, a))
+    // `\\server` alone (its share list): path.resolve would read it as `\server` on the current drive
+    .map((a) => (/^[\\/]{2}[^\\/?.][^\\/]*[\\/]?$/.test(a) ? '\\\\' + a.replace(/^[\\/]+|[\\/]+$/g, '') : path.resolve(cwd, a)))
     .filter((a) => a.toLowerCase() !== appDir)
   return rest[0] ?? null
 }
@@ -346,7 +347,7 @@ function registerIpc(): void {
       if (server) {
         const root = '\\\\' + server[1]
         const l = await listDir(root)
-        return { path: root, kind: l.error ? 'missing' : 'dir' }
+        return { path: root, kind: !l.error ? 'dir' : l.denied ? 'denied' : 'missing' }
       }
       const full = s ? path.resolve(base, s) : base
       try {

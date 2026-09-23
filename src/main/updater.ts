@@ -24,9 +24,14 @@ function set(next: UpdateState): void {
 
 async function load(): Promise<Updater | null> {
   if (updater || !updatesSupported()) return updater
-  const { autoUpdater } = await import('electron-updater')
+  // electron-updater is CommonJS and defines `autoUpdater` with a getter, which a dynamic import does not see as a
+  // named export: it is on the default export (the plain destructuring gave undefined in the installed build)
+  const mod = (await import('electron-updater')) as unknown as { autoUpdater?: Updater; default?: { autoUpdater?: Updater } }
+  const autoUpdater = mod.autoUpdater ?? mod.default?.autoUpdater
+  if (!autoUpdater) throw new Error('electron-updater did not load')
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
+  autoUpdater.disableWebInstaller = true // the full installer is published, never the web one
   autoUpdater.on('checking-for-update', () => set({ status: 'checking' }))
   autoUpdater.on('update-not-available', () => set({ status: 'latest' }))
   autoUpdater.on('update-available', (i) => set({ status: 'downloading', version: i.version, percent: 0 }))
@@ -62,5 +67,6 @@ export async function checkForUpdates(): Promise<UpdateState> {
 }
 
 export function installUpdate(): void {
-  if (updater && state.status === 'ready') updater.quitAndInstall()
+  // silently (no installer pages: the NSIS installer is the assisted kind) and start the new version afterwards
+  if (updater && state.status === 'ready') updater.quitAndInstall(true, true)
 }
