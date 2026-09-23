@@ -6,6 +6,7 @@ import { app, BrowserWindow } from 'electron'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import type { UpdateState } from '@shared/types'
+import { t } from '@shared/i18n'
 
 type Updater = typeof import('electron-updater').autoUpdater
 
@@ -39,6 +40,14 @@ async function loadOnce(): Promise<Updater | null> {
   const mod = (await import('electron-updater')) as unknown as { autoUpdater?: Updater; default?: { autoUpdater?: Updater } }
   const autoUpdater = mod.autoUpdater ?? mod.default?.autoUpdater
   if (!autoUpdater) throw new Error('electron-updater did not load')
+  // its own log prints each failure whole (a stack and the HTTP dump): one line is enough
+  const line = (m: unknown): string => String(m instanceof Error ? m.message : m).split('\n')[0].slice(0, 300)
+  autoUpdater.logger = {
+    info: (m?: unknown) => console.log('[update]', line(m)),
+    warn: (m?: unknown) => console.warn('[update]', line(m)),
+    error: (m?: unknown) => console.error('[update]', line(m)),
+    debug: () => undefined
+  }
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
   autoUpdater.disableWebInstaller = true // the full installer is published, never the web one
@@ -48,11 +57,22 @@ async function loadOnce(): Promise<Updater | null> {
   autoUpdater.on('download-progress', (p) => set({ ...state, status: 'downloading', percent: Math.round(p.percent) }))
   autoUpdater.on('update-downloaded', (i) => set({ status: 'ready', version: i.version }))
   autoUpdater.on('error', (err) => {
-    console.error('[update]', err.message)
-    set({ status: 'error', message: err.message })
+    // the raw message is a whole HTTP dump (headers, cookies): the first line goes to the log, a short reason to
+    // the settings window
+    const raw = String(err?.message ?? err)
+    console.error('[update]', raw.split('\n')[0].slice(0, 300))
+    set({ status: 'error', message: updateError(raw) })
   })
   updater = autoUpdater
   return updater
+}
+
+/** What went wrong, in a few words the user can act on. */
+function updateError(raw: string): string {
+  if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|net::ERR_/.test(raw)) return t('インターネットに接続できません')
+  if (/^\s*(HttpError: )?404\b/.test(raw)) return t('配信元が見つかりません')
+  if (/sha512 checksum mismatch|checksum/i.test(raw)) return t('ダウンロードしたファイルが壊れていました。次の確認でやり直します')
+  return raw.split('\n')[0].slice(0, 120)
 }
 
 export function initUpdates(): void {

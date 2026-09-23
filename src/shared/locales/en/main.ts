@@ -49,6 +49,10 @@ export const main: Record<string, Phrase> = {
   対応していない形式です: 'This format is not supported',
   '{name}: Windows で使えない文字を含むため「{safe}」として展開しました': '{name}: extracted as "{safe}" (the name has characters Windows does not allow)',
   展開できる項目がありませんでした: 'There was nothing that could be extracted',
+  // updater.ts
+  インターネットに接続できません: 'Cannot connect to the internet',
+  配信元が見つかりません: 'The download location was not found',
+  'ダウンロードしたファイルが壊れていました。次の確認でやり直します': 'The download was damaged; it will be tried again at the next check',
   '名前の文字コードを読み取れない項目が {n} 件あります（古い日本語の書庫など）。名前が正しく展開されていない可能性があります':
     '{n} item names are in an encoding that could not be read (an old Japanese archive, for example). Their names may not have come out right'
 }
