@@ -1,4 +1,6 @@
+import type { DecodedImage, Entry } from '@shared/types'
 import { t } from '@shared/i18n'
+import { formatKind } from '@shared/formats'
 import { api } from '../api'
 import { fileUrl } from '../format'
 import { el, type ViewCtx } from './ctx'
@@ -56,18 +58,70 @@ export function unplayable(ctx: ViewCtx): Promise<void> {
   return ctx.fallback(CANNOT_PLAY(), true)
 }
 
+// ---- pictures decoded by the helper: remembered, and the neighbours decoded ahead ----
+// A RAW file costs its codec about 0.3 s whatever size is asked for (it develops the whole picture first; measured
+// on a 12 MP phone DNG). Going back to one is instant from here, and stepping through a folder finds the next one
+// ready when the previous one stayed on screen that long.
+const decoded = new Map<string, DecodedImage>()
+const decoding = new Map<string, Promise<DecodedImage>>()
+const DECODED_MAX = 24
+const decodeKey = (e: Entry, px: number): string => `${e.path.toLowerCase()}|${e.mtime}|${e.size}|${px}`
+
+function decode(e: Entry, px: number, key: string): Promise<DecodedImage> {
+  const k = decodeKey(e, px)
+  const hit = decoded.get(k)
+  if (hit) {
+    decoded.delete(k) // most recent last
+    decoded.set(k, hit)
+    return Promise.resolve(hit)
+  }
+  // already on its way (decoded ahead): wait for that one; if it was dropped before it started, ask again
+  const running = decoding.get(k)
+  if (running) return running.then((r) => (r.cancelled ? decode(e, px, key) : r))
+  const p = api.inspect.image({ key, path: e.path, px }).then((r) => {
+    decoding.delete(k)
+    if (r.url) {
+      decoded.set(k, r)
+      while (decoded.size > DECODED_MAX) decoded.delete(decoded.keys().next().value!)
+    }
+    return r
+  })
+  decoding.set(k, p)
+  return p
+}
+
 /** A picture only Windows' codecs can decode (HEIC, camera RAW, TIFF, JPEG XR, DDS…), decoded to fit the stage. */
 export async function wicImage(ctx: ViewCtx): Promise<void> {
-  const r = await api.inspect.image({ key: ctx.key('img'), path: ctx.e.path, px: ctx.px() })
-  if (!ctx.alive() || r.cancelled) return
-  if (!r.url) return ctx.fallback(t('この形式の画像を表示できませんでした'))
+  const e = ctx.e
+  // in steps of 256: the stage changes height by a row or two as details come in, and a picture decoded ahead at
+  // 1442 px would not be found again at 1373
+  const px = Math.ceil(ctx.px() / 256) * 256
   const img = el('img', 'pv-image')
-  img.alt = ctx.e.name
+  img.alt = e.name
+  img.addEventListener('dblclick', () => void api.shell.open(e.path))
+  if (!decoded.has(decodeKey(e, px))) {
+    // while it is decoded: the thumbnail Windows has cached for it, if any (a few ms), shown soft
+    void api.thumb.get({ key: ctx.key('ph'), path: e.path, px: 256, cacheOnly: true }).then((th) => {
+      if (!ctx.alive() || !th.url || img.src) return
+      img.src = th.url
+      img.classList.add('pv-placeholder')
+      ctx.stage.append(img)
+    })
+  }
+  const r = await decode(e, px, ctx.key('img'))
+  if (!ctx.alive() || r.cancelled) return
+  if (!r.url) {
+    img.remove()
+    return ctx.fallback(t('この形式の画像を表示できませんでした'))
+  }
   img.src = r.url
-  img.addEventListener('dblclick', () => void api.shell.open(ctx.e.path))
-  ctx.stage.append(img)
+  img.classList.remove('pv-placeholder')
+  if (!img.isConnected) ctx.stage.append(img)
   if (r.w && r.h) ctx.row(t('寸法'), `${r.w} × ${r.h}`, 'System.Image.Dimensions')
   if (r.frames && r.frames > 1) ctx.row(t('ページ'), t('{n} ページ（1 ページ目を表示）', { n: r.frames }))
+  // the pictures either side of it in the list, for the next arrow key (after this one: they never hold it up)
+  for (const n of ctx.neighbors())
+    if (!n.isDir && n.cloud !== 1 && formatKind(n.ext) === 'wic') void decode(n, px, ctx.key('ahead|' + n.path.toLowerCase()))
 }
 
 const FONT_SIZES = [12, 18, 24, 36, 48, 72]

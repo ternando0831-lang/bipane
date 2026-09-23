@@ -41,7 +41,7 @@ Electron 44 + electron-vite + TypeScript（レンダラーはフレームワー�
 - 補助プロセスは裏のプロセスなので、自分のウィンドウ（プロパティ・メニュー）を前面に出すのは `ShellMenu.ForceForeground`（UI スレッドで呼ぶ）。素の `SetForegroundWindow` は拒否されてアプリの裏に出る
 - 名前を `shellhost.exe` にしない（Windows 自身の `C:\Windows\System32\ShellHost.exe` と紛らわしい）
 - **op `props` はプロパティ画面を開く op**（詳細情報は `details`）。プレビュー用の op: `image`（WIC で表示用に縮小デコード、サムネイルのキュー）・`details`（詳細ペインと同じ項目、専用の STA ワーカー `Kind.Info`）・`imageExts`（この PC の WIC デコーダーが名乗る拡張子）・`fileInfo`（版情報・PE・Authenticode。埋め込みが無ければカタログ署名も）・`certs`。どれも `thumbCancel` のキーで取り消せる
-- `WicImage.cs` は WPF（PresentationCore / WindowsBase / System.Xaml、`build-native.mjs` がフルパスで参照）。WPF を読み込むのはこのファイルのクラスを初めて使ったとき。ファイルはストリームで渡す（`Uri` だとパスの `#` が壊れる）
+- `WicImage.cs` は WPF（PresentationCore / WindowsBase / System.Xaml、`build-native.mjs` がフルパスで参照）。WPF を読み込むのはこのファイルのクラスを初めて使ったとき。ファイルはストリームで渡す（`Uri` だとパスの `#` が壊れる）。**デコーダーは 1 回だけ開く**（縮小は `TransformedBitmap`、回転は縮小の後）: Windows の RAW コーデック（Microsoft Raw Image Decoder）は最初に画素かサムネイルを読むときに全体を現像する（12MP の DNG で約 0.3 秒、縮小デコード・`IWICDevelopRaw` の Draft モードは無し、実測）ので、`BitmapImage` で開き直すと 2 倍かかる。レンダラー側（`viewers/media.ts`）は結果を 24 件覚え、表示後に一覧／クイックルックの前後を先読みし、デコード中は Windows のキャッシュの縮小版（256px、数 ms）をぼかして出す。要求する大きさは 256px 単位（詳細の行で枠の高さが変わっても同じ結果を使う）
 
 ## 設計上の約束
 

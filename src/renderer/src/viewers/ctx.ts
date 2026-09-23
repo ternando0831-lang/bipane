@@ -22,6 +22,8 @@ export interface ViewCtx {
   key(tag: string): string
   /** A local file the document points at: select it in the list (never run it). */
   reveal(path: string): void
+  /** The items next to this one (in the list, or in クイックルック's order): what the next arrow key shows. */
+  neighbors(): Entry[]
 }
 
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {

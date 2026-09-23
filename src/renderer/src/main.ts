@@ -383,6 +383,12 @@ function swapPanes(): void {
 const preview = new Preview(document.getElementById('preview')!)
 // a playing video / song in the preview keeps its file open: let go before it is moved or deleted
 setFileHolder({ release: () => preview.releaseMedia(), resume: () => preview.resumeMedia() })
+// what ↑ / ↓ shows next: the rows either side of the cursor in the active pane
+preview.neighbors = () => {
+  const p = active()
+  const i = p.tab.cursor
+  return [p.view[i + 1], p.view[i - 1]].filter((x) => !!x)
+}
 // a Markdown link to a local file shows it in the list (it is never run from a document)
 preview.onReveal = (p) =>
   void api.fs.stat(p).then(async (st) => {

@@ -28,25 +28,21 @@ namespace ShellHost {
         int orient = Orientation(frame);
         int frames = 1;
         try { frames = dec.Frames.Count; } catch { }
-
-        // a stream of its own: the header decoder above may still read from the first one
-        using (var fs2 = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-          return Encode(fs2, w, h, orient, frames, px);
+        // One decoder does it all. The RAW codec develops the whole picture the first time anything of it is read
+        // (about 0.3 s for a 12 MP phone DNG, measured) and has no scaled or draft decode; a second decoder for the
+        // pixels (as BitmapImage would be) paid that twice. Scaling the frame reuses what it developed.
+        return Encode(frame, w, h, orient, frames, px);
       }
     }
 
-    static string Encode(Stream stream, int w, int h, int orient, int frames, int px) {
-      var bi = new BitmapImage();
-      bi.BeginInit();
-      bi.StreamSource = stream;
-      bi.CacheOption = BitmapCacheOption.OnLoad;
-      bi.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
-      // the decoder scales while decoding (JPEG, RAW): far quicker than decoding at full size and shrinking
-      if (w > px || h > px) {
-        if (w >= h) bi.DecodePixelWidth = px; else bi.DecodePixelHeight = px;
+    static string Encode(BitmapSource frame, int w, int h, int orient, int frames, int px) {
+      BitmapSource src = frame;
+      double s = Math.Min(1.0, (double)px / Math.Max(w, h));
+      if (s < 1) {
+        // shrink first and keep the result: a rotation on the full-size frame would be done at full size
+        var small = new CachedBitmap(new TransformedBitmap(frame, new ScaleTransform(s, s)), BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+        src = small;
       }
-      bi.EndInit();
-      BitmapSource src = bi;
       var turn = OrientTransform(orient);
       if (turn != null) src = new TransformedBitmap(src, turn);
       bool swap = orient >= 5 && orient <= 8;

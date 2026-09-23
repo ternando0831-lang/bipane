@@ -68,6 +68,11 @@ export class QuickLook {
       this.close()
       h?.reveal(p)
     }
+    // what → / ← shows next
+    this.preview.neighbors = () => {
+      const items = this.host?.items() ?? []
+      return [items[this.index + 1], items[this.index - 1]].filter((x) => !!x)
+    }
   }
 
   get isOpen(): boolean {

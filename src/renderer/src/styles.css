@@ -2643,6 +2643,18 @@ body.resizing * {
   width: 18px;
   text-align: right;
 }
+/* a picture being decoded (RAW takes its codec ~0.3 s): Windows' cached thumbnail, blown up to where the picture will
+   be and softened; the same element takes the decoded picture */
+.pv-stage:has(> .pv-placeholder) {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.pv-image.pv-placeholder {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: blur(6px);
+  box-shadow: none;
+}
 /* no viewer: Windows' thumbnail, what to say, what to do */
 .pv-stage:has(> .pv-fallback) {
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);

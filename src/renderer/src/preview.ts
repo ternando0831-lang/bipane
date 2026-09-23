@@ -59,6 +59,8 @@ export class Preview {
   private keys: string[] = []
   /** a link in a Markdown document points at a local file / folder: show it in the list */
   onReveal: ((path: string) => void) | null = null
+  /** the items next to the one on show (decoded ahead: the next arrow key finds them ready) */
+  neighbors: ((e: Entry) => Entry[]) | null = null
 
   constructor(private root: HTMLElement) {
     root.append(this.head, this.stage, this.meta)
@@ -321,7 +323,8 @@ export class Preview {
         this.keys.push(k)
         return k
       },
-      reveal: (p) => this.onReveal?.(p)
+      reveal: (p) => this.onReveal?.(p),
+      neighbors: () => this.neighbors?.(e) ?? []
     }
   }
 
