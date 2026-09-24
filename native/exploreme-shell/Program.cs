@@ -1,7 +1,9 @@
 // exploreme-shell: Explore Me's resident Windows helper.
 // Protocol: one JSON request per stdin line {"id":n,"op":"...",...}; one JSON reply per stdout line
-// {"id":n,"ok":true,"r":<result>} or {"id":n,"ok":false,"e":"message","code":"ENOENT"}.
-// The process exits when stdin closes (the Electron main process went away).
+// {"id":n,"ok":true,"r":<result>} or {"id":n,"ok":false,"e":"message","code":"ENOENT"}. A long operation may send
+// progress lines {"id":n,"ev":<json>} (no "ok": not finished yet) before its reply.
+// When stdin closes (the Electron main process went away) the process exits once nothing it started is still running:
+// no operation in flight and none of its own windows (a property sheet, Open with) on screen.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -30,6 +32,11 @@ namespace ShellHost {
     }
     public string StrOr(string k, string def) { return Has(k) ? Convert.ToString(d[k]) : def; }
     public int Int(string k, int def) { return Has(k) ? Convert.ToInt32(d[k]) : def; }
+    public long Long(string k) {
+      if (!Has(k)) throw new HostError("EINVAL", "missing " + k);
+      return Convert.ToInt64(d[k]);
+    }
+    public double Num(string k, double def) { return Has(k) ? Convert.ToDouble(d[k], System.Globalization.CultureInfo.InvariantCulture) : def; }
     public bool Bool(string k) { return Has(k) && Convert.ToBoolean(d[k]); }
     public List<string> Strs(string k) {
       var list = new List<string>();
@@ -101,6 +108,8 @@ namespace ShellHost {
     static StreamWriter stdout;
     /// <summary>Marshals work onto the main STA thread (menus, clipboard, property sheets).</summary>
     public static Control Ui;
+    /// <summary>Ui's window, readable from any thread (Control.Handle checks the calling thread)</summary>
+    public static IntPtr UiHandle;
     public static MenuHost MenuWindow;
 
     public static void Reply(long id, string resultJson) {
@@ -111,13 +120,31 @@ namespace ShellHost {
       string code = he != null ? he.Code : "EFAIL";
       Write("{\"id\":" + id + ",\"ok\":false,\"code\":" + J.Q(code) + ",\"e\":" + J.Q(e.Message) + "}");
     }
+    /// <summary>Progress of a request still running (copy bytes…); its Reply / Fail comes later.</summary>
+    public static void Event(long id, string json) {
+      Write("{\"id\":" + id + ",\"ev\":" + (json ?? "null") + "}");
+    }
+    static bool outBroken;
     static void Write(string line) {
       lock (outLock) {
-        stdout.Write(line);
-        stdout.Write('\n');
-        stdout.Flush();
+        // after the main process is gone the pipe is closed: work still finishing (a copy, the recycle bin) must not
+        // die on its answer (an exception here would end the process through the unhandled-exception handler)
+        if (outBroken) return;
+        try {
+          stdout.Write(line);
+          stdout.Write('\n');
+          stdout.Flush();
+        } catch (Exception e) {
+          outBroken = true;
+          Log("stdout closed: " + e.Message);
+        }
       }
     }
+
+    /// <summary>Requests started and not answered yet (the exit after stdin closes waits for them).</summary>
+    static int running;
+    public static void BeginOp() { Interlocked.Increment(ref running); }
+    public static void EndOp() { Interlocked.Decrement(ref running); }
     public static void Log(string s) {
       try { Console.Error.WriteLine("[exploreme-shell] " + s); } catch { }
     }
@@ -133,7 +160,7 @@ namespace ShellHost {
 
       Ui = new Control();
       Ui.CreateControl();
-      var h = Ui.Handle; // force the handle on this thread
+      UiHandle = Ui.Handle; // force the handle on this thread
       MenuWindow = new MenuHost();
       Thumbs.Start(3);
 
@@ -149,22 +176,48 @@ namespace ShellHost {
       var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
       var ser = new JavaScriptSerializer();
       ser.MaxJsonLength = int.MaxValue;
-      string line;
-      while ((line = input.ReadLine()) != null) {
+      while (true) {
+        string line;
+        try { line = input.ReadLine(); } catch (Exception e) { Log("stdin: " + e.Message); break; }
+        if (line == null) break;
         if (line.Length == 0) continue;
-        Dictionary<string, object> d;
-        try { d = ser.Deserialize<Dictionary<string, object>>(line); } catch (Exception e) { Log("bad request: " + e.Message); continue; }
-        long id = d.ContainsKey("id") ? Convert.ToInt64(d["id"]) : 0;
-        string op = d.ContainsKey("op") ? Convert.ToString(d["op"]) : "";
-        // a malformed request (a missing argument read right here) must fail that request, not end the reader
-        try { Dispatch(id, op, new Args(d)); } catch (Exception e) { Fail(id, e); }
+        // nothing about one line may end the reader: a line that is not an object ("null", "3"), an id that is not a
+        // number, a missing argument read right here — that request fails (or is logged when it has no id)
+        long id = 0;
+        bool haveId = false;
+        try {
+          var d = ser.Deserialize<Dictionary<string, object>>(line);
+          if (d == null) { Log("bad request: not an object"); continue; }
+          object v;
+          if (d.TryGetValue("id", out v) && v != null) { id = Convert.ToInt64(v); haveId = true; }
+          string op = d.TryGetValue("op", out v) && v != null ? Convert.ToString(v) : "";
+          Dispatch(id, op, new Args(d));
+        } catch (Exception e) {
+          if (haveId) Fail(id, e);
+          else Log("bad request: " + e.Message);
+        }
       }
       // parent is gone. Hand over what a shell menu put on the clipboard first (it lives in this process)
+      FlushClipboardNow();
+      // then let what the user started here finish: a property sheet, the recycle bin, Open with, a verb, a copy
+      var until = DateTime.UtcNow.AddHours(1);
+      bool said = false;
+      while (DateTime.UtcNow < until) {
+        int ops = Thread.VolatileRead(ref running);
+        int windows = ShellOps.OwnVisibleWindows(false).Count;
+        if (ops <= 0 && windows == 0) break;
+        if (!said) { Log("stdin closed; waiting for " + ops + " operation(s) and " + windows + " window(s)"); said = true; }
+        Thread.Sleep(500);
+      }
+      if (said) FlushClipboardNow(); // a verb that ran meanwhile may have put something new there
+      Environment.Exit(0);
+    }
+
+    static void FlushClipboardNow() {
       try {
         var r = Ui.BeginInvoke((MethodInvoker)ShellOps.FlushClipboard);
         r.AsyncWaitHandle.WaitOne(2000);
       } catch { }
-      Environment.Exit(0);
     }
 
     /// <summary>The app's window handle sent along with a request (owner of dialogs this process shows).</summary>
@@ -174,24 +227,28 @@ namespace ShellHost {
 
     delegate string Work();
 
+    static void Run(long id, Work w) {
+      try { Reply(id, w()); } catch (Exception e) { Fail(id, e); } finally { EndOp(); }
+    }
     static void OnPool(long id, Work w) {
-      ThreadPool.QueueUserWorkItem(delegate {
-        try { Reply(id, w()); } catch (Exception e) { Fail(id, e); }
-      });
+      BeginOp();
+      try {
+        ThreadPool.QueueUserWorkItem(delegate { Run(id, w); });
+      } catch { EndOp(); throw; }
     }
     static void OnUi(long id, Work w) {
-      Ui.BeginInvoke((MethodInvoker)delegate {
-        try { Reply(id, w()); } catch (Exception e) { Fail(id, e); }
-      });
+      BeginOp();
+      try {
+        Ui.BeginInvoke((MethodInvoker)delegate { Run(id, w); });
+      } catch { EndOp(); throw; }
     }
     /// <summary>Modal shell dialogs (Open with) block their thread: give each its own STA thread.</summary>
     static void OnOwnSta(long id, Work w) {
-      var t = new Thread(delegate () {
-        try { Reply(id, w()); } catch (Exception e) { Fail(id, e); }
-      });
+      BeginOp();
+      var t = new Thread(delegate () { Run(id, w); });
       t.SetApartmentState(ApartmentState.STA);
       t.IsBackground = true;
-      t.Start();
+      try { t.Start(); } catch { EndOp(); throw; }
     }
 
     static void Dispatch(long id, string op, Args a) {
@@ -211,7 +268,7 @@ namespace ShellHost {
         case "thumbCancel": Thumbs.Cancel(a.Strs("keys")); Reply(id, "null"); break;
         case "menu": OnUi(id, delegate { return ShellMenu.Show(a); }); break;
         case "invokeVerb": OnUi(id, delegate { return ShellMenu.InvokeVerb(a); }); break;
-        case "share": OnUi(id, delegate { return ShareSheet.Show(a.Strs("paths"), Hwnd(a)); }); break;
+        case "share": ShareSheet.Start(id, a.Strs("paths"), Hwnd(a)); break;
         case "props": OnUi(id, delegate { return ShellOps.Properties(a.Strs("paths")); }); break;
         case "clipWrite": OnUi(id, delegate { return ShellOps.ClipWrite(a.Strs("paths"), a.Bool("cut")); }); break;
         case "clipRead": OnUi(id, delegate { return ShellOps.ClipRead(); }); break;
@@ -226,6 +283,13 @@ namespace ShellHost {
         case "everythingStatus": OnPool(id, delegate { return Everything.Status(); }); break;
         case "everythingSearch": OnPool(id, delegate { return Everything.Search(a.Str("path"), a.Str("query"), a.Int("max", 5000), a.Bool("includeHidden"), a.Strs("skip").ToArray()); }); break;
         case "defaultFmRepair":OnPool(id, delegate { return DefaultFm.Repair(a.Str("command"), a.Str("label"), a.Str("icon")); }); break;
+        case "copyFile": CopyOp.Start(id, a.Str("src"), a.Str("dst"), a.Bool("overwrite")); break;
+        case "copyCancel": CopyOp.Cancel(a.Long("target")); Reply(id, "null"); break;
+        case "restoreTrash": OnOwnSta(id, delegate { return TrashRestore.Restore(a.Objs("items"), Hwnd(a)); }); break;
+        case "whoLocks": OnPool(id, delegate { return WhoLocks.Find(a.Strs("paths")); }); break;
+        case "shellNewList": OnPool(id, delegate { return ShellNew.List(); }); break;
+        case "shellNewCreate": OnPool(id, delegate { return ShellNew.Create(a.Str("ext"), a.Str("path")); }); break;
+        case "photoDates": PhotoDates.Enqueue(id, a.Strs("paths")); break;
         default: Fail(id, new HostError("EINVAL", "unknown op " + op)); break;
       }
     }

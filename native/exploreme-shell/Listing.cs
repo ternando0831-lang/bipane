@@ -28,9 +28,15 @@ namespace ShellHost {
         case 2: case 3: case 53: case 67: case 161: case 1203: return new HostError("ENOENT", "not found: " + path);
         case 5: case 1244: case 1326: return new HostError("EACCES", "access denied: " + path);
         case 21: return new HostError("ENOTREADY", "device not ready: " + path);
-        case 32: return new HostError("EBUSY", "in use: " + path);
+        case 32: case 33: return new HostError("EBUSY", "in use: " + path); // sharing / lock violation
         case 267: return new HostError("ENOTDIR", "not a directory: " + path);
         case 1920: return new HostError("EACCES", "cannot access: " + path);
+        case 80: case 183: return new HostError("EEXIST", "already exists: " + path);
+        case 39: case 112: return new HostError("ENOSPC", "disk full: " + path);
+        case 17: return new HostError("EXDEV", "not the same device: " + path);
+        case 123: return new HostError("EINVAL", "invalid name: " + path);
+        case 145: return new HostError("ENOTEMPTY", "not empty: " + path);
+        case 1235: return new HostError("ECANCELED", "cancelled: " + path);
         default: return new HostError("EWIN" + code, new System.ComponentModel.Win32Exception(code).Message);
       }
     }
@@ -178,39 +184,56 @@ namespace ShellHost {
   }
 
   static class Drives {
+    /// <summary>What one drive answered (filled in by its own thread; read whatever is there when its time is up).</summary>
+    sealed class Probe {
+      public string Root, Label = "", Fs = "";
+      public uint Type;
+      public double Total, Free;
+      public volatile bool Ready;
+      public readonly System.Threading.ManualResetEvent Done = new System.Threading.ManualResetEvent(false);
+    }
+
     public static string List() {
       uint mask = Win.GetLogicalDrives();
-      var items = new List<string>();
+      var probes = new List<Probe>();
+      // a dead network drive or an empty card reader can hang: each drive is asked on a thread of its own (not the
+      // pool, which this call already runs on — a busy pool would time out every drive, local ones too), all at once,
+      // and each gets a short budget counted from the start
       for (int i = 0; i < 26; i++) {
         if ((mask & (1u << i)) == 0) continue;
-        string root = ((char)('A' + i)) + ":\\";
-        uint type = Win.GetDriveTypeW(root);
-        string label = "", fs = "";
-        double total = 0, free = 0;
-        bool ready = false;
-        // a dead network drive or an empty card reader can hang; give each drive a short budget
-        var done = new System.Threading.ManualResetEvent(false);
-        System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+        var p = new Probe { Root = ((char)('A' + i)) + ":\\" };
+        p.Type = Win.GetDriveTypeW(p.Root);
+        probes.Add(p);
+        var t = new System.Threading.Thread(delegate () {
           try {
             var nb = new StringBuilder(261);
             var fb = new StringBuilder(261);
             uint serial, maxc, flags;
-            if (Win.GetVolumeInformationW(root, nb, nb.Capacity, out serial, out maxc, out flags, fb, fb.Capacity)) {
-              label = nb.ToString();
-              fs = fb.ToString();
-              ready = true;
+            if (Win.GetVolumeInformationW(p.Root, nb, nb.Capacity, out serial, out maxc, out flags, fb, fb.Capacity)) {
+              p.Label = nb.ToString();
+              p.Fs = fb.ToString();
+              p.Ready = true;
             }
-            ulong a, t, f;
-            if (Win.GetDiskFreeSpaceExW(root, out a, out t, out f)) { total = t; free = a; ready = true; }
+            ulong a, tt, f;
+            if (Win.GetDiskFreeSpaceExW(p.Root, out a, out tt, out f)) { p.Total = tt; p.Free = a; p.Ready = true; }
           } catch { }
-          done.Set();
+          p.Done.Set();
         });
-        done.WaitOne(type == 4 ? 1500 : 3000);
+        t.IsBackground = true;
+        t.Name = "drive " + p.Root;
+        t.Start();
+      }
+      var start = DateTime.UtcNow;
+      var items = new List<string>();
+      foreach (var p in probes) {
+        int budget = p.Type == 4 ? 1500 : 3000;
+        int left = budget - (int)(DateTime.UtcNow - start).TotalMilliseconds;
+        p.Done.WaitOne(Math.Max(0, left));
         string display = "";
         var fi = new SHFILEINFO();
-        if (ready && Win.SHGetFileInfoW(root, 0, ref fi, (uint)Marshal.SizeOf(fi), 0x200 /*DISPLAYNAME*/) != IntPtr.Zero) display = fi.szDisplayName;
-        items.Add(J.Obj("path", J.Q(root), "type", type.ToString(), "label", J.Q(label), "display", J.Q(display),
-          "fs", J.Q(fs), "total", J.N(total), "free", J.N(free), "ready", J.B(ready)));
+        if (p.Ready && Win.SHGetFileInfoW(p.Root, 0, ref fi, (uint)Marshal.SizeOf(fi), 0x200 /*DISPLAYNAME*/) != IntPtr.Zero) display = fi.szDisplayName;
+        items.Add(J.Obj("path", J.Q(p.Root), "type", p.Type.ToString(), "label", J.Q(p.Label), "display", J.Q(display),
+          "fs", J.Q(p.Fs), "total", J.N(p.Total), "free", J.N(p.Free), "ready", J.B(p.Ready)));
       }
       return J.Arr(items);
     }

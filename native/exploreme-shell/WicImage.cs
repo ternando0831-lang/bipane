@@ -14,7 +14,7 @@ namespace ShellHost {
     /// <summary>Decode `path` to fit in `px` × `px` (never enlarged), the camera's orientation applied.</summary>
     public static string Render(string path, int px) {
       px = Math.Max(16, Math.Min(px, 4096));
-      using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+      using (var fs = Win.OpenRead(path)) { // (long paths too: .NET's own FileStream refuses them)
         BitmapDecoder dec;
         try {
           dec = BitmapDecoder.Create(fs, BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);

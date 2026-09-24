@@ -19,6 +19,8 @@ namespace ShellHost {
     /// </summary>
     public static string Properties(List<string> paths) {
       if (paths.Count == 0) throw new HostError("EINVAL", "no paths");
+      // the sheet to bring forward is the window that was not there before (an earlier sheet may still be open)
+      var before = new HashSet<IntPtr>(OwnVisibleWindows(true));
       if (paths.Count == 1) {
         if (!Win.SHObjectProperties(IntPtr.Zero, 0x2 /*SHOP_FILEPATH*/, paths[0], null)) throw new HostError("EFAIL", "properties failed");
       } else {
@@ -41,29 +43,59 @@ namespace ShellHost {
           object dobj;
           Guid gd = IID_IDataObject;
           ((IShellFolder)parentObj).GetUIObjectOf(IntPtr.Zero, (uint)kids.Length, kids, ref gd, IntPtr.Zero, out dobj);
-          int hr = Win.SHMultiFileProperties(dobj, 0);
-          if (hr != 0) throw new HostError("EFAIL", "properties failed 0x" + hr.ToString("x"));
+          // SHMultiFileProperties takes an IDataObject*: ask the object for that interface rather than handing over
+          // whatever pointer the marshaler would pass for an `object` (its IUnknown)
+          IntPtr unk = Marshal.GetIUnknownForObject(dobj), pdo = IntPtr.Zero;
+          try {
+            Guid iid = IID_IDataObject;
+            int qi = Marshal.QueryInterface(unk, ref iid, out pdo);
+            if (qi != 0 || pdo == IntPtr.Zero) throw new HostError("EFAIL", "no IDataObject 0x" + qi.ToString("x"));
+            int hr = Win.SHMultiFileProperties(pdo, 0);
+            if (hr != 0) throw new HostError("EFAIL", "properties failed 0x" + hr.ToString("x"));
+          } finally {
+            if (pdo != IntPtr.Zero) Marshal.Release(pdo);
+            Marshal.Release(unk);
+            Marshal.ReleaseComObject(dobj);
+          }
         } finally {
           foreach (var p in toFree) Win.CoTaskMemFree(p);
         }
       }
-      BringOwnWindowForward();
+      BringOwnWindowForward(before);
       return "null";
     }
 
-    /// <summary>The sheet belongs to this (background) process: pull it in front of the app once it appears.</summary>
-    static void BringOwnWindowForward() {
+    /// <summary>
+    /// This process's visible top-level windows: property sheets, Open with, dialogs of shell verbs. Never the hidden
+    /// helpers (the menu host, the UI marshalling control). `forSheet` also leaves out the share sheet's 1-pixel anchor
+    /// and tool windows (what a property sheet is not); the exit after stdin closes counts the anchor (the files being
+    /// shared live in this process until the sheet is done).
+    /// </summary>
+    public static List<IntPtr> OwnVisibleWindows(bool forSheet) {
       var pid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+      IntPtr menu = Program.MenuWindow != null ? Program.MenuWindow.Handle : IntPtr.Zero;
+      IntPtr ui = Program.UiHandle;
+      var anchor = ShareSheet.Current;
+      IntPtr anchorHandle = anchor != null ? anchor.Handle : IntPtr.Zero;
+      var list = new List<IntPtr>();
+      EnumWindows(delegate (IntPtr h, IntPtr l) {
+        uint p;
+        GetWindowThreadProcessId(h, out p);
+        if (p != pid || !IsWindowVisible(h) || h == menu || h == ui) return true;
+        if (forSheet && (h == anchorHandle || (GetWindowLongPtrW(h, -20 /*GWL_EXSTYLE*/).ToInt64() & 0x80 /*WS_EX_TOOLWINDOW*/) != 0)) return true;
+        list.Add(h);
+        return true;
+      }, IntPtr.Zero);
+      return list;
+    }
+
+    /// <summary>The sheet belongs to this (background) process: pull it in front of the app once it appears.</summary>
+    static void BringOwnWindowForward(HashSet<IntPtr> before) {
       var t = new Thread(delegate () {
         for (int i = 0; i < 40; i++) {
           Thread.Sleep(50);
           IntPtr found = IntPtr.Zero;
-          EnumWindows(delegate (IntPtr h, IntPtr l) {
-            uint p;
-            GetWindowThreadProcessId(h, out p);
-            if (p == pid && IsWindowVisible(h) && h != Program.MenuWindow.Handle) { found = h; return false; }
-            return true;
-          }, IntPtr.Zero);
+          foreach (var h in OwnVisibleWindows(true)) if (!before.Contains(h)) { found = h; break; }
           if (found != IntPtr.Zero) {
             // the UI thread has a message queue, which borrowing the foreground thread's input needs
             IntPtr target = found;
@@ -82,6 +114,7 @@ namespace ShellHost {
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetWindowLongPtrW(IntPtr h, int index);
 
     // ---------- clipboard ----------
     public static string ClipWrite(List<string> paths, bool cut) {

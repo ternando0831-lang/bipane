@@ -74,21 +74,51 @@ namespace ShellHost {
     public static ShareAnchor Current;
     static readonly Guid IID_IDataTransferManager = new Guid("a5caee9b-8708-49d1-8d36-67d25a8da00c");
 
-    /// <summary>Show the sheet for these files (UI thread). Returns once it is up; the rest is between the user and Windows.</summary>
-    public static string Show(List<string> paths, IntPtr owner) {
-      if (paths.Count == 0) return "null";
+    /// <summary>
+    /// The files are looked up on a thread of their own (a file on a slow share can take seconds, and the UI thread
+    /// runs every menu and dialog of this process); the sheet then comes up on the UI thread.
+    /// </summary>
+    public static void Start(long id, List<string> paths, IntPtr owner) {
+      Program.BeginOp();
+      var t = new Thread(delegate () {
+        bool handedOver = false;
+        try {
+          var files = Resolve(paths);
+          Program.Ui.BeginInvoke((MethodInvoker)delegate {
+            try { Program.Reply(id, Show(files, owner)); } catch (Exception e) { Program.Fail(id, e); } finally { Program.EndOp(); }
+          });
+          handedOver = true;
+        } catch (Exception e) {
+          Program.Fail(id, e);
+        } finally {
+          if (!handedOver) Program.EndOp();
+        }
+      });
+      t.IsBackground = true;
+      t.Name = "share";
+      t.Start();
+    }
+
+    static List<IStorageItem> Resolve(List<string> paths) {
       var files = new List<IStorageItem>();
       foreach (string p in paths) {
         var op = StorageFile.GetFileFromPathAsync(p);
-        // no Task bridge in C# 5 against the OS metadata: wait on the operation itself (a local file answers at once)
-        int waited = 0;
-        while (op.Status == Windows.Foundation.AsyncStatus.Started && waited < 10000) {
-          Thread.Sleep(5);
-          waited += 5;
+        // no Task bridge in C# 5 against the OS metadata: wait for the operation's own completion callback
+        var done = new ManualResetEvent(false);
+        op.Completed = delegate (Windows.Foundation.IAsyncOperation<StorageFile> info, Windows.Foundation.AsyncStatus status) { done.Set(); };
+        if (!done.WaitOne(10000)) {
+          try { op.Cancel(); } catch { }
+          throw new HostError("ETIMEDOUT", "no answer for " + p);
         }
         if (op.Status != Windows.Foundation.AsyncStatus.Completed) throw new HostError("EFAIL", "cannot share " + p);
         files.Add(op.GetResults());
       }
+      return files;
+    }
+
+    /// <summary>Show the sheet for these files (UI thread). Returns once it is up; the rest is between the user and Windows.</summary>
+    static string Show(List<IStorageItem> files, IntPtr owner) {
+      if (files.Count == 0) return "null";
       if (Current != null) Current.Close();
       var anchor = new ShareAnchor(owner);
       Current = anchor;

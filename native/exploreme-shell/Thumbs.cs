@@ -26,8 +26,14 @@ namespace ShellHost {
     /// can hold it for many seconds, so these wait in their own line and never hold up the list's type icons</summary>
     static readonly List<Job> fileIconQueue = new List<Job>();
     enum Kind { Thumb, Icon, FileIcon, Info }
+    /// <summary>keys cancelled while their job was running: that job answers {cancelled} instead of its (large) result</summary>
     static readonly HashSet<string> cancelled = new HashSet<string>();
+    /// <summary>keys of the thumbnail / image / details jobs being worked on now, with how many</summary>
+    static readonly Dictionary<string, int> runningKeys = new Dictionary<string, int>();
+    /// <summary>icon PNGs by system image list index and size; the oldest go first past the cap</summary>
     static readonly Dictionary<string, string> iconPngByIndex = new Dictionary<string, string>();
+    static readonly Queue<string> iconPngOrder = new Queue<string>();
+    const int IconCacheMax = 3000;
     /// <summary>when each worker picked up its current job (watchdog)</summary>
     static readonly Dictionary<Thread, DateTime> busySince = new Dictionary<Thread, DateTime>();
     static int thumbWorkers;
@@ -82,19 +88,24 @@ namespace ShellHost {
       }
     }
 
+    /// <summary>
+    /// Queued jobs with these keys are answered {cancelled} and dropped; a running one answers {cancelled} when it is
+    /// done (it cannot be stopped part-way). Keys of jobs already answered, or never asked for, are ignored — nothing
+    /// is kept for them.
+    /// </summary>
     public static void Cancel(List<string> keys) {
       lock (gate) {
-        foreach (var k in keys) cancelled.Add(k);
+        var want = new HashSet<string>(keys);
         // answer queued ones right away so the main process does not keep them pending
         foreach (var q in new[] { thumbQueue, infoQueue }) {
           for (int i = q.Count - 1; i >= 0; i--) {
-            if (cancelled.Contains(q[i].Key)) {
-              cancelled.Remove(q[i].Key);
+            if (want.Contains(q[i].Key)) {
               Program.Reply(q[i].Id, "{\"cancelled\":true}");
               q.RemoveAt(i);
             }
           }
         }
+        foreach (var k in want) if (runningKeys.ContainsKey(k)) cancelled.Add(k);
       }
     }
 
@@ -109,19 +120,37 @@ namespace ShellHost {
           int idx = icons ? 0 : q.Count - 1;
           j = q[idx];
           q.RemoveAt(idx);
-          if (!icons && cancelled.Remove(j.Key)) { Program.Reply(j.Id, "{\"cancelled\":true}"); continue; }
+          if (!icons) {
+            int n;
+            runningKeys.TryGetValue(j.Key, out n);
+            runningKeys[j.Key] = n + 1;
+          }
           busySince[Thread.CurrentThread] = DateTime.UtcNow;
         }
+        string result = null;
+        Exception error = null;
         try {
-          Program.Reply(j.Id, icons ? IconJson(j) : j.Op == "image" ? WicImage.Render(j.Path, j.Px) : j.Op == "details" ? Props.Get(j.Path) : ThumbJson(j));
+          result = icons ? IconJson(j) : j.Op == "image" ? WicImage.Render(j.Path, j.Px) : j.Op == "details" ? Props.Get(j.Path) : ThumbJson(j);
         } catch (Exception e) {
-          Program.Fail(j.Id, e);
+          error = e;
         }
-        bool abandoned;
+        bool abandoned, wasCancelled = false;
         lock (gate) {
+          if (!icons) {
+            int n;
+            runningKeys.TryGetValue(j.Key, out n);
+            wasCancelled = cancelled.Contains(j.Key);
+            if (n <= 1) {
+              runningKeys.Remove(j.Key);
+              cancelled.Remove(j.Key); // consumed: the last job with this key is done
+            } else runningKeys[j.Key] = n - 1;
+          }
           abandoned = !busySince.ContainsKey(Thread.CurrentThread);
           busySince.Remove(Thread.CurrentThread);
         }
+        if (wasCancelled) Program.Reply(j.Id, "{\"cancelled\":true}");
+        else if (error != null) Program.Fail(j.Id, error);
+        else Program.Reply(j.Id, result);
         if (abandoned) return; // the watchdog already started a replacement
       }
     }
@@ -168,7 +197,13 @@ namespace ShellHost {
       lock (iconPngByIndex) iconPngByIndex.TryGetValue(cacheKey, out png);
       if (png == null) {
         using (var bmp = IconBitmap(fi.iIcon, j.Px)) png = ToDataUrl(bmp, true);
-        lock (iconPngByIndex) iconPngByIndex[cacheKey] = png;
+        lock (iconPngByIndex) {
+          if (!iconPngByIndex.ContainsKey(cacheKey)) {
+            iconPngOrder.Enqueue(cacheKey);
+            while (iconPngOrder.Count > IconCacheMax) iconPngByIndex.Remove(iconPngOrder.Dequeue());
+          }
+          iconPngByIndex[cacheKey] = png;
+        }
       }
       return J.Obj("url", J.Q(png), "index", fi.iIcon.ToString());
     }

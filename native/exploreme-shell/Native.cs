@@ -27,6 +27,17 @@ namespace ShellHost {
     [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string szTypeName;
   }
 
+  // FILETIME is two DWORDs: 4-byte packing, or the longs get padded to 8 and every field after the first shifts
+  [StructLayout(LayoutKind.Sequential, Pack = 4)]
+  struct WIN32_FILE_ATTRIBUTE_DATA {
+    public uint dwFileAttributes;
+    public long ftCreationTime;
+    public long ftLastAccessTime;
+    public long ftLastWriteTime;
+    public uint nFileSizeHigh;
+    public uint nFileSizeLow;
+  }
+
   [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
   [StructLayout(LayoutKind.Sequential)] struct SIZE { public int cx, cy; public SIZE(int x, int y) { cx = x; cy = y; } }
   [StructLayout(LayoutKind.Sequential)] struct MARGINS { public int Left, Right, Top, Bottom; }
@@ -103,6 +114,14 @@ namespace ShellHost {
     void SetNameOf(IntPtr hwnd, IntPtr pidl, [MarshalAs(UnmanagedType.LPWStr)] string name, uint flags, out IntPtr pidlOut);
   }
 
+  [ComImport, Guid("000214F2-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IEnumIDList {
+    [PreserveSig] int Next(uint celt, out IntPtr rgelt, out uint fetched);
+    [PreserveSig] int Skip(uint celt);
+    [PreserveSig] int Reset();
+    [PreserveSig] int Clone(out IntPtr ppenum);
+  }
+
   [ComImport, Guid("000214E4-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
   interface IContextMenu {
     [PreserveSig] int QueryContextMenu(IntPtr hmenu, uint indexMenu, uint idCmdFirst, uint idCmdLast, uint uFlags);
@@ -151,6 +170,32 @@ namespace ShellHost {
     public static extern bool FindNextFileW(IntPtr h, out WIN32_FIND_DATAW data);
     [DllImport("kernel32.dll")] public static extern bool FindClose(IntPtr h);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern uint GetFileAttributesW(string path);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool SetFileAttributesW(string path, uint attrs);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool GetFileAttributesExW(string path, int level, out WIN32_FILE_ATTRIBUTE_DATA data);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool DeleteFileW(string path);
+    public const uint GENERIC_READ = 0x80000000, GENERIC_WRITE = 0x40000000, FILE_SHARE_ALL = 0x7, CREATE_NEW = 1, OPEN_EXISTING = 3;
+    public const uint INVALID_ATTRIBUTES = 0xFFFFFFFF;
+
+    /// <summary>Size of a file (-1 when it cannot be read); long paths work.</summary>
+    public static long FileSize(string path) {
+      WIN32_FILE_ATTRIBUTE_DATA d;
+      if (!GetFileAttributesExW(Listing.LongPath(path), 0, out d)) return -1;
+      return ((long)d.nFileSizeHigh << 32) | d.nFileSizeLow;
+    }
+
+    /// <summary>A read stream over any path (\\?\ form: .NET Framework's own FileStream refuses long paths).</summary>
+    public static System.IO.FileStream OpenRead(string path) {
+      var h = CreateFileW(Listing.LongPath(path), GENERIC_READ, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+      if (h.IsInvalid) {
+        int err = Marshal.GetLastWin32Error();
+        h.Dispose();
+        throw Listing.ErrorFor(err, path);
+      }
+      return new System.IO.FileStream(h, System.IO.FileAccess.Read);
+    }
     [DllImport("kernel32.dll")] public static extern uint GetLogicalDrives();
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern uint GetDriveTypeW(string root);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -169,7 +214,8 @@ namespace ShellHost {
     [DllImport("shell32.dll")] public static extern int SHGetDesktopFolder([MarshalAs(UnmanagedType.Interface)] out IShellFolder ppshf);
     [DllImport("shell32.dll")] public static extern IntPtr ILFindLastID(IntPtr pidl);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern bool SHObjectProperties(IntPtr hwnd, uint type, string obj, string page);
-    [DllImport("shell32.dll")] public static extern int SHMultiFileProperties([MarshalAs(UnmanagedType.Interface)] object pdtobj, uint flags);
+    /// <summary>pdtobj is an IDataObject* (not the object's IUnknown*: the two need not be the same pointer)</summary>
+    [DllImport("shell32.dll")] public static extern int SHMultiFileProperties(IntPtr pdtobj, uint flags);
     [DllImport("shell32.dll")] public static extern int SHOpenWithDialog(IntPtr hwnd, ref OPENASINFO info);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SHFileOperationW(ref SHFILEOPSTRUCT op);
     [DllImport("ole32.dll")] public static extern void CoTaskMemFree(IntPtr p);
