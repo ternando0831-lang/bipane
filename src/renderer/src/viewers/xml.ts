@@ -62,6 +62,29 @@ export function unescapeXml(s: string): string {
  * local name for itself (`<p:sldId id="256" r:id="rId2"/>` gives id 256 whatever the order): read relationship ids
  * with `relId`.
  */
+/**
+ * The elements named `name` in `xml`, in order: the tag as written, its attributes and its body. `name` without a
+ * prefix matches it under any prefix ('row' → <row>, <x:row>); with one ('w:p', 'text:(?:p|h)') exactly that.
+ * Each closing tag is found with indexOf, and an element that never closes ends the scan (nothing after it can be
+ * closed either): a `<x>[\s\S]*?</x>` regex looks from every opening tag to the end of the text, and a few KB of
+ * unclosed tags in a crafted document froze the preview for minutes. A self-closing `<name …/>` comes with an empty
+ * body. The same name nested in itself is not handled (none of the parts read this way nest).
+ */
+export function* elements(xml: string, name: string): Generator<{ tag: string; attrs: string; body: string; whole: string }> {
+  const open = new RegExp(`<(${name.includes(':') ? name : `(?:[\\w.-]+:)?${name}`})(?=[\\s/>])([^>]*?)(/?)>`, 'g')
+  for (let m = open.exec(xml); m; m = open.exec(xml)) {
+    if (m[3]) {
+      yield { tag: m[1], attrs: m[2], body: '', whole: m[0] }
+      continue
+    }
+    const close = `</${m[1]}>`
+    const end = xml.indexOf(close, open.lastIndex)
+    if (end < 0) return
+    yield { tag: m[1], attrs: m[2], body: xml.slice(open.lastIndex, end), whole: xml.slice(m.index, end + close.length) }
+    open.lastIndex = end + close.length
+  }
+}
+
 export function tagAttrs(tag: string): Record<string, string> {
   const out: Record<string, string> = {}
   const own = new Set<string>()

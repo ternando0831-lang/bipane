@@ -1,5 +1,7 @@
-import type { ConflictPolicy } from '@shared/types'
+import type { ConflictInfo, ConflictPolicy } from '@shared/types'
 import { t } from '@shared/i18n'
+import { formatDate, formatSize } from './format'
+import { closeMenu } from './menu'
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag)
@@ -22,18 +24,24 @@ export interface ModalOpts {
 /** Open dialogs, bottom first. Only the top one reacts to keys: every dialog listens on `document` in the capture
  *  phase, so without this the one opened first (underneath) would take Enter / Esc meant for an alert on top. */
 const stack: HTMLElement[] = []
+let dialogSeq = 0
 export function isDialogOpen(): boolean {
   return stack.length > 0
 }
 
 export function modal(opts: ModalOpts): Promise<string> {
+  // a menu left open underneath would go on taking the arrows and Enter meant for this dialog
+  closeMenu()
   return new Promise((resolve) => {
     const overlay = el('div', 'overlay')
     const box = el('div', 'dialog acrylic' + (opts.wide ? ' wide' : ''))
     box.setAttribute('role', 'dialog')
     box.setAttribute('aria-modal', 'true')
     const main = el('div', 'dialog-main')
-    main.append(el('div', 'dialog-title', opts.title))
+    const title = el('div', 'dialog-title', opts.title)
+    title.id = `dialog-title-${++dialogSeq}`
+    box.setAttribute('aria-labelledby', title.id) // a screen reader names the dialog by its title
+    main.append(title)
     const content = el('div', 'dialog-body')
     opts.body(content)
     main.append(content)
@@ -167,18 +175,42 @@ export async function alert(title: string, message: string): Promise<void> {
   })
 }
 
-export async function conflict(names: string[], destDir: string): Promise<ConflictPolicy | null> {
+/**
+ * The names already taken where items are going. With the details (`ConflictInfo`), each row compares the incoming
+ * item with the one there (size, date, which is newer) as Explorer's 「ファイルの置換またはスキップ」 does, and
+ * 「新しい方だけ上書き」 replaces only what is older.
+ */
+export async function conflict(items: Array<string | ConflictInfo>, destDir: string): Promise<ConflictPolicy | null> {
+  const infos = items.map((x) => (typeof x === 'string' ? null : x))
+  const anyFile = infos.some((x) => x && !x.src.isDir)
   const r = await modal({
     title: t('同じ名前の項目があります'),
+    wide: infos.some(Boolean),
     body: (c) => {
       c.append(el('p', 'dialog-text', t('{dest} に既に存在します:', { dest: destDir })))
-      const ul = el('ul', 'dialog-list')
-      for (const n of names.slice(0, 8)) ul.append(el('li', '', n))
-      if (names.length > 8) ul.append(el('li', 'muted', t('…他 {n} 件', { n: names.length - 8 })))
+      const ul = el('ul', 'dialog-list conflict-list')
+      items.slice(0, 8).forEach((x, i) => {
+        const info = infos[i]
+        const li = el('li', 'conflict-row')
+        li.append(el('span', 'conflict-name', typeof x === 'string' ? x : x.name))
+        if (info && !info.src.isDir && !info.dest.isDir) {
+          const side = (label: string, s: ConflictInfo['src'], newer: boolean): HTMLElement => {
+            const d = el('span', 'conflict-side' + (newer ? ' newer' : ''))
+            d.append(el('span', 'conflict-label', label), el('span', '', `${formatSize(s.size)} · ${formatDate(s.mtime)}`))
+            if (newer) d.append(el('span', 'conflict-badge', t('新しい')))
+            return d
+          }
+          const diff = info.src.mtime - info.dest.mtime
+          li.append(side(t('入ってくる項目'), info.src, diff > 2000), side(t('既にある項目'), info.dest, diff < -2000))
+        } else if (info?.src.isDir && info.dest.isDir) li.append(el('span', 'conflict-note muted', t('フォルダーの中身を統合します')))
+        ul.append(li)
+      })
+      if (items.length > 8) ul.append(el('li', 'muted', t('…他 {n} 件', { n: items.length - 8 })))
       c.append(ul)
     },
     buttons: [
       { label: t('上書き'), value: 'overwrite', primary: true, danger: true },
+      ...(anyFile ? [{ label: t('新しい方だけ上書き'), value: 'newer' }] : []),
       { label: t('両方残す'), value: 'rename' },
       { label: t('スキップ'), value: 'skip' },
       { label: t('キャンセル'), value: 'cancel' }
@@ -213,6 +245,14 @@ export function actionToast(message: string, actionLabel: string, onAction: () =
 }
 
 /** Non-modal progress toast bound to an operation id. */
+/** "約 5 秒" / "2 分 10 秒" / "1 時間 5 分" */
+function formatDuration(sec: number): string {
+  const s = Math.max(1, Math.round(sec))
+  if (s < 60) return t('約 {n} 秒', { n: s })
+  if (s < 3600) return t('{m} 分 {s} 秒', { m: Math.floor(s / 60), s: s % 60 })
+  return t('{h} 時間 {m} 分', { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) })
+}
+
 export class ProgressToast {
   private root = el('div', 'toast acrylic')
   private bar = el('div', 'toast-bar')
@@ -229,10 +269,32 @@ export class ProgressToast {
     this.root.append(head, this.label, track, this.sub)
     document.getElementById('toasts')!.append(this.root)
   }
-  update(done: number, total: number, current: string): void {
-    const pct = total ? Math.min(100, Math.round((done / total) * 100)) : 0
-    this.bar.style.width = pct + '%'
-    this.label.textContent = `${done} / ${total}`
+  private started = performance.now()
+  /** [time, bytes] of the last few seconds: the speed is what they span */
+  private samples: Array<[number, number]> = []
+  /**
+   * Items done of all, and for a copy / move the bytes too: then the bar follows the bytes (one big file moves it),
+   * with the speed and the time left once a couple of seconds tell them.
+   */
+  update(done: number, total: number, current: string, bytesDone?: number, bytesTotal?: number): void {
+    const byBytes = bytesDone !== undefined && !!bytesTotal && bytesTotal > 0
+    const frac = byBytes ? bytesDone / bytesTotal : total ? done / total : 0
+    this.bar.style.width = Math.min(100, Math.round(frac * 1000) / 10) + '%'
+    let text = `${done.toLocaleString()} / ${total.toLocaleString()}`
+    if (byBytes) {
+      text += ` · ${formatSize(bytesDone)} / ${formatSize(bytesTotal)}`
+      const now = performance.now()
+      this.samples.push([now, bytesDone])
+      while (this.samples.length > 2 && now - this.samples[0][0] > 5000) this.samples.shift()
+      const [t0, b0] = this.samples[0]
+      const span = now - t0
+      const speed = span >= 1000 ? ((bytesDone - b0) / span) * 1000 : 0
+      if (speed > 0) {
+        text += ` · ${formatSize(speed)}/s`
+        if (now - this.started > 2000) text += ' · ' + t('残り {time}', { time: formatDuration((bytesTotal - bytesDone) / speed) })
+      }
+    }
+    this.label.textContent = text
     this.sub.textContent = current
   }
   finish(message: string, isError = false): void {

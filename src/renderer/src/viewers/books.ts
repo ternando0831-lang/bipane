@@ -3,7 +3,7 @@
 import { t } from '@shared/i18n'
 import { el, type ViewCtx } from './ctx'
 import { SHEET_COLS, SHEET_ROWS, showSheets, type Sheet } from './office'
-import { attr, find, findAll, kids, parseXml, readParts, resolvePart, unescapeXml } from './xml'
+import { attr, elements, find, findAll, kids, parseXml, readParts, resolvePart, unescapeXml } from './xml'
 
 const TEXT_MAX = 300_000
 
@@ -33,10 +33,12 @@ export async function odf(ctx: ViewCtx): Promise<void> {
   if (!doc) {
     // too big for DOMParser: the paragraphs' text only
     const page = el('div', 'pv-doc pv-page')
-    for (const m of content.text.matchAll(/<text:(p|h)\b[^>]*>([\s\S]*?)<\/text:\1>/g)) {
-      const s = unescapeXml(m[2].replace(/<[^>]+>/g, ''))
+    let length = 0 // (the page's textContent, rebuilt for every paragraph, made this quadratic)
+    for (const m of elements(content.text, 'text:(?:p|h)')) {
+      const s = unescapeXml(m.body.replace(/<[^>]+>/g, ''))
       if (s.trim()) page.append(el('p', '', s))
-      if (page.textContent!.length > TEXT_MAX) break
+      length += s.length
+      if (length > TEXT_MAX) break
     }
     return void ctx.stage.append(page)
   }

@@ -9,7 +9,7 @@ import { copyToClipboard } from './ops'
 import { alert } from './dialog'
 import type { PaneView } from './pane'
 import { otherLanguage, type PaletteItem, type PaletteSource } from './palette'
-import { COLUMN_ORDER, COLUMNS, feature, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
+import { COLUMN_ORDER, COLUMNS, feature, GROUP_KEYS, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
 import type { FeatureKey } from './prefs'
 import { keyLabel } from './keys'
 import { apps, openInCode, shareFiles } from './apps'
@@ -95,6 +95,7 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'unzip', key: 'ここに展開', icon: G.zip, when: () => !a().cursorEntry?.isDir && isArchiveExt(a().cursorEntry?.ext ?? ''), run: () => void a().unzipSelected(false) },
     { id: 'size', key: 'フォルダーのサイズを計算', icon: G.size, shortcut: 'Alt+S', when: () => a().selectedEntries.some((e) => e.isDir), run: () => a().computeSelectedSizes() },
     { id: 'properties', key: 'プロパティ', icon: G.properties, shortcut: 'Alt+Enter', when: folder, run: () => a().showProperties() },
+    { id: 'hash', key: 'ハッシュ (SHA-256) を計算', icon: G.properties, when: () => folder() && !!a().cursorEntry && !a().cursorEntry!.isDir, run: () => void a().computeHash() },
     { id: 'terminal', key: 'ターミナルで開く', icon: G.terminal, shortcut: 'Ctrl+`', when: folder, run: () => void api.shell.openTerminal(a().tab.path) },
     { id: 'vscode', key: 'VS Code で開く', icon: G.code, when: () => folder() && !!apps.code, run: () => openInCode(a().selectedPaths.length === 1 ? a().selectedPaths[0] : a().tab.path) },
     { id: 'share', key: '共有', icon: G.share, when: () => sel() && a().selectedEntries.every((e) => !e.isDir), run: () => shareFiles(a().selectedPaths) },
@@ -163,7 +164,19 @@ export function commandList(c: CommandContext): Cmd[] {
       label: `${t('並べ替え')}: ${COLUMNS[k].label}`,
       icon: G.sort,
       when: folder,
-      run: () => a().sortBy(k, k !== 'mtime' && k !== 'birthtime' && k !== 'size')
+      run: () => a().sortBy(k, k !== 'mtime' && k !== 'birthtime' && k !== 'size' && k !== 'taken')
+    })
+  }
+  // グループで表示
+  list.push({ id: 'group-none', key: 'グループなし', icon: G.sort, when: folder, run: () => a().setGroup(null) })
+  for (const k of GROUP_KEYS) {
+    list.push({
+      id: 'group-' + k,
+      key: 'グループ',
+      label: t('グループ: {name}', { name: COLUMNS[k].label }),
+      icon: G.sort,
+      when: folder,
+      run: () => a().setGroup(k)
     })
   }
   return list

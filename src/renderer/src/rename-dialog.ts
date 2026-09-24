@@ -81,10 +81,16 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[]): Pr
     // every item's final name first: an item that keeps its name still occupies it, and names may rotate (a ↔ b)
     const finals = entries.map((e) => {
       const { base, ext } = splitExt(e)
-      if (mode === 'seq') return f.pattern.value.replace(/\{name\}/g, base).replace(/\{n\}/g, String(n++).padStart(digits, '0')) + ext
+      if (mode === 'seq') {
+        // one pass, values as they are: a name holding "$&" or "{n}" stays as written
+        const num = String(n++).padStart(digits, '0')
+        return f.pattern.value.replace(/\{(name|n)\}/g, (_, k: string) => (k === 'name' ? base : num)) + ext
+      }
       if (mode === 'replace') {
-        if (f.withExt.checked) return re ? e.name.replace(re, f.replace.value) : e.name
-        return (re ? base.replace(re, f.replace.value) : base) + ext
+        // plain text search: the replacement is plain text too ("$1" only means a group with 正規表現)
+        const sub = (s: string): string => (!re ? s : f.regex.checked ? s.replace(re, f.replace.value) : s.replace(re, () => f.replace.value))
+        if (f.withExt.checked) return sub(e.name)
+        return sub(base) + ext
       }
       return f.prefix.value + base + f.suffix.value + ext
     })

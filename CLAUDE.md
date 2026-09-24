@@ -7,7 +7,7 @@ Electron 44 + electron-vite + TypeScript（レンダラーはフレームワー�
 
 ## 動作確認の手順
 
-- ビルド: `npx electron-vite build`。型チェック: `npx tsc --noEmit -p tsconfig.json`
+- ビルド: `npx electron-vite build`。型チェック: `npx tsc --noEmit -p tsconfig.json`。単体テスト: `npm test`（`tests/*.test.ts` を esbuild で束ねて `node --test`。対象は Electron もページも要らない純粋なモジュールだけ: パスの付け替え・絞り込み・グループ・Markdown・XML の読み取り・設定の検証・i18n。`tests/setup-dom.ts` が `document` と `window.explore` の最小の代わり）。**テストは直す前のコードで一度落ちることを確かめる**（`git stash push <file>` で戻して走らせる。値を同じ値に置き換えるだけの試験は古いコードでも通ってしまった）
 - 起動は Git Bash から `.cmd` 経由だと exit 127 で落ちる。PowerShell で `node_modules\electron\dist\electron.exe C:\dev\Explore-me` を `Start-Process` する
 - 画面確認はスクリーンショット: PowerShell スクリプトは `SetProcessDPIAware` と `DwmGetWindowAttribute(9)` を使わないと 125% DPI で右側が切れる
 - キー操作の自動化は `System.Windows.Forms.SendKeys`（`^l` → パス → `{ENTER}` でフォルダ移動）
@@ -29,12 +29,15 @@ Electron 44 + electron-vite + TypeScript（レンダラーはフレームワー�
 - Git Bash から `\\server` のような引数を渡すと MSYS の変換で `\server` に化ける。UNC を引数で試すときは PowerShell ツールから渡す
 - **SendKeys は `KeyboardEvent.code` を付けない**（スキャンコード 0 で送る）。`e.code` で判定するキー（Ctrl+Shift+2/3/5/6 の表示切り替えなど）はアプリが壊れているように見える。`keybd_event` にスキャンコードを付けて送る（scratchpad の `promo/vseq.ps1`。Ctrl `0x1D`・Shift `0x2A`・数字 1〜0 は `0x02`〜`0x0B`）
 - **宣伝用の撮影**（2026-09-23、成果物は `C:\dev\Explore-me-promo`）: 見本データ（`C:\Demo` / `C:\デモ`、写真は SVG を Electron で JPEG にした自作の絵）と専用プロファイルで、状態は localStorage に仕込んでから `Storage.prototype.setItem` を空にして再読み込み（仕込んだ状態を閉じる前の保存で上書きさせない）。**ホーム画面は写さない**（Windows の最近使ったファイルと実パス＝ユーザー名・OneDrive が出る）。1 画面 → 2 画面では右がホームになるので、録画は 2 画面 → 1 画面の向きだけ。種類名は Windows の言語で出て既定アプリ名（Brave）も混じるので、英語の撮影では英語版 Windows の表記に置き換え、PC のツリー（この PC のドライブ）は畳む。録画は ffmpeg の gdigrab（`%LOCALAPPDATA%\Programs\ffmpeg\bin`、実寸で撮れる）→ パレットを作って GIF
-- **Bash ツールのヒアドキュメントでは `\\` が `\` に潰れる**（`'C:\\Windows'` が `C:Windows` になった）。バックスラッシュを含む試験用 JS は Write ツールでファイルに書く
+- **Bash ツールのヒアドキュメントでは `\\` が `\` に潰れる**（`'C:\\Windows'` が `C:Windows` になった）。バックスラッシュを含む試験用 JS は Write ツールでファイルに書く。**`cdp.mjs -e "…"` の式にもバックスラッシュを入れない**（同じく潰れる。パスは `String.raw` を使ったスクリプトファイルか、アドレスバーが受け付ける `/` で）
+- **Claude Code のシェルには `NoDefaultCurrentDirectoryInExePath=1` が入っている**（Windows のユーザー／マシンの環境変数には無い）。exe の探索順（作業フォルダーが PATH より先）に関わる試験は `env -u NoDefaultCurrentDirectoryInExePath` で走らせる。そのままだと「起きない」と誤って結論する（2026-09-25）
+- CDP のエミュレーション（`Emulation.setEmulatedMedia` の `forced-colors` など）は**それを設定した接続の間だけ**効く。設定と撮影（`Page.captureScreenshot`）は同じ接続で行う（scratchpad の `hc-shot.mjs`）。キー・マウスは `Input.dispatchKeyEvent` なら信頼されたイベントとしてページに届く（`cdp.mjs -k`）。HTML5 のドラッグ（タブ・ファイル）は OS のマウスで（`drag.ps1`）
 
 ## 補助プロセス（exploreme-shell.exe）
 
 - `native/exploreme-shell/*.cs`（C# 5）を Windows 標準の .NET Framework csc でビルドし `resources/exploreme-shell.exe` に置く（`scripts/build-native.mjs`。`npm run dev` / `build` / `dist` の前に自動、ソースが新しいときだけ）。配布時は `extraResources` で同梱。exe は git 管理外
 - main の `shellhost.ts` が 1 本だけ spawn し、stdin/stdout の改行区切り JSON で要求する。一覧（FindFirstFileEx）・アイコン（システムイメージリスト）・サムネイル（IShellItemImageFactory）・シェルの右クリックメニュー・プロパティ・クリップボード・ごみ箱・ドライブ・「プログラムから開く」・元に戻した後の Mica の掛け直しを担う
+- **途中経過を返す op**（`copyFile`）は `Program.Event(id, json)` で `{"id":n,"ev":…}` の行を答えの前に何度でも書き、Node 側は `shellhost.callStream()`（`onEvent` と、`copyCancel` などの取り消し op を送る `cancel()`）で受ける。2026-09-25 に足した op: `copyFile` / `copyCancel`（CopyFileEx、バイト単位の進捗・途中で中止）、`restoreTrash`（ごみ箱の `$I` で元のパスと削除日時を照合し、ごみ箱自身の "undelete" で戻す）、`whoLocks`（Restart Manager は一覧を取るだけ。`RmShutdown` は呼ばない）、`shellNewList` / `shellNewCreate`（エクスプローラーの「新規作成」の種類と作成）、`photoDates`（撮影日時。クラウドのみのファイルは `GPS_FASTPROPERTIESONLY`）。`fileInfo` の署名は大きなファイル（ローカル 1GB・ネットワーク 64MB 超）で `status: 'skipped'`
 - **op を足すときは C# の `Dispatch` → `shellhost.call()` → 呼び出し側で `isHostFailure(err)` なら Node 実装へフォールバック**の順。起動できない・1 分に 3 回落ちたら Node 実装に固定される。ユーザー操作を待つ op（menu / props / openWith / trash）は `timeoutMs = null`
 - **アプリ起動中は exe がロックされてビルドが失敗する**（CS0016）。ビルド前にアプリを終了する（補助プロセスは stdin が閉じると自分で終わる）
 - **IShellItemImageFactory のサムネイルは DIB ヘッダーが下から（biHeight > 0）と言うのに実データは上から並ぶ。** 反転させない（元画像の上端・下端の明るさで確認済み）。HBITMAP は `Image.FromHbitmap` だとアルファが落ちるので行を手でコピーする
@@ -50,12 +53,16 @@ Electron 44 + electron-vite + TypeScript（レンダラーはフレームワー�
 - **レンダラーはサンドボックス有効（`sandbox: true`）。** preload で `require` できるのは `electron`（contextBridge / ipcRenderer / webUtils）だけ。Node のモジュールを preload に持ち込まない
 - **プレビューに出すファイルの中身は信用しない。** Markdown のリンクは http(s) / mailto だけ外へ渡し、ローカルのファイルは一覧で選ぶだけ（実行しない。README の `[手順](setup.exe)` を 1 クリックで起動させない）。画像は同じドライブのローカルパスか data: だけ（`file://サーバー/` や UNC は Windows がそのサーバーへサインインしに行く）
 - ファイル操作は必ず `ops.ts` 経由（衝突確認・進捗トースト・エラー表示をまとめている）
-- リストは仮想スクロール。表示方法（詳細 / 一覧 / 中アイコン / 大アイコン）はセルのグリッドとして統一し、`pane.ts` の `CELL`（送り高さ・最小幅）と `styles.css` の `.list.mode-*` を同時に変える。行 DOM を直接保持せず `view` の index で扱う
+- リストは仮想スクロール。表示方法（詳細 / 一覧 / 中アイコン / 大アイコン）はセルのグリッドとして統一し、`pane.ts` の `CELL`（送り高さ・最小幅）と `styles.css` の `.list.mode-*` を同時に変える。行 DOM を直接保持せず `view` の index で扱う。**位置は必ず `geometry()`（帯＝グループごとの見出しと行）から取る**: `cellOf(g, i)`・`bandOf`・`vertical(i, ±1)`。`i / cols` で行を出すと「グループで表示」（`groups.ts`、見出しの帯 `GROUP_HEAD_H`）でずれる。描画・スクロール・矩形選択・矢印キー・PageUp/Down がこれを通っている
+- **並べ替えとグループ化もフォルダーごと**（`settings.folderSorts`、既定の「名前・昇順・グループなし」は記憶しない）。`navigate` の `viewAuto` で表示方法と一緒に適用する。撮影日時（`Entry.taken`）は列・並べ替え・グループのどれかで使うときだけ `ensurePhotoDates` が読む
+- **絞り込み欄の書き方は `filter.ts`**（語の部分一致・`*` `?`・`ext:` `kind:` `size:` `date:`、すべて AND）。条件として読めない語はこれまでどおり名前の部分一致
+- **信用できないテキスト（プレビューの中身・書庫の中の名前）に、閉じるまで読む正規表現を使わない**: `<x>[\s\S]*?</x>` は閉じないタグがあると各開始位置から末尾まで読み直して 2 乗になる（200KB で数分固まった）→ `viewers/xml.ts` の `elements()`（`indexOf` で閉じタグを探し、閉じないものが出たら打ち切る）。`/(.*?)(\s+#+)?\s*$/` や `/[. ]+$/` のような末尾合わせも長い空白・ドットの連続で 2 乗 → 手で走査するか長さに上限（`markdown.ts` の `heading()`・`INLINE` の `{0,1000}`、`@shared/archives` の `safeName`）
 - テーマは `styles.css` の CSS 変数だけで切り替える（`:root` = ライト、`:root[data-theme='dark']` = ダーク）。TS 側で色を直書きしない。`win:setTheme` はモード（system / light / dark）をメインへ渡し、`nativeTheme.themeSource` が Mica の色味・キャプションボタン・補助プロセスのメニューをそろえる。アクセント色は Windows の設定色（`--sys-accent`、`win:accent`）
 - **Mica はダークだけ**: `backgroundMaterial: 'mica'` + 透明なページ。枠（タイトルバー行・タブ帯・アドレス行）だけ透け、ナビ・一覧・プレビューは不透明の `--surface`。ライトの Mica は白い面とほぼ見分けられない（枠 `#f2f3f9` 対 `#ffffff`）ので、ライトは常に Mica の既定色（`--mica-solid`）を塗る
 - **最大化中も Mica**（エクスプローラーと同じ。2026-09-23、Electron 44 に上げてから）。Electron 33 は最大化するとフレームレスウィンドウの枠の設定（DWM の glass margins）を外して真っ黒になり、元に戻しても掛け直さなかったので、最大化中は既定色を塗っていた（`html.maximized`、今は無い）。**Electron 44 は最大化中も最大化で起動しても Mica を描く**（実測 `#1E2028`）。元に戻した後の掛け直し（main の `refreshMica()` → 補助プロセスの `mica`＝`DwmExtendFrameIntoClientArea(-1)`）は、44 で要らなくなったか未確認なので残している。補助プロセスが使えなければ `win:mica` → `html.no-mica` で以後ずっと塗る。モニター 2 台で最大化した枠が隣に漏れないか（Electron 33 が枠を外していた理由）は未確認（このマシンは 1 台）。**Mica を確かめるときは「最大化で起動 → 元に戻す → 最大化」まで撮る**
 - **見た目の正本は Windows 11 のエクスプローラー**（2026-09-23 に Claude Design の「新UI」から切り替え。`design/` は旧デザインの記録）。寸法・色は実物を同じ DPI で撮影して画素を測って決める（125% で行送り 30px・選択の帯 26px・12px、ダークの選択 `#333333` / ホバー `#4D4D4D` / 選択中ホバー `#505050`）。値は vault のデザインコンセプトノートにある
 - `attrib` による隠し属性検出は `listDir` 内で stat と並行実行。遅延が問題になったら遅延適用に切り替える。**`attrib.exe` を直接 `execFile` する（cmd.exe を挟まない）。** cmd 経由だと `foo&calc&bar` のようなフォルダ名がコマンドとして実行される
+- **外部プロセスは必ず絶対パスで起動する（`winpaths.ts` の `CMD` / `POWERSHELL` / `WT` / `EXPLORER` / `system32()`）。** 名前だけ（`'wt.exe'`）で `spawn` すると、Windows は子の作業フォルダーを PATH より先に探す: 「ターミナルで開く」が表示中のフォルダーに置かれた `wt.exe` を実行していた（2026-09-25 に実測、R1 で `cwd` 渡しにしたときに入った）。`NoDefaultCurrentDirectoryInExePath` を立てる手は使わない（開いたターミナルに引き継がれ、ユーザーの `cmd` の挙動が変わる）
 - **外部プロセスの呼び出し方**: Windows API で済むものは補助プロセスへ（上記）。PowerShell は補助プロセスが使えないときのフォールバックだけに残っている。PowerShell は `runPowerShell()`（`listing.ts`）経由。stdout を UTF-8 に固定し、エラーレコードを exit 1 に変換している。長いパス列挙は一時ファイル経由（コマンドライン 32K 制限）。**コンソールアプリ（powershell / cmd）を `spawn` するとき `detached: true` を付けない**（コンソールを持てず 60ms で無言終了する。プロパティ画面が初期実装から開いていなかった原因）。GUI アプリ（rundll32 / wt）は付けてよい。fire-and-forget の子には必ず `.on('error')`
 - **一覧の再描画は 3 段階**: `invalidateView()` = 並び・絞り込み・隠し表示・検索ヒット追加（viewCache だけ捨て、行 DOM は使い回す）／ `invalidateChanged(prev)` = `refresh`（同じフォルダーの読み直し）で、項目が変わった行（`rowSig`）・消えた行・フォルダーの行だけ捨てる ／ `invalidate()` = フォルダーを開いたとき・タブ切替（行 DOM を全破棄）。どれも `clampIndices()` で cursor/anchor を範囲内に収める。`load` は `Tab.loadSeq` で古い応答を捨て boolean を返す
 - **`refresh` で行を全部作り直さない。** 全行作り直すとサムネイルのフェードインがやり直しになってちらつく（削除のたびに全部光った）。しかも **Windows がサムネイルを作るためにファイルを読むと最終アクセス日時が変わり、`fs.watch` が発火する**（OneDrive の DNG で 1 枚作るごとに refresh が走り、スクロールするたびずっとちらついた）。キャッシュ済みのサムネイルはフェードさせない（`.thumb-img.instant`）

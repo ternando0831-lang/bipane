@@ -1,0 +1,75 @@
+import './setup-dom'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { renderMarkdown } from '../src/renderer/src/markdown'
+import { elements } from '../src/renderer/src/viewers/xml'
+import { sanitizePrefs, DEFAULT_PREFS } from '../src/renderer/src/prefs'
+import { setLang, t } from '@shared/i18n'
+
+const o = { resolve: () => null, onLink: () => undefined }
+type Stub = { tag: string; children: unknown[]; textContent: string }
+
+test('markdown: headings, closing #s only after a space', () => {
+  const root = renderMarkdown('# C#\n## Title ##\n####### seven', o) as unknown as Stub
+  const [h1, h2, p] = root.children as Stub[]
+  assert.equal(h1.tag, 'h1')
+  assert.equal((h1.children as string[]).join(''), 'C#')
+  assert.equal(h2.tag, 'h2')
+  assert.equal((h2.children as string[]).join(''), 'Title')
+  assert.equal(p.tag, 'p', 'seven #s is not a heading')
+})
+
+test('markdown: crafted files stay fast (they froze the window for seconds before)', () => {
+  const cases = ['# a' + ' '.repeat(200_000) + 'b', '*a '.repeat(80_000), '[a '.repeat(80_000), '>'.repeat(200_000), '`a '.repeat(80_000)]
+  for (const text of cases) {
+    const t0 = performance.now()
+    renderMarkdown(text, o)
+    const ms = performance.now() - t0
+    assert.ok(ms < 1500, `${text.slice(0, 12)}…: ${ms.toFixed(0)} ms`)
+  }
+})
+
+test('xml elements: tags with and without a prefix, self-closing ones, and no look-alikes', () => {
+  const xml = '<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"/></row><rowBreaks/><x:row r="2"></x:row></sheetData>'
+  const rows = [...elements(xml, 'row')]
+  assert.deepEqual(
+    rows.map((r) => [r.tag, r.attrs.trim()]),
+    [
+      ['row', 'r="1"'],
+      ['x:row', 'r="2"']
+    ]
+  )
+  assert.deepEqual(
+    [...elements(rows[0].body, 'c')].map((c) => c.body),
+    ['<v>1</v>', '']
+  )
+})
+
+test('xml elements: unclosed tags end the scan at once', () => {
+  const bad = '<a:p>'.repeat(200_000)
+  const t0 = performance.now()
+  assert.equal([...elements(bad, 'a:p')].length, 0)
+  assert.ok(performance.now() - t0 < 200)
+})
+
+test('prefs: whatever was saved, the result is well-formed', () => {
+  assert.deepEqual(sanitizePrefs(null), DEFAULT_PREFS)
+  const p = sanitizePrefs({ theme: 'purple', startup: 'folder', startupFolder: 42, keymap: { copy: 'Ctrl+C', '../x': 'A', paste: 5 }, features: { tray: false } })
+  assert.equal(p.theme, 'system')
+  assert.equal(p.startup, 'folder')
+  assert.equal(p.startupFolder, '')
+  assert.deepEqual(p.keymap, { copy: 'Ctrl+C' })
+  assert.equal(p.features.tray, false)
+  assert.equal(p.features.palette, true)
+})
+
+test('i18n: a value is put in once (a list named "{n}" stays that)', () => {
+  setLang('en')
+  try {
+    // an English phrase written as a function: substituting again afterwards turned "{n}" into the count
+    const s = t('{query}: {n} 件（Esc で戻る）', { query: '{n}', n: 5 })
+    assert.ok(s.startsWith('{n}: 5'), s)
+  } finally {
+    setLang('ja')
+  }
+})

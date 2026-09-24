@@ -1,24 +1,44 @@
-import { promises as fs, watch as fsWatch, FSWatcher } from 'node:fs'
+import { constants as fsConstants, promises as fs, watch as fsWatch, FSWatcher, type Stats } from 'node:fs'
 import path from 'node:path'
 import { shell, WebContents } from 'electron'
-import type { ConflictPolicy, OpProgress, OpRequest, OpResultItem } from '@shared/types'
+import type { ConflictInfo, ConflictPolicy, OpProgress, OpRequest, OpResultItem } from '@shared/types'
 import { t } from '@shared/i18n'
 import { describeError } from './listing'
 import * as host from './shellhost'
 
-// ---- cancellable jobs (copy / move now; archives and folder sizes reuse this) ----
-const jobs = new Map<string, () => void>()
+// ---- cancellable jobs (copy / move, archives, folder sizes) ----
+interface Job {
+  cancel: () => void
+  /** writes files (copy / move / archives): quitting half-way would leave damaged ones behind */
+  writes: boolean
+}
+const jobs = new Map<string, Job>()
 
 /** Register a cancel hook for `id`; returns the unregister function. */
-export function registerJob(id: string, onCancel: () => void): () => void {
-  jobs.set(id, onCancel)
+export function registerJob(id: string, onCancel: () => void, writes = false): () => void {
+  const job: Job = { cancel: onCancel, writes }
+  jobs.set(id, job)
   return () => {
-    if (jobs.get(id) === onCancel) jobs.delete(id)
+    if (jobs.get(id) === job) jobs.delete(id)
   }
 }
 
 export function cancelOp(id: string): void {
-  jobs.get(id)?.()
+  jobs.get(id)?.cancel()
+}
+
+/** How many jobs are writing files right now. */
+export function writingJobs(): number {
+  let n = 0
+  for (const j of jobs.values()) if (j.writes) n++
+  return n
+}
+
+/** Stop every writing job and wait (up to `timeoutMs`) until each has cleaned up after itself. */
+export async function cancelWritingJobs(timeoutMs: number): Promise<void> {
+  for (const j of jobs.values()) if (j.writes) j.cancel()
+  const until = Date.now() + timeoutMs
+  while (writingJobs() && Date.now() < until) await new Promise((r) => setTimeout(r, 100))
 }
 
 /** Drive roots and UNC share roots: never a valid target for delete. */
@@ -39,11 +59,23 @@ async function pathExists(p: string): Promise<boolean> {
   }
 }
 
-export async function checkConflicts(sources: string[], destDir: string): Promise<string[]> {
+/** The names already taken at `destDir`, with both sides' size and date for the conflict dialog to compare. */
+export async function checkConflicts(sources: string[], destDir: string): Promise<ConflictInfo[]> {
+  const side = (st: Stats): ConflictInfo['src'] => ({ isDir: st.isDirectory(), size: st.isDirectory() ? 0 : st.size, mtime: st.mtimeMs })
   const hits = await Promise.all(
-    sources.map(async (src) => ((await pathExists(path.join(destDir, path.basename(src)))) ? path.basename(src) : null))
+    sources.map(async (src): Promise<ConflictInfo | null> => {
+      const name = path.basename(src)
+      let d: Stats
+      try {
+        d = await fs.lstat(path.join(destDir, name))
+      } catch {
+        return null
+      }
+      const s = await fs.lstat(src).catch(() => null)
+      return { name, src: s ? side(s) : { isDir: false, size: 0, mtime: 0 }, dest: side(d) }
+    })
   )
-  return hits.filter((n): n is string => n !== null)
+  return hits.filter((n): n is ConflictInfo => n !== null)
 }
 
 /** `name (2)`, `name (3)`, … — extension kept for files, untouched for folders. */
@@ -58,19 +90,28 @@ export async function uniqueName(target: string, isDir = false): Promise<string>
   throw new Error(t('一意な名前を作れませんでした'))
 }
 
-async function countFiles(p: string, state?: { cancelled: boolean }): Promise<number> {
+interface Tally {
+  /** files and folders */
+  n: number
+  /** bytes in the files */
+  bytes: number
+}
+
+async function countFiles(p: string, state?: { cancelled: boolean }): Promise<Tally> {
   try {
     const st = await fs.lstat(p)
-    if (!st.isDirectory()) return 1
+    if (!st.isDirectory()) return { n: 1, bytes: st.isSymbolicLink() ? 0 : st.size }
     const kids = await fs.readdir(p)
-    let n = 1
+    const out = { n: 1, bytes: 0 }
     for (const k of kids) {
       if (state?.cancelled) break // a huge tree or a slow share: 中止 must not wait for the count
-      n += await countFiles(path.join(p, k), state)
+      const c = await countFiles(path.join(p, k), state)
+      out.n += c.n
+      out.bytes += c.bytes
     }
-    return n
+    return out
   } catch {
-    return 1
+    return { n: 1, bytes: 0 }
   }
 }
 
@@ -79,19 +120,37 @@ function isInside(child: string, parent: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
 }
 
+/** `src` is newer than `dest` (「新しい方だけ上書き」). FAT keeps times to 2 seconds: closer than that is the same. */
+function isNewer(src: Stats, dest: Stats): boolean {
+  return src.mtimeMs > dest.mtimeMs + 2000
+}
+
 interface Ctx {
   state: { cancelled: boolean }
   policy: ConflictPolicy
-  tick: (n?: number) => void
-  /** items left alone on purpose (links), reported with the failures */
+  /** `n` items finished, `bytes` of them copied */
+  tick: (n?: number, bytes?: number) => void
+  /** bytes of the file being copied so far */
+  partial: (bytes: number) => void
+  /** items left alone on purpose (links) and items that failed, reported at the end */
   notes: string[]
+  /** the folder the operation's names are shown relative to */
+  base: string
+  /** stops the file being copied right now (the helper's copy), while one is */
+  stopCurrent: (() => void) | null
 }
 
 export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
   const state = { cancelled: false }
-  const unregister = registerJob(req.id, () => {
-    state.cancelled = true
-  })
+  let ctx: Ctx | null = null
+  const unregister = registerJob(
+    req.id,
+    () => {
+      state.cancelled = true
+      ctx?.stopCurrent?.() // a big file stops where it is, not when it is done
+    },
+    true
+  )
   const send = (p: Partial<OpProgress>): void => {
     if (!wc.isDestroyed()) wc.send('fs:progress', { id: req.id, done: 0, total: 0, current: '', finished: false, ...p })
   }
@@ -99,28 +158,42 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
   const errors: string[] = []
   try {
     send({ current: t('項目を数えています…') })
-    const counts: number[] = []
+    const counts: Tally[] = []
     for (const s of req.sources) counts.push(await countFiles(s, state))
-    const total = counts.reduce((a, b) => a + b, 0)
+    const total = counts.reduce((a, b) => a + b.n, 0)
+    const bytesTotal = counts.reduce((a, b) => a + b.bytes, 0)
     // targets this operation already produced: two sources with the same name (search hits from different
     // folders) must not land on one another — the second would silently replace the first
     const claimed = new Set<string>()
     let done = 0
+    let bytesDone = 0
+    let bytesCurrent = 0
+    let current = ''
     let lastSent = 0
-    const tick = (n = 1): void => {
-      done += n
-      if (done - lastSent >= 8 || done >= total) {
-        lastSent = done
-        send({ done, total, current: '' })
-      }
+    const report = (force = false): void => {
+      const now = Date.now()
+      if (!force && now - lastSent < 150) return
+      lastSent = now
+      send({ done, total, current, bytesDone: Math.min(bytesDone + bytesCurrent, bytesTotal), bytesTotal })
     }
-    send({ done: 0, total, current: '' })
+    const tick = (n = 1, bytes = 0): void => {
+      done += n
+      bytesDone += bytes
+      bytesCurrent = 0
+      report(done >= total)
+    }
+    const partial = (b: number): void => {
+      bytesCurrent = b
+      report()
+    }
+    report(true)
 
     for (let i = 0; i < req.sources.length; i++) {
       if (state.cancelled) break
       const src = req.sources[i]
       const name = path.basename(src)
-      const base = done
+      current = name
+      const base = { done, bytes: bytesDone }
       try {
         let target = req.targets?.[i] ?? path.join(req.destDir, name)
         const st = await fs.lstat(src)
@@ -134,9 +207,10 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
         }
         let overwrote = false
         let merged = false
+        const there = claimed.has(path.resolve(target).toLowerCase()) ? null : await fs.lstat(target).catch(() => null)
         if (claimed.has(path.resolve(target).toLowerCase())) {
           target = await uniqueName(target, srcIsDir)
-        } else if (await pathExists(target)) {
+        } else if (there) {
           if (req.kind === 'copy' && samePath(target, src)) {
             // copying into its own folder: always make a sibling copy (Explorer's "- コピー")
             target = await uniqueName(target, srcIsDir)
@@ -146,30 +220,36 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
           } else if (req.policy === 'rename') {
             target = await uniqueName(target, srcIsDir)
           } else {
-            // overwrite: a file may replace a file and a folder may merge into a folder, nothing else
-            const tst = await fs.lstat(target)
-            if (tst.isDirectory() !== srcIsDir) throw new Error(t('種類が異なる同名の項目があります'))
+            // overwrite / newer: a file may replace a file and a folder may merge into a folder, nothing else
+            if (there.isDirectory() !== srcIsDir) throw new Error(t('種類が異なる同名の項目があります'))
+            // 新しい方だけ: an older (or the same) file stays; a folder merges and decides file by file
+            if (req.policy === 'newer' && !srcIsDir && !isNewer(st, there)) {
+              results.push({ src, dest: target, overwrote: false, skipped: true })
+              continue
+            }
             overwrote = true
             merged = srcIsDir
           }
         }
         claimed.add(path.resolve(target).toLowerCase())
-        const ctx: Ctx = { state, policy: req.policy, tick, notes: errors }
-        if (req.kind === 'move') await releaseWatches([src], () => moveOne(src, target, ctx, counts[i]))
-        else await copyOne(src, target, ctx, false)
+        ctx = { state, policy: req.policy, tick, partial, notes: errors, base: path.dirname(src), stopCurrent: null }
+        const c = ctx
+        if (req.kind === 'move') await releaseWatches([src], () => moveOne(src, target, c, counts[i]))
+        else await copyOne(src, target, c, false)
         results.push({ src, dest: target, overwrote, skipped: false, ...(merged ? { merged } : {}) })
       } catch (err) {
-        errors.push(`${name}: ${describeError(err)}`)
+        if (!state.cancelled) errors.push(`${name}: ${await explain(err, src)}`)
       } finally {
         // keep the bar honest even when a source failed half-way
-        if (done < base + counts[i]) {
-          done = base + counts[i]
-          lastSent = done
-          send({ done, total, current: '' })
+        if (done < base.done + counts[i].n) {
+          done = base.done + counts[i].n
+          bytesDone = base.bytes + counts[i].bytes
+          bytesCurrent = 0
+          report(true)
         }
       }
     }
-    send({ done, total, current: '', finished: true, cancelled: state.cancelled, results, errors })
+    send({ done, total, current: '', finished: true, cancelled: state.cancelled, results, errors, bytesDone: Math.min(bytesDone, bytesTotal), bytesTotal })
   } catch (err) {
     send({ finished: true, error: describeError(err), results, errors })
   } finally {
@@ -177,16 +257,38 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
   }
 }
 
+/** An item's name for a message: where it is under the operation's folder ("photos\2024\a.jpg"). */
+function display(ctx: Ctx, p: string): string {
+  return path.relative(ctx.base, p) || path.basename(p)
+}
+
+/** What went wrong with `p`, and when a file is in use, which program has it open (Restart Manager). */
+export async function explain(err: unknown, p: string): Promise<string> {
+  const msg = describeError(err)
+  const code = (err as NodeJS.ErrnoException | null)?.code
+  if ((code === 'EBUSY' || code === 'EPERM') && host.available()) {
+    try {
+      const who = await host.call<Array<{ app: string }>>('whoLocks', { paths: [p] }, 5000)
+      const apps = [...new Set(who.map((w) => w.app).filter(Boolean))]
+      if (apps.length) return msg + t('（{apps} が使用中）', { apps: apps.join(t('、')) })
+    } catch {
+      /* no answer: the plain message */
+    }
+  }
+  return msg
+}
+
 /**
  * Copy `src` → `target`. With `deleteAfter` (cross-device or merge move) each file is removed as soon as
  * its copy succeeded and directories are removed only when they end up empty, so a skipped or failed file
- * always survives at its origin. Symlinks / junctions are skipped (never followed).
+ * always survives at its origin. Symlinks / junctions are skipped (never followed). One item that fails is reported
+ * and the rest of the folder carries on (a locked desktop.ini must not end the copy of everything after it).
  */
 async function copyOne(src: string, target: string, ctx: Ctx, deleteAfter: boolean): Promise<void> {
   const st = await fs.lstat(src)
   if (st.isSymbolicLink()) {
     // never followed (a junction loop, or a link into a huge tree); say so instead of reporting a full success
-    ctx.notes.push(t('{name}: シンボリック リンク／ジャンクションはコピーしません', { name: path.basename(src) }))
+    ctx.notes.push(t('{name}: シンボリック リンク／ジャンクションはコピーしません', { name: display(ctx, src) }))
     ctx.tick()
     return
   }
@@ -195,44 +297,111 @@ async function copyOne(src: string, target: string, ctx: Ctx, deleteAfter: boole
     ctx.tick()
     for (const k of await fs.readdir(src)) {
       if (ctx.state.cancelled) return
-      await copyOne(path.join(src, k), path.join(target, k), ctx, deleteAfter)
+      const from = path.join(src, k)
+      try {
+        await copyOne(from, path.join(target, k), ctx, deleteAfter)
+      } catch (err) {
+        if (ctx.state.cancelled) return
+        ctx.notes.push(`${display(ctx, from)}: ${await explain(err, from)}`)
+      }
     }
     if (deleteAfter) await fs.rmdir(src).catch(() => undefined) // stays if anything was skipped
     return
   }
-  const existed = await pathExists(target)
-  if (ctx.policy === 'skip' && existed) {
-    ctx.tick()
+  const existing = await fs.lstat(target).catch(() => null)
+  if (existing && (ctx.policy === 'skip' || (ctx.policy === 'newer' && !isNewer(st, existing)))) {
+    ctx.tick(1, st.size)
     return
   }
   if (deleteAfter) {
     // same device: a rename is instant and atomic
     try {
-      await fs.rename(src, target)
-      ctx.tick()
+      if (existing) await replaceFile(src, target)
+      else await fs.rename(src, target)
+      ctx.tick(1, st.size)
       return
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
     }
   }
-  try {
-    await fs.copyFile(src, target)
-  } catch (err) {
-    if (!existed) await fs.unlink(target).catch(() => undefined) // no half-written leftovers
-    throw err
-  }
+  await copyFileTo(src, target, !!existing, ctx)
   if (deleteAfter) await fs.unlink(src)
-  ctx.tick()
+  ctx.tick(1, st.size)
 }
 
-async function moveOne(src: string, target: string, ctx: Ctx, count: number): Promise<void> {
+/**
+ * One file's bytes. Replacing a file goes through a name beside it and a swap at the end: a cancel or a failure
+ * half-way leaves the file that was there as it was, instead of neither of the two.
+ */
+async function copyFileTo(src: string, target: string, replacing: boolean, ctx: Ctx): Promise<void> {
+  const into = replacing ? `${target}.${process.pid}-${Date.now().toString(36)}.part` : target
+  try {
+    await copyBytes(src, into, ctx)
+    if (replacing) await replaceFile(into, target)
+  } catch (err) {
+    // what this copy wrote (never the file it replaces; nor one that turned up under the name meanwhile)
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') await fs.rm(into, { force: true }).catch(() => undefined)
+    throw err
+  }
+}
+
+/** The helper copies with CopyFileEx (progress, stops mid-file); Node's copyFile when it is not there. */
+async function copyBytes(src: string, dst: string, ctx: Ctx): Promise<void> {
+  if (host.available()) {
+    const run = host.callStream<null>(
+      'copyFile',
+      { src, dst, overwrite: false },
+      (ev) => {
+        const d = (ev as { done?: unknown } | null)?.done
+        if (typeof d === 'number') ctx.partial(d)
+      },
+      'copyCancel'
+    )
+    ctx.stopCurrent = run.cancel
+    try {
+      await run.result
+      return
+    } catch (err) {
+      if (!host.isHostFailure(err)) throw err
+      // the helper went away mid-file: what it wrote is incomplete; start over below
+      await fs.rm(dst, { force: true }).catch(() => undefined)
+    } finally {
+      ctx.stopCurrent = null
+      ctx.partial(0)
+    }
+  }
+  await fs.copyFile(src, dst, fsConstants.COPYFILE_EXCL)
+}
+
+/** Put `from` in place of `to`. A read-only `to` refuses to be replaced: lift that first (Explorer's "replace"
+ *  does the same); if the swap still fails, `to` is left as it was. */
+export async function replaceFile(from: string, to: string): Promise<void> {
+  try {
+    await fs.rename(from, to)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code !== 'EPERM' && code !== 'EACCES') throw err
+    const st = await fs.stat(to)
+    if (st.mode & 0o200) throw err // not the read-only attribute: in use, or no permission
+    await fs.chmod(to, 0o666)
+    try {
+      await fs.rename(from, to)
+    } catch (err2) {
+      await fs.chmod(to, 0o444).catch(() => undefined)
+      throw err2
+    }
+  }
+}
+
+async function moveOne(src: string, target: string, ctx: Ctx, tally: Tally): Promise<void> {
   const st = await fs.lstat(src)
-  const exists = await pathExists(target)
-  if (!exists || !st.isDirectory()) {
+  const existing = await fs.lstat(target).catch(() => null)
+  if (!existing || !st.isDirectory()) {
     // new name, or file over file (rename replaces the target atomically on Windows)
     try {
-      await fs.rename(src, target)
-      ctx.tick(count)
+      if (existing) await replaceFile(src, target)
+      else await fs.rename(src, target)
+      ctx.tick(tally.n, tally.bytes)
       return
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
@@ -253,7 +422,7 @@ async function eachPath(paths: string[], fn: (p: string) => Promise<void>): Prom
       assertDeletable(p)
       await fn(p)
     } catch (err) {
-      errors.push(`${path.basename(p)}: ${describeError(err)}`)
+      errors.push(`${path.basename(p)}: ${await explain(err, p)}`)
     }
   }
   if (errors.length) throw new Error(t('{n} 件を削除できませんでした\n{list}', { n: errors.length, list: errors.slice(0, 8).join('\n') }))

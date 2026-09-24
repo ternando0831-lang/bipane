@@ -5,8 +5,17 @@ import { api } from '../api'
 import { renderMarkdown } from '../markdown'
 import { el, type ViewCtx } from './ctx'
 
-/** The file's text, or null (binary / unreadable) — `ctx` already shows why. */
-async function readText(ctx: ViewCtx, max: number): Promise<{ text: string; truncated: boolean; encoding: string } | null> {
+/** The encoding in the details, when it is not UTF-8. */
+function encodingRow(ctx: ViewCtx, r: { encoding: string }): void {
+  if (r.encoding && r.encoding !== 'UTF-8') ctx.row(t('文字コード'), r.encoding)
+}
+
+/**
+ * The file's text, or null (binary / unreadable) — `ctx` already shows why. `announce` false: a viewer that may still
+ * hand the file on to the plain text view (JSON, notebooks) adds the encoding row itself once it keeps the file —
+ * the text view adds its own, and there would be two.
+ */
+async function readText(ctx: ViewCtx, max: number, announce = true): Promise<{ text: string; truncated: boolean; encoding: string } | null> {
   try {
     const r = await api.fs.readHead(ctx.e.path, max)
     if (!ctx.alive()) return null
@@ -14,7 +23,7 @@ async function readText(ctx: ViewCtx, max: number): Promise<{ text: string; trun
       await ctx.fallback(t('バイナリファイル'))
       return null
     }
-    if (r.encoding && r.encoding !== 'UTF-8') ctx.row(t('文字コード'), r.encoding)
+    if (announce) encodingRow(ctx, r)
     return r
   } catch {
     if (ctx.alive()) ctx.stage.append(el('div', 'pv-empty', t('読み込めませんでした')))
@@ -105,8 +114,20 @@ export async function csv(ctx: ViewCtx): Promise<void> {
 
 // ---------- JSON ----------
 
+/** Whether objects / arrays nest more than `max` levels (walked with a stack of its own, not recursion). */
+function nestedDeeper(value: unknown, max: number): boolean {
+  const stack: Array<[unknown, number]> = [[value, 0]]
+  while (stack.length) {
+    const [v, d] = stack.pop()!
+    if (!v || typeof v !== 'object') continue
+    if (d >= max) return true
+    for (const x of Array.isArray(v) ? v : Object.values(v)) if (x && typeof x === 'object') stack.push([x, d + 1])
+  }
+  return false
+}
+
 export async function json(ctx: ViewCtx): Promise<boolean> {
-  const r = await readText(ctx, 1024 * 1024)
+  const r = await readText(ctx, 1024 * 1024, false)
   if (!r) return true
   let value: unknown
   try {
@@ -115,7 +136,10 @@ export async function json(ctx: ViewCtx): Promise<boolean> {
   } catch {
     return false // JSON with comments, a partial read: plain text
   }
-  const pretty = el('pre', 'pv-text', JSON.stringify(value, null, 2))
+  encodingRow(ctx, r)
+  // indenting grows with the square of the depth ("[[[[…]]]]" of 8 KB became 32 MB) and very deep values overflow
+  // the stack: past a sane depth the text is shown as it is
+  const pretty = el('pre', 'pv-text', nestedDeeper(value, 64) ? r.text : JSON.stringify(value, null, 2))
   const src = source(r.text)
   ctx.stage.append(pretty, src)
   ctx.toggle(pretty, src)
@@ -133,7 +157,7 @@ interface NbCell {
 const joined = (s: string | string[] | undefined): string => (Array.isArray(s) ? s.join('') : (s ?? ''))
 
 export async function notebook(ctx: ViewCtx): Promise<boolean> {
-  const r = await readText(ctx, 1024 * 1024)
+  const r = await readText(ctx, 1024 * 1024, false)
   if (!r) return true
   let nb: { cells?: NbCell[]; metadata?: { kernelspec?: { display_name?: string } } }
   try {
@@ -142,6 +166,7 @@ export async function notebook(ctx: ViewCtx): Promise<boolean> {
   } catch {
     return false
   }
+  encodingRow(ctx, r)
   const cells = Array.isArray(nb.cells) ? nb.cells : []
   if (nb.metadata?.kernelspec?.display_name) ctx.row(t('カーネル'), nb.metadata.kernelspec.display_name)
   ctx.row(t('セル'), String(cells.length))

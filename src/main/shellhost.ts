@@ -11,9 +11,20 @@ import path from 'node:path'
  */
 
 interface Pending {
+  op: string
   resolve: (v: unknown) => void
   reject: (e: Error) => void
   timer: NodeJS.Timeout | null
+  /** progress lines ({"id":n,"ev":…}) before the answer */
+  onEvent?: (ev: unknown) => void
+}
+
+/** Ops that show a modal dialog owned by the app's window: Windows disables the window while it is up. */
+const MODAL_OPS = new Set(['openWith', 'trash', 'menu', 'share'])
+const exitListeners = new Set<(hadModal: boolean) => void>()
+/** The helper went away (crashed, or killed); `hadModal`: a dialog of it that disabled the app's window was up. */
+export function onExit(fn: (hadModal: boolean) => void): void {
+  exitListeners.add(fn)
 }
 
 /** Error from the helper, carrying a Node-style code (ENOENT, EACCES, …) for `describeError`. */
@@ -29,7 +40,8 @@ export class HostError extends Error {
 let child: ChildProcess | null = null
 let ready: Promise<boolean> | null = null
 let seq = 0
-let buf = ''
+/** the start of a line still coming in */
+let parts: string[] = []
 const pending = new Map<number, Pending>()
 /** crash timestamps: three within a minute and the helper stays off for this session */
 const crashes: number[] = []
@@ -42,7 +54,7 @@ function exePath(): string {
 }
 
 function onLine(line: string): void {
-  let m: { id?: number; ok?: boolean; r?: unknown; code?: string; e?: string }
+  let m: { id?: number; ok?: boolean; r?: unknown; code?: string; e?: string; ev?: unknown }
   try {
     m = JSON.parse(line)
   } catch {
@@ -52,6 +64,15 @@ function onLine(line: string): void {
   if (m.id === undefined) return
   const p = pending.get(m.id)
   if (!p) return
+  if (m.ev !== undefined) {
+    // progress of a request still running (copyFile): not its answer
+    try {
+      p.onEvent?.(m.ev)
+    } catch (err) {
+      console.error('[exploreme-shell] event handler', err)
+    }
+    return
+  }
   pending.delete(m.id)
   if (p.timer) clearTimeout(p.timer)
   if (m.ok) p.resolve(m.r)
@@ -77,7 +98,7 @@ function start(): Promise<boolean> {
     }
     const c = spawn(exe, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     child = c
-    buf = ''
+    parts = []
     c.on('error', (err) => {
       console.error('[exploreme-shell] spawn failed', err.message)
       disabled = true
@@ -90,13 +111,25 @@ function start(): Promise<boolean> {
     // per-chunk toString('utf8') would turn into U+FFFD in one random entry of a big listing
     c.stdout?.setEncoding('utf8')
     c.stdout?.on('data', (d: string) => {
-      buf += d
-      let i: number
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i)
-        buf = buf.slice(i + 1)
+      // a big answer (a folder of 100,000 items is one 8 MB line) comes in many chunks: look for the line end in the
+      // new chunk only and join the pieces once, instead of re-joining and re-scanning everything each time
+      let i = d.indexOf('\n')
+      if (i < 0) {
+        parts.push(d)
+        return
+      }
+      let line = parts.length ? parts.join('') + d.slice(0, i) : d.slice(0, i)
+      parts = []
+      for (;;) {
         if (!settled && line.startsWith('{"ready"')) settle(true)
         else onLine(line)
+        const from = i + 1
+        i = d.indexOf('\n', from)
+        if (i < 0) {
+          if (from < d.length) parts.push(d.slice(from))
+          break
+        }
+        line = d.slice(from, i)
       }
     })
     c.on('exit', (code) => {
@@ -104,12 +137,15 @@ function start(): Promise<boolean> {
         child = null
         ready = null
       }
+      let hadModal = false
       for (const [id, p] of pending) {
         if (p.timer) clearTimeout(p.timer)
+        if (MODAL_OPS.has(p.op)) hadModal = true
         p.reject(new HostError('EHOST', `exploreme-shell exited (${code})`))
         pending.delete(id)
       }
       settle(false)
+      for (const fn of exitListeners) fn(hadModal)
       if (quitting) return
       const now = Date.now()
       crashes.push(now)
@@ -162,6 +198,10 @@ export function available(): boolean {
  * Rejects with `HostError('EHOST')` when the helper is unavailable — callers then use their fallback.
  */
 export async function call<T>(op: string, args: Record<string, unknown> = {}, timeoutMs: number | null = 15_000): Promise<T> {
+  return send<T>(op, args, timeoutMs)
+}
+
+async function send<T>(op: string, args: Record<string, unknown>, timeoutMs: number | null, onEvent?: (ev: unknown) => void, onId?: (id: number) => void): Promise<T> {
   if (!(await start()) || !child?.stdin) throw new HostError('EHOST', 'exploreme-shell unavailable')
   const id = ++seq
   return new Promise<T>((resolve, reject) => {
@@ -172,9 +212,28 @@ export async function call<T>(op: string, args: Record<string, unknown> = {}, ti
             pending.delete(id)
             reject(new HostError('ETIMEDOUT', `${op} timed out`))
           }, timeoutMs)
-    pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer })
+    pending.set(id, { op, resolve: resolve as (v: unknown) => void, reject, timer, onEvent })
     child!.stdin!.write(JSON.stringify({ ...args, id, op }) + '\n')
+    onId?.(id)
   })
+}
+
+/**
+ * A request that reports progress on the way (`onEvent`) and can be stopped: `cancel()` sends `cancelOp` with the
+ * request's id as its `target` (e.g. copyFile / copyCancel). No timeout: it runs as long as the work does.
+ */
+export function callStream<T>(op: string, args: Record<string, unknown>, onEvent: (ev: unknown) => void, cancelOp: string): { result: Promise<T>; cancel(): void } {
+  let id: number | null = null
+  let stop = false
+  const cancel = (): void => {
+    stop = true
+    if (id !== null) void send(cancelOp, { target: id }, 5000).catch(() => undefined)
+  }
+  const result = send<T>(op, args, null, onEvent, (n) => {
+    id = n
+    if (stop) cancel() // asked before the request went out
+  })
+  return { result, cancel }
 }
 
 /** The helper could not run the request at all (not an ordinary file-system error): use the fallback. */

@@ -1,7 +1,7 @@
 import type { DriveInfo, QuickPlace } from '@shared/types'
 import { t } from '@shared/i18n'
 import { api } from './api'
-import { HOME_PATH, isInsideOf, isSamePath, joinPath, stubEntry } from './format'
+import { HOME_PATH, isHomePath, isInsideOf, isSamePath, joinPath, stubEntry } from './format'
 import { iconEl } from './icons'
 import { showMenu, type MenuItem } from './menu'
 import { dropEffectFor } from './pane'
@@ -9,7 +9,7 @@ import { confirm, prompt } from './dialog'
 import { settings } from './state'
 import type { TrayPanel } from './tray'
 import { LABEL_COLORS, LABEL_HEX, LABEL_NAME, labelCounts, onLabelsChanged, type LabelColor } from './labels'
-import { deleteWorkspace, onWorkspacesChanged, renameWorkspace, workspaces, workspaceSummary } from './workspaces'
+import { deleteWorkspace, onWorkspacesChanged, renameWorkspace, workspaceNameTaken, workspaces, workspaceSummary } from './workspaces'
 
 const ICON_SPACE = 'M2 4.5h8.5v7H2zM5.5 2.5H14v7h-1.5'
 
@@ -231,6 +231,10 @@ export class Sidebar {
     }
     const list = settings.favorites
     list.forEach((f, i) => {
+      // the pin this row stands for, found again when its menu acts: the list may have been rebuilt meanwhile (a
+      // folder renamed elsewhere remaps every pin), so neither this object nor this position is reliable by then
+      const pinPath = f.path.toLowerCase()
+      const isPin = (x: { path: string }): boolean => x === f || x.path.toLowerCase() === pinPath
       rows.push(
         this.item(f.name, f.path, iconEl(stubEntry(f.path, true, 0, true), 16), {
           folderDrop: true,
@@ -241,7 +245,7 @@ export class Sidebar {
               action: () =>
                 void prompt(t('ピン留めの名前'), f.name).then((n) => {
                   if (!n) return
-                  settings.favorites = settings.favorites.map((x) => (x === f ? { ...x, name: n } : x))
+                  settings.favorites = settings.favorites.map((x) => (isPin(x) ? { ...x, name: n } : x))
                   this.host.listsChanged()
                 })
             },
@@ -250,7 +254,8 @@ export class Sidebar {
               disabled: i === 0,
               action: () => {
                 const a = [...settings.favorites]
-                ;[a[i - 1], a[i]] = [a[i], a[i - 1]]
+                const at = a.findIndex(isPin)
+                if (at > 0) [a[at - 1], a[at]] = [a[at], a[at - 1]]
                 settings.favorites = a
                 this.host.listsChanged()
               }
@@ -260,7 +265,8 @@ export class Sidebar {
               disabled: i === list.length - 1,
               action: () => {
                 const a = [...settings.favorites]
-                ;[a[i + 1], a[i]] = [a[i], a[i + 1]]
+                const at = a.findIndex(isPin)
+                if (at >= 0 && at < a.length - 1) [a[at + 1], a[at]] = [a[at], a[at + 1]]
                 settings.favorites = a
                 this.host.listsChanged()
               }
@@ -269,7 +275,7 @@ export class Sidebar {
             {
               label: t('ピン留めを外す'),
               action: () => {
-                settings.favorites = settings.favorites.filter((x) => x !== f)
+                settings.favorites = settings.favorites.filter((x) => !isPin(x))
                 this.host.listsChanged()
               }
             }
@@ -323,14 +329,16 @@ export class Sidebar {
       rows.push(
         this.actionItem(w.name, icon(ICON_SPACE), () => this.host.openWorkspace(w.id), {
           sub: workspaceSummary(w),
-          title: w.panes.flatMap((p) => p.tabs).join('\n'),
+          title: w.panes.flatMap((p) => p.tabs.map((x) => (isHomePath(x) ? t('ホーム') : x))).join('\n'),
           menu: [
             { label: t('開く'), action: () => this.host.openWorkspace(w.id) },
             { label: t('今のタブで上書き'), action: () => this.host.overwriteWorkspace(w.id) },
             {
               label: t('名前の変更…'),
               action: () =>
-                void prompt(t('ワークスペースの名前'), w.name).then((n) => {
+                void prompt(t('ワークスペースの名前'), w.name, undefined, (v) =>
+                  !v.trim() ? t('名前を入力してください') : workspaceNameTaken(v, w.id) ? t('同じ名前のワークスペースがあります') : null
+                ).then((n) => {
                   if (n?.trim()) renameWorkspace(w.id, n.trim())
                 })
             },

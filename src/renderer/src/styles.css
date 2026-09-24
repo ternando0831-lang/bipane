@@ -634,6 +634,27 @@ body.resizing * {
 .tab .tab-icon {
   flex-shrink: 0;
 }
+/* a tab being dragged: where it would land (a line at the edge), and a tab files are held over */
+.tab.drop-before::before,
+.tab.drop-after::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+.tab.drop-before::before {
+  left: 0;
+}
+.tab.drop-after::after {
+  right: 0;
+}
+.tab.drop-target {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
 .tab:hover:not(.current) {
   background: var(--hover);
 }
@@ -786,6 +807,18 @@ body.resizing * {
   color: var(--ink-3);
   margin: 0 2px;
   font-size: 11px;
+  /* a separator opens the list of folders at that level */
+  padding: 4px 3px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  transition: background var(--t-fast);
+}
+.crumb-sep:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.crumb.drop-target {
+  background: var(--accent-soft);
 }
 .path-input {
   display: none;
@@ -1025,6 +1058,83 @@ body.resizing * {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* グループで表示: a header over each group's rows (Explorer: the name, the count, a rule to the edge) */
+.group-head {
+  position: absolute;
+  top: 2px;
+  left: 6px;
+  right: 6px;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 0 8px 6px;
+  box-sizing: border-box;
+  color: var(--ink);
+  font-weight: 600;
+  cursor: default;
+  will-change: transform;
+}
+.group-head::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  margin-bottom: 7px;
+  background: var(--divider);
+}
+.group-head .gh-count {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+.group-head:hover .gh-label {
+  color: var(--accent-text);
+}
+/* a file's SHA-256, to read and copy */
+.hash-value {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  word-break: break-all;
+  user-select: text;
+}
+/* a Markdown picture left in the cloud (not downloaded for a preview) */
+.md-img-cloud {
+  color: var(--ink-3);
+  font-style: italic;
+}
+/* the conflict dialog: each name with the incoming item and the one already there */
+.conflict-list .conflict-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 4px 0;
+}
+.conflict-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conflict-side {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.conflict-label {
+  min-width: 7em;
+  color: var(--ink-3);
+}
+.conflict-badge {
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11px;
 }
 .row .col-name {
   display: flex;
@@ -1564,6 +1674,11 @@ body.resizing * {
   padding: 24px;
   background: var(--dialog-foot);
   border-top: 1px solid var(--line);
+}
+/* a label stays on one line (新しい方だけ上書き): the buttons share the row by what they say */
+.dialog-buttons .btn {
+  flex: 1 1 auto;
+  white-space: nowrap;
 }
 .dialog-hint {
   margin-top: 6px;
@@ -3076,4 +3191,80 @@ body.resizing * {
 /* the navigation pane's current place: its bar grows in */
 .side-item.current::before {
   animation: grow-y 250ms var(--ease);
+}
+
+/* ---------- Windows' contrast themes (設定 → アクセシビリティ → コントラスト テーマ) ----------
+   The system paints every background with its own colors: selections, the keyboard cursor, drop targets and the
+   current tab — all backgrounds here — would vanish. Draw them with the theme's system colors instead. */
+@media (forced-colors: active) {
+  /* no see-through chrome (Mica): the theme's own background everywhere, the icons in its text color */
+  html,
+  body {
+    background: Canvas;
+  }
+  /* a カラーラベル is its color: keep it (with a ring in the text color so it shows on any background) */
+  .menu-swatch,
+  .side-swatch::before,
+  .row .lbl {
+    forced-color-adjust: none;
+    box-shadow: 0 0 0 1px CanvasText;
+  }
+  .row.selected,
+  .pane:not(.active) .row.selected,
+  .row.selected:hover {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .row.selected .col,
+  .row.selected .sub {
+    color: HighlightText;
+  }
+  .row:hover:not(.selected) {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+  .pane.active .list:focus .row.cursor {
+    outline: 2px solid CanvasText;
+    outline-offset: -2px;
+  }
+  .row.drop-target,
+  .tab.drop-target,
+  .crumb.drop-target,
+  .side-item.drop-target {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .tab.current {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  .tab.drop-before::before,
+  .tab.drop-after::after,
+  .group-head::after {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .marquee {
+    border: 1px solid Highlight;
+  }
+  .menu-item.hover,
+  .pal-item.sel {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .flyout,
+  .dialog,
+  .toast,
+  .pal {
+    border: 1px solid CanvasText;
+  }
+  .toast-bar {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  :focus-visible {
+    outline: 2px solid CanvasText;
+  }
 }

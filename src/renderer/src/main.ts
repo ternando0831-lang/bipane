@@ -4,32 +4,48 @@ import { getLang, t } from '@shared/i18n'
 import './styles.css'
 import { api } from './api'
 import { setWicExts } from '@shared/formats'
+import { loadNewFileTypes } from './newtypes'
 import { isDialogOpen } from './dialog'
 import { copyOrMove, onOpCompleted, onRenamed, setFileHolder, whenOpsIdle } from './ops'
 import { applyColumnStyles, PaneView, type PaneHost } from './pane'
 import { Preview } from './preview'
 import { Sidebar } from './sidebar'
-import { baseName, HOME_PATH, isHomePath, isInsideOf, isSameFolderTransfer, isSamePath, joinPath, normalizePath, parentOf, sameVolume, transferProblem } from './format'
 import {
+  baseName,
+  HOME_PATH,
+  isHomePath,
+  isInsideOf,
+  isSameFolderTransfer,
+  isSamePath,
+  joinPath,
+  normalizePath,
+  parentOf,
+  pathMapper,
+  sameVolume,
+  transferProblem
+} from './format'
+import {
+  FAVORITES_MAX,
   feature,
   isFavorite,
   loadPersisted,
   newTab,
   noteRecent,
   prefsSnapshot,
-  remapPath,
+  remapPaths,
   rememberFolderView,
   savePersisted,
   settings,
   system,
   toggleFavorite,
+  TRAY_MAX,
   type ViewMode
 } from './state'
 import { FEATURE_KEYS, sanitizePatch, sanitizePrefs, type Prefs } from './prefs'
 import { setFormatPrefs } from './format'
 import { EASE, motionOk } from './motion'
 import { actionToast, alert, confirm, infoToast, prompt } from './dialog'
-import { batchLabelChanges, exportLabels, importLabels, onLabelsChanged } from './labels'
+import { allLabeledPaths, batchLabelChanges, exportLabels, importLabels, onLabelsChanged } from './labels'
 import {
   exportWorkspaces,
   findWorkspace,
@@ -88,6 +104,7 @@ function setAccent(c: string): void {
 void api.win.accent().then(setAccent)
 // the pictures this PC's Windows codecs decode (HEIC, camera RAW…): the preview and the icon-view guess use them
 void api.inspect.imageExts().then(setWicExts)
+void loadNewFileTypes() // Windows' 「新規作成」 kinds for the new-item menus
 api.win.onAccent(setAccent)
 // no Mica before 22H2, or when it could not be brought back after a restore (see styles.css): the page paints the
 // fallback color itself
@@ -133,6 +150,7 @@ const host: PaneHost = {
     for (const p of panes) {
       p.invalidateView()
       p.render()
+      if (!p.isHome) void p.ensurePhotoDates(p.tab) // the 撮影日時 column just switched on
     }
     persist()
   },
@@ -141,15 +159,7 @@ const host: PaneHost = {
     listsChanged()
     void pruneRecent()
   },
-  pathRenamed: (from, to) => {
-    remapPath(from, to)
-    for (const p of panes) {
-      p.remapTabs(from, to)
-      p.renameHit(from, to)
-    }
-    listsChanged()
-    void tray.validate()
-  },
+  pathsRenamed: (pairs) => followMoves(pairs),
   toggleFavorite: (p) => doToggleFavorite(p),
   removeRecent: (p) => {
     settings.recent = settings.recent.filter((x) => x !== p)
@@ -157,8 +167,12 @@ const host: PaneHost = {
   },
   trayToggle: (paths) => {
     const r = tray.toggle(paths)
-    if (r === 'added') infoToast(t('仮置きに入れました: {n} 件', { n: paths.length }))
-    else if (r === 'removed') infoToast(t('仮置きから外しました: {n} 件', { n: paths.length }))
+    // what really went in: the tray holds TRAY_MAX, and items already parked are not counted twice
+    if (r.kind === 'added') {
+      if (r.n) infoToast(t('仮置きに入れました: {n} 件', { n: r.n }))
+      if (r.n < paths.filter((p) => !r.had.has(p.toLowerCase())).length)
+        void alert(t('仮置きがいっぱいです'), t('仮置きに入れられるのは {n} 件までです。', { n: TRAY_MAX }))
+    } else if (r.kind === 'removed') infoToast(t('仮置きから外しました: {n} 件', { n: paths.length }))
   },
   places: () => sidebar.placesList,
   navigated: (p, from, to) => void syncOther(p, from, to),
@@ -254,8 +268,13 @@ async function syncOther(p: PaneView, from: string, to: string): Promise<void> {
 
 function doToggleFavorite(p: string): void {
   if (isHomePath(p)) return
-  const on = toggleFavorite(p, baseName(p) || p)
-  infoToast(on ? t('お気に入りに追加: {name}', { name: baseName(p) || p }) : t('お気に入りから削除: {name}', { name: baseName(p) || p }))
+  const r = toggleFavorite(p, baseName(p) || p)
+  const name = baseName(p) || p
+  if (r === 'full') {
+    void alert(t('これ以上ピン留めできません'), t('ピン留めできるのは {n} 件までです。使わなくなったものを外してから追加してください。', { n: FAVORITES_MAX }))
+    return
+  }
+  infoToast(r === 'added' ? t('お気に入りに追加: {name}', { name }) : t('お気に入りから削除: {name}', { name }))
   listsChanged()
 }
 
@@ -279,10 +298,13 @@ function listsChanged(): void {
 
 /** Ctrl+Z / Ctrl+Y: run the journal, then re-list both panes (the change may touch either side). */
 async function doUndo(isRedo: boolean): Promise<void> {
+  // the step may move or bin the file the preview is playing (it would hold it open): let go first, and pick it up
+  // again afterwards when it is still there (nothing undone, or a step about other files)
   preview.releaseMedia()
   const label = isRedo ? await redo() : await undo()
   if (label) infoToast(isRedo ? t('やり直しました: {label}', { label }) : t('元に戻しました: {label}', { label }))
   for (const p of panes) void p.refresh()
+  void preview.resumeIfPresent()
 }
 let homePath = 'C:\\'
 
@@ -495,9 +517,10 @@ commandBar = new CommandBar(document.getElementById('cmdbar')!, {
   openSettings: () => void openSettings()
 })
 
+let storageFullWarned = false
 function persist(): void {
   const prefs = prefsSnapshot()
-  savePersisted({
+  const state = {
     ...prefs,
     panes: panes.map((p) => ({ tabs: p.tabs.map((t) => ({ path: t.path, view: t.view })), active: p.active })),
     activePane: activeIndex,
@@ -510,9 +533,30 @@ function persist(): void {
     tray: settings.tray,
     syncNav: settings.syncNav,
     folderViews: settings.folderViews,
+    folderSorts: settings.folderSorts,
     labels: exportLabels(),
     workspaces: exportWorkspaces()
-  })
+  }
+  if (!savePersisted(state)) {
+    // the page's storage is full (tens of thousands of labels on long paths): without room, nothing — not the tabs,
+    // not a language change — would be saved from here on. Keep the settings and the newest labels / views
+    const views = Object.entries(settings.folderViews)
+    const saved = savePersisted({
+      ...state,
+      labels: state.labels.slice(-3000),
+      folderViews: Object.fromEntries(views.slice(-200)),
+      folderSorts: Object.fromEntries(Object.entries(settings.folderSorts).slice(-200))
+    })
+    if (!storageFullWarned) {
+      storageFullWarned = true
+      void alert(
+        t('設定を保存しきれませんでした'),
+        saved
+          ? t('保存できる量を超えたため、古いカラーラベルとフォルダーごとの表示方法の一部を保存していません。')
+          : t('保存できる量を超えたため、設定を保存できませんでした。')
+      )
+    }
+  }
   publishPrefs(prefs)
 }
 
@@ -563,6 +607,7 @@ async function boot(): Promise<void> {
   settings.tray = saved?.tray ?? []
   settings.syncNav = (saved?.syncNav ?? false) && feature('syncNav')
   settings.folderViews = saved?.folderViews ?? {}
+  settings.folderSorts = saved?.folderSorts ?? {}
   applyListPrefs()
   applyFeatures()
   // a quiet check a little after startup (the first listing matters more); an installed build with a feed only
@@ -618,7 +663,9 @@ async function boot(): Promise<void> {
       const kept = tabs.filter((_, k) => ok[k])
       if (kept.length) {
         valid = kept
-        activeTab = Math.min(Math.max(0, s?.active ?? 0), kept.length - 1)
+        // the tab that was current, found again among those kept (a missing one before it shifts the numbers)
+        const was = kept.indexOf(tabs[s?.active ?? 0])
+        activeTab = was >= 0 ? was : Math.min(Math.max(0, s?.active ?? 0), kept.length - 1)
       }
     }
     panes[i].tabs = valid.map((t) => newTab(t.path, t.view ?? 'details'))
@@ -639,8 +686,9 @@ async function boot(): Promise<void> {
 
 /** `explore-me <path>` from a shell or a second launch: a folder opens in a new tab, a file is revealed. */
 async function openExternalPath(p: string): Promise<void> {
-  // resolve, not stat: a server's share list (`\\server`) is a place to open but has nothing to stat
-  const r = await api.fs.resolve(p, homePath)
+  // resolve, not stat: a server's share list (`\\server`) is a place to open but has nothing to stat. Literally:
+  // Windows hands over the real path, so a folder named "%TEMP%" or "~" is that folder, not what the text expands to
+  const r = await api.fs.resolve(p, homePath, true)
   const pane = active()
   if (r.kind === 'dir') {
     await pane.openTab(r.path)
@@ -711,13 +759,15 @@ const sidebar = new Sidebar(sideEl, {
   pin: (paths) => {
     void Promise.all(paths.map((p) => api.fs.stat(p))).then((stats) => {
       let n = 0
+      let full = false
       stats.forEach((st, i) => {
         if (st?.isDir && !isFavorite(paths[i])) {
-          toggleFavorite(paths[i], baseName(paths[i]))
-          n++
+          if (toggleFavorite(paths[i], baseName(paths[i])) === 'added') n++
+          else full = true
         }
       })
       if (n) infoToast(t('お気に入りに追加: {n} 件', { n }))
+      if (full) void alert(t('これ以上ピン留めできません'), t('ピン留めできるのは {n} 件までです。使わなくなったものを外してから追加してください。', { n: FAVORITES_MAX }))
       listsChanged()
     })
   },
@@ -727,8 +777,9 @@ const sidebar = new Sidebar(sideEl, {
   saveWorkspace: () => void saveCurrentWorkspace(),
   overwriteWorkspace: (id) => {
     const w = findWorkspace(id)
-    if (w) saveWorkspace(w.name, snapshot())
-    infoToast(t('ワークスペースを上書きしました: {name}', { name: w?.name ?? '' }))
+    if (!w) return
+    saveWorkspace(w.name, snapshot(), w.id) // this one, whatever else is called the same
+    infoToast(t('ワークスペースを上書きしました: {name}', { name: w.name }))
   },
   showLabel: (c) => {
     const p = active()
@@ -786,29 +837,42 @@ onLabelsChanged(() => {
   for (const p of panes) if (!p.isHome) p.renderList()
 })
 
+/** Items moved / renamed: tabs, search hits, pins, the tray, labels and workspaces follow — all pairs as one mapping
+ *  (a rotation or a swap of names must not chain), with one save and redraw. */
+function followMoves(pairs: Array<{ from: string; to: string }>): void {
+  if (!pairs.length) return
+  const map = pathMapper(pairs)
+  batchLabelChanges(() => remapPaths(map))
+  for (const p of panes) {
+    p.remapTabs(map)
+    p.renameHits(map)
+  }
+  listsChanged()
+  void tray.validate()
+}
+
+/**
+ * A folder merged into one of the same name: what went over is inside the other folder now, but anything that could
+ * not go (skipped, failed) is still where it was — so only what is really at the new place follows.
+ */
+async function followMerged(src: string, dest: string): Promise<void> {
+  const inside = (p: string): boolean => isInsideOf(p, src) && !isSamePath(p, src)
+  const candidates = [...new Set([...settings.tray, ...settings.favorites.map((f) => f.path), ...allLabeledPaths()].filter(inside))].slice(0, 500)
+  if (!candidates.length) return
+  const map = pathMapper([{ from: src, to: dest }])
+  const moved = await Promise.all(candidates.map(async (p) => ((await api.fs.exists(map(p))) && !(await api.fs.exists(p)) ? p : null)))
+  followMoves(moved.filter((p): p is string => !!p).map((p) => ({ from: p, to: map(p) })))
+}
+
 // pinned, parked and recent paths follow whatever moved them: a drag or paste (and the undo of one), a rename's
 // undo / redo, a batch rename. (The tray drops items it moved itself before this runs: its listener came first.)
 onOpCompleted((r) => {
   if (r.kind !== 'move' || !r.progress.results) return
-  let n = 0
-  // labels follow each item: one save and redraw for the whole move, not one per item
-  batchLabelChanges(() => {
-    for (const x of r.progress.results ?? []) {
-      if (x.skipped || x.merged) continue
-      remapPath(x.src, x.dest)
-      for (const p of panes) {
-        p.remapTabs(x.src, x.dest)
-        p.renameHit(x.src, x.dest)
-      }
-      n++
-    }
-  })
-  if (n) {
-    listsChanged()
-    void tray.validate()
-  }
+  const results = r.progress.results.filter((x) => !x.skipped)
+  followMoves(results.filter((x) => !x.merged).map((x) => ({ from: x.src, to: x.dest })))
+  for (const x of results) if (x.merged) void followMerged(x.src, x.dest)
 })
-onRenamed((from, to) => host.pathRenamed(from, to))
+onRenamed((pairs) => host.pathsRenamed(pairs))
 
 // ---- splitter drag ----
 splitter.addEventListener('mousedown', (e) => {
@@ -849,6 +913,8 @@ window.addEventListener(
   },
   true
 )
+/** Keys a text box uses for editing (comboOf's names): never taken from one by a user shortcut. */
+const TEXT_EDITING = /^Ctrl\+(Shift\+)?(A|C|V|X|Z|Y|Backspace|Delete|←|→|↑|↓|Home|End|Insert)$|^Shift\+(Delete|Insert)$/
 // 設定 → ショートカット: the user's own keys run ahead of every built-in handler (capture on window comes first), and
 // a default key whose command was given another one (or none) stops running it
 window.addEventListener(
@@ -860,8 +926,11 @@ window.addEventListener(
     if (!combo) return
     const el = e.target as HTMLElement
     const inInput = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
-    // a text field keeps its own typing and editing keys: only Ctrl / Alt / F-key combinations are taken there
+    // a text field keeps its own typing and editing keys: only Ctrl / Alt / F-key combinations are taken there, and
+    // of those not the ones that edit text (Ctrl+Backspace deletes a word, Ctrl+Shift+Z redoes typing…) — a
+    // shortcut given one of them must not go up a folder in the middle of typing a name
     if (inInput && !e.ctrlKey && !e.altKey && !/^F\d/.test(combo.split('+').pop() ?? '')) return
+    if (inInput && TEXT_EDITING.test(combo)) return
     const cmds = commandList(commandContext())
     const own = cmds.find((c) => settings.keymap[c.id] && sameCombo(settings.keymap[c.id], combo))
     // a default key given up is only held back in the list: in a text field Ctrl+A / C / V / Z are editing, and

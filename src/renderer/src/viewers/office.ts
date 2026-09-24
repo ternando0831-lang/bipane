@@ -2,7 +2,7 @@
 // zip. It is a look at the content, not a rendering of the layout.
 import { t } from '@shared/i18n'
 import { button, el, type ViewCtx } from './ctx'
-import { attr, find, kid, kids, parseXml, readParts, relationships, relId, tagAttrs, unescapeXml } from './xml'
+import { attr, elements, find, kid, kids, parseXml, readParts, relationships, relId, tagAttrs, unescapeXml } from './xml'
 
 const TEXT_MAX = 300_000
 export const SHEET_ROWS = 200
@@ -24,10 +24,12 @@ export async function docx(ctx: ViewCtx): Promise<void> {
   const doc = parseXml(main.text)
   if (!doc) {
     // too big for DOMParser: the paragraphs' text only
-    for (const m of main.text.matchAll(/<w:p[\s>][\s\S]*?<\/w:p>/g)) {
-      const s = [...m[0].matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((x) => unescapeXml(x[1])).join('')
+    let length = 0 // (the page's textContent, rebuilt for every paragraph, made this quadratic)
+    for (const m of elements(main.text, 'w:p')) {
+      const s = [...m.body.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((x) => unescapeXml(x[1])).join('')
       if (s) page.append(el('p', '', s))
-      if (page.textContent!.length > TEXT_MAX) break
+      length += s.length
+      if (length > TEXT_MAX) break
     }
   } else {
     const headings = headingStyles(parts['word/styles.xml']?.text)
@@ -81,9 +83,9 @@ function headingStyles(styles: string | undefined): Map<string, number> {
   for (let i = 1; i <= 9; i++) map.set(`Heading${i}`, i)
   map.set('Title', 1)
   if (!styles) return map
-  for (const m of styles.matchAll(/<w:style\b[^>]*>[\s\S]*?<\/w:style>/g)) {
-    const id = tagAttrs(m[0].slice(0, m[0].indexOf('>') + 1))['styleId']
-    const name = /<w:name\s+w:val="([^"]*)"/.exec(m[0])?.[1]?.toLowerCase() ?? ''
+  for (const m of elements(styles, 'w:style')) {
+    const id = tagAttrs('<w:style' + m.attrs + '>')['styleId']
+    const name = /<w:name\s+w:val="([^"]*)"/.exec(m.body)?.[1]?.toLowerCase() ?? ''
     const h = /^heading (\d)$/.exec(name)
     if (id && h) map.set(id, Number(h[1]))
     else if (id && name === 'title') map.set(id, 1)
@@ -147,9 +149,14 @@ export function showSheets(ctx: ViewCtx, sheets: Sheet[]): void {
     if (!rows || !rows.length) return void grid.replaceChildren(el('div', 'pv-empty', t('空のシートです')))
     grid.replaceChildren(table(rows))
   }
-  if (sheets.length > 1) sheets.forEach((s, i) => tabs.append(button(s.name, () => void show(i), 'pv-sheet-tab')))
+  // a sheet that cannot be read (the file changed or went away, a damaged part) says so instead of 読み込み中… forever
+  const open = (i: number): void =>
+    void show(i).catch(() => {
+      if (ctx.alive()) grid.replaceChildren(el('div', 'pv-empty', t('読み込めませんでした')))
+    })
+  if (sheets.length > 1) sheets.forEach((s, i) => tabs.append(button(s.name, () => open(i), 'pv-sheet-tab')))
   else tabs.remove()
-  void show(0)
+  open(0)
 }
 
 function colName(i: number): string {
@@ -185,8 +192,8 @@ function table(rows: Array<[number, string[]]>): HTMLTableElement {
 function sharedStrings(xml: string | undefined): string[] {
   const out: string[] = []
   if (!xml) return out
-  for (const m of xml.matchAll(/<(\w+:)?si>([\s\S]*?)<\/(\w+:)?si>/g)) {
-    const body = m[2].replace(/<(\w+:)?rPh\b[\s\S]*?<\/(\w+:)?rPh>/g, '')
+  for (const m of elements(xml, 'si')) {
+    const body = m.body.replace(/<(\w+:)?rPh\b[\s\S]*?<\/(\w+:)?rPh>/g, '')
     let s = ''
     for (const x of body.matchAll(/<(\w+:)?t(?:\s[^>]*)?>([^<]*)<\/(\w+:)?t>/g)) s += x[2]
     out.push(unescapeXml(s))
@@ -237,17 +244,17 @@ function serialDate(v: number, kind: 'date' | 'datetime' | 'time', date1904: boo
 function sheetRows(xml: string, strings: string[], dates: Map<number, 'date' | 'datetime' | 'time'>, date1904: boolean): Array<[number, string[]]> {
   const rows: Array<[number, string[]]> = []
   let last = 0
-  for (const m of xml.matchAll(/<(\w+:)?row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(\w+:)?row>)/g)) {
-    const n = Number(tagAttrs('<r ' + m[2] + '>')['r']) || last + 1
+  for (const m of elements(xml, 'row')) {
+    const n = Number(tagAttrs('<r ' + m.attrs + '>')['r']) || last + 1
     last = n
     const cells: string[] = []
     let col = 0
-    for (const c of (m[3] ?? '').matchAll(/<(\w+:)?c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(\w+:)?c>)/g)) {
-      const a = tagAttrs('<c ' + c[2] + '>')
+    for (const c of elements(m.body, 'c')) {
+      const a = tagAttrs('<c ' + c.attrs + '>')
       const ref = /^([A-Z]+)/.exec(a['r'] ?? '')?.[1]
       if (ref) col = [...ref].reduce((s, ch) => s * 26 + ch.charCodeAt(0) - 64, 0) - 1
       if (col >= SHEET_COLS) continue
-      const inner = c[3] ?? ''
+      const inner = c.body
       const v = /<(\w+:)?v>([^<]*)<\/(\w+:)?v>/.exec(inner)?.[2]
       let s = ''
       switch (a['t']) {
@@ -305,10 +312,10 @@ export async function pptx(ctx: ViewCtx): Promise<void> {
     const xml = slides[name]?.text ?? ''
     const sec = el('section', 'pv-slide')
     sec.append(el('h4', '', t('スライド {n}', { n: i + 1 })))
-    for (const p of xml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g)) {
+    for (const p of elements(xml, 'a:p')) {
       // runs (<a:t>, also with xml:space and other attributes) and line breaks, in order
       let s = ''
-      for (const r of p[1].matchAll(/<a:t(?:\s[^>]*)?>([^<]*)<\/a:t>|<a:br\b[^>]*\/>/g)) s += r[1] === undefined ? '\n' : unescapeXml(r[1])
+      for (const r of p.body.matchAll(/<a:t(?:\s[^>]*)?>([^<]*)<\/a:t>|<a:br\b[^>]*\/>/g)) s += r[1] === undefined ? '\n' : unescapeXml(r[1])
       if (s.trim()) sec.append(el('p', '', s))
     }
     page.append(sec)

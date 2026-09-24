@@ -2,7 +2,7 @@ import type { Entry, FileDetail } from '@shared/types'
 import { t } from '@shared/i18n'
 import { formatKind } from '@shared/formats'
 import { api } from './api'
-import { fileUrl, formatDate, formatSize, parentOf, typeLabel } from './format'
+import { baseName, fileUrl, formatDate, formatSize, parentOf, typeLabel } from './format'
 import { iconEl } from './icons'
 import { folderSize, onSizeUpdate, requestSize } from './dirsize'
 import { renderMarkdown } from './markdown'
@@ -37,7 +37,13 @@ function localTarget(dir: string, href: string): string | null {
   if (!h || h.startsWith('\\\\')) return null
   if (/^[A-Za-z]:\\/.test(h)) return h
   if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return null // some other scheme
-  if (h.startsWith('\\')) return dir.slice(0, 2) + h // root-relative on the document's drive
+  if (h.startsWith('\\')) {
+    // root-relative: the root of the document's drive, or of its share (\\server\share) — never "\\" + the path,
+    // which a document on a share would turn into another server's name ("/attacker/x.png" → \\\attacker\x.png)
+    const share = /^\\\\[^\\]+\\[^\\]+/.exec(dir)
+    if (share) return share[0] + h
+    return /^[A-Za-z]:/.test(dir) ? dir.slice(0, 2) + h : null
+  }
   return dir.endsWith('\\') ? dir + h : dir + '\\' + h
 }
 
@@ -95,7 +101,13 @@ export class Preview {
     if (on) {
       r.hidden = false
       void this.show(this.current, true)
-    } else this.releaseMedia()
+    } else {
+      // hidden (or クイックルック closed): what the file on show still has running stops now — an archive being
+      // listed, a font added to the page, requests to the helper — not when the next file comes along
+      this.releaseMedia()
+      this.seq++
+      this.moveOn()
+    }
     if (!animate || !motionOk() || (mid === null && (wasOpen === on || (!on && r.hidden)))) {
       r.hidden = !on
       r.classList.remove('sliding')
@@ -142,6 +154,15 @@ export class Preview {
     if (!this.released) return
     this.released = false
     void this.show(this.current, true)
+  }
+  /** After an operation that may or may not have touched the file on show (an undo): play it again if it is still
+   *  where it was; if it went away, the list's next cursor change shows what is there now. */
+  async resumeIfPresent(): Promise<void> {
+    const e = this.current
+    if (!this.released || !e) return
+    if (await api.fs.exists(e.path)) {
+      if (this.current === e) this.resumeMedia()
+    }
   }
 
   /** Leave the file on show: cancel what it still has running, undo what it added to the page. */
@@ -357,11 +378,17 @@ export class Preview {
       const r = await api.fs.readHead(e.path, 256 * 1024)
       if (!ctx.alive()) return
       const dir = parentOf(e.path) ?? ''
+      // local pictures load only once their files are known not to be online-only (OneDrive would download each one)
+      const local = new Map<string, string>() // file URL → path
       const rendered = renderMarkdown(r.text, {
+        deferImages: true,
         resolve: (href) => {
           if (/^data:image\//i.test(href)) return href
           const p = localTarget(dir, href)
-          return p ? fileUrl(p) : null // web images are blocked by the CSP anyway; network paths never load
+          if (!p) return null // web images are blocked by the CSP anyway; network paths never load
+          const url = fileUrl(p)
+          local.set(url, p)
+          return url
         },
         onLink: (href) => {
           if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
@@ -378,9 +405,30 @@ export class Preview {
       this.stage.append(rendered, source)
       if (r.truncated) this.stage.append(el('div', 'pv-more', t('… 先頭 256 KB のみ表示')))
       ctx.toggle(rendered, source)
+      void this.loadMarkdownImages(ctx, rendered, local)
     } catch {
       if (ctx.alive()) this.stage.append(el('div', 'pv-empty', t('読み込めませんでした')))
     }
+  }
+
+  /** Give a rendered Markdown's pictures their sources: data: ones at once, files once they are known to be on this
+   *  PC (an online-only one says so instead of being downloaded). */
+  private async loadMarkdownImages(ctx: ViewCtx, root: HTMLElement, local: Map<string, string>): Promise<void> {
+    const imgs = [...root.querySelectorAll<HTMLImageElement>('img[data-src]')]
+    const files = imgs.filter((i) => local.has(i.dataset['src']!))
+    for (const i of imgs) if (!local.has(i.dataset['src']!)) i.src = i.dataset['src']!
+    if (!files.length) return
+    let states: number[]
+    try {
+      states = await api.fs.cloud(files.map((i) => local.get(i.dataset['src']!)!))
+    } catch {
+      return // not known: leave them out
+    }
+    if (!ctx.alive()) return
+    files.forEach((img, k) => {
+      if (states[k] === 1) img.replaceWith(el('span', 'md-img-cloud', t('（クラウドにのみある画像: {name}）', { name: img.alt || baseName(local.get(img.dataset['src']!)!) })))
+      else img.src = img.dataset['src']!
+    })
   }
 
   /** Whatever it is called, text shows as text; anything else gets Windows' thumbnail and details. */

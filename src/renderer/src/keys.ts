@@ -56,6 +56,11 @@ export function keyLabel(id: string, fallback = ''): string {
   return own === undefined ? fallback : own
 }
 
+/** A tooltip with its key: "コピー  Ctrl+C", or the name alone when the command has no key (設定 took it off). */
+export function withKey(label: string, key: string): string {
+  return key ? `${label}  ${key}` : label
+}
+
 /** Same combination, whatever the case of the letters ("ctrl+k" = "Ctrl+K"). */
 export function sameCombo(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase()

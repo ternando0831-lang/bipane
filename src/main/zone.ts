@@ -16,6 +16,9 @@ export async function zoneOf(file: string): Promise<string | null> {
 /**
  * Give each existing file (not folder) the mark. Writing a stream of a missing path would create the file: check.
  * Writing it also moves the file's modified time to now: put back the one the archive gave it.
+ * A read-only file refuses a new stream (EPERM), and an archive can mark any entry read-only (7-Zip applies a tar's
+ * 0444): lift the attribute for the write and put it back, or that entry would come out without the mark — the
+ * way around SmartScreen Explorer itself once had (CVE-2022-41049).
  */
 export async function markFromInternet(zone: string | null, files: string[]): Promise<void> {
   if (!zone) return
@@ -23,8 +26,14 @@ export async function markFromInternet(zone: string | null, files: string[]): Pr
     try {
       const st = await fs.stat(f)
       if (!st.isFile()) continue
-      await fs.writeFile(f + ':Zone.Identifier', zone)
-      await fs.utimes(f, st.atime, st.mtime)
+      const readOnly = !(st.mode & 0o200)
+      if (readOnly) await fs.chmod(f, 0o666)
+      try {
+        await fs.writeFile(f + ':Zone.Identifier', zone)
+        await fs.utimes(f, st.atime, st.mtime)
+      } finally {
+        if (readOnly) await fs.chmod(f, 0o444).catch(() => undefined)
+      }
     } catch {
       /* gone, or a destination without streams */
     }

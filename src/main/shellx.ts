@@ -7,6 +7,7 @@ import type { ClipboardFiles } from '@shared/types'
 import { t } from '@shared/i18n'
 import { runPowerShell } from './listing'
 import * as host from './shellhost'
+import { CMD, EXPLORER, POWERSHELL, system32, WT } from './winpaths'
 
 /** PowerShell single-quoted literal. PowerShell also treats the typographic quotes ‘ ’ ‚ ‛ as single quotes, so
  *  they are doubled too (a name like a’;calc;’ would otherwise break out of the string). */
@@ -37,7 +38,7 @@ export async function openWith(p: string): Promise<void> {
 function openWithRundll(p: string): void {
   // OpenAs_RunDLL takes the raw command-line tail, so no quoting
   detach(
-    spawn('rundll32.exe', ['shell32.dll,OpenAs_RunDLL ' + p], {
+    spawn(system32('rundll32.exe'), ['shell32.dll,OpenAs_RunDLL ' + p], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
@@ -52,8 +53,9 @@ function openWithRundll(p: string): void {
  * is Explore Me itself once it is the default file manager.
  */
 export async function openInExplorer(p: string): Promise<void> {
-  const exe = path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'explorer.exe')
-  detach(spawn(exe, [p], { detached: true, stdio: 'ignore' }), 'explorer')
+  // explorer.exe splits its command line at commas ("C:\2024,Q1" would open two wrong places): always quote the path.
+  // A path cannot contain '"', and explorer takes a trailing backslash inside the quotes as part of the path
+  detach(spawn(EXPLORER, [`"${p}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }), 'explorer')
 }
 
 /**
@@ -80,7 +82,8 @@ async function findCode(): Promise<string | null> {
   ]
   // a portable or custom install found through PATH (…\bin\code.cmd sits next to Code.exe's folder)
   for (const dir of (process.env['PATH'] ?? '').split(';')) {
-    if (/[\\/]bin[\\/]?$/i.test(dir)) candidates.push(path.join(dir, '..', 'Code.exe'))
+    // (a relative PATH entry would resolve against the working directory: not a place to run programs from)
+    if (path.isAbsolute(dir) && /[\\/]bin[\\/]?$/i.test(dir)) candidates.push(path.join(dir, '..', 'Code.exe'))
   }
   for (const c of candidates) {
     if (await fs.stat(c).then((s) => s.isFile(), () => false)) return (codeExe = c)
@@ -145,7 +148,7 @@ async function showPropertiesPs(p: string): Promise<void> {
   const script = `${PS_WINDOW_COUNT}; $sh = New-Object -ComObject Shell.Application; ${getItem}; if ($item -eq $null) { exit 1 }; $item.InvokeVerb('Properties'); Start-Sleep -Milliseconds 1500; $deadline = (Get-Date).AddMinutes(30); while ([W.U]::Count($PID) -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }`
   // NOT `detached`: a console app started with DETACHED_PROCESS has no console and PowerShell exits at once
   detach(
-    spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script], {
+    spawn(POWERSHELL, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script], {
       stdio: 'ignore',
       windowsHide: true
     }),
@@ -156,12 +159,13 @@ async function showPropertiesPs(p: string): Promise<void> {
 export async function openTerminal(dir: string): Promise<void> {
   // Prefer Windows Terminal, fall back to a PowerShell console. The folder never appears on a command line: wt
   // splits its arguments at ';' (a folder named "x;calc" would run calc), and cmd.exe has its own parser — wt
-  // gets it as its working directory ("-d ."), the fallback in an environment variable.
-  const wt = spawn('wt.exe', ['-d', '.'], { cwd: dir, detached: true, stdio: 'ignore', windowsHide: true })
+  // gets it as its working directory ("-d ."), the fallback in an environment variable. Every program by full path:
+  // with that folder as the working directory, a bare "wt.exe" would be looked for in the folder first (winpaths.ts)
+  const wt = spawn(WT, ['-d', '.'], { cwd: dir, detached: true, stdio: 'ignore', windowsHide: true })
   wt.on('error', () => {
     // console apps must not be `detached` (see showProperties); `start` gives PowerShell its own window
     detach(
-      spawn('cmd.exe', ['/d', '/c', 'start', '""', 'powershell.exe', '-NoExit', '-Command', 'Set-Location -LiteralPath $env:EXPLORE_DIR'], {
+      spawn(CMD, ['/d', '/c', 'start', '""', POWERSHELL, '-NoExit', '-Command', 'Set-Location -LiteralPath $env:EXPLORE_DIR'], {
         stdio: 'ignore',
         windowsHide: true,
         env: { ...process.env, EXPLORE_DIR: dir }

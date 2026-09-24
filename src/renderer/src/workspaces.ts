@@ -36,9 +36,10 @@ export function findWorkspace(id: string): Workspace | undefined {
   return list.find((w) => w.id === id)
 }
 
-/** Save under `name`: a workspace of that name is overwritten (same id), otherwise a new one is added. */
-export function saveWorkspace(name: string, snap: Omit<Workspace, 'id' | 'name' | 'at'>): Workspace {
-  const same = list.find((w) => w.name.toLowerCase() === name.toLowerCase())
+/** Save under `name`: the workspace `id` (「今のタブで上書き」), else one of that name, is overwritten (same id);
+ *  otherwise a new one is added. */
+export function saveWorkspace(name: string, snap: Omit<Workspace, 'id' | 'name' | 'at'>, id?: string): Workspace {
+  const same = id ? findWorkspace(id) : list.find((w) => w.name.toLowerCase() === name.toLowerCase())
   const w: Workspace = { ...snap, id: same?.id ?? uid(), name, at: Date.now() }
   if (same) list.splice(list.indexOf(same), 1, w)
   else list.push(w)
@@ -52,11 +53,18 @@ export function touchWorkspace(id: string): void {
   w.at = Date.now()
   changed()
 }
-export function renameWorkspace(id: string, name: string): void {
+/** Names are unique (saving by name finds one): a name another workspace has is refused (false). */
+export function renameWorkspace(id: string, name: string): boolean {
   const w = findWorkspace(id)
-  if (!w) return
+  if (!w || workspaceNameTaken(name, id)) return false
   w.name = name
   changed()
+  return true
+}
+/** Another workspace (not `except`) already has this name. */
+export function workspaceNameTaken(name: string, except?: string): boolean {
+  const n = name.trim().toLowerCase()
+  return list.some((w) => w.id !== except && w.name.toLowerCase() === n)
 }
 export function deleteWorkspace(id: string): void {
   const i = list.findIndex((w) => w.id === id)
@@ -64,18 +72,15 @@ export function deleteWorkspace(id: string): void {
   list.splice(i, 1)
   changed()
 }
-/** Folders inside a workspace follow a rename / move, like pinned folders do. */
-export function remapWorkspaces(from: string, to: string): void {
-  const f = from.toLowerCase()
-  const prefix = f.endsWith('\\') ? f : f + '\\'
+/** Folders inside a workspace follow renames / moves (format.ts `pathMapper`), like pinned folders do. */
+export function remapWorkspaces(map: (p: string) => string): void {
   let any = false
   for (const w of list)
     for (const p of w.panes) {
       p.tabs = p.tabs.map((x) => {
-        const l = x.toLowerCase()
-        if (l === f) return (any = true), to
-        if (l.startsWith(prefix)) return (any = true), to.replace(/\\$/, '') + '\\' + x.slice(prefix.length)
-        return x
+        const y = map(x)
+        if (y !== x) any = true
+        return y
       })
     }
   if (any) changed()

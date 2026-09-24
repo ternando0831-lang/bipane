@@ -17,6 +17,8 @@ export interface Entry {
   system: boolean
   /** OneDrive / cloud-files state: 0 not a cloud file, 1 online-only, 2 available locally, 3 always keep. */
   cloud: CloudState
+  /** 撮影日時 (ms) of a picture / video; 0 none; absent until asked for (the column shown, or sorted by it) */
+  taken?: number
 }
 
 export type CloudState = 0 | 1 | 2 | 3
@@ -62,7 +64,35 @@ export interface RecentFile {
   ext: string
 }
 
-export type ConflictPolicy = 'overwrite' | 'skip' | 'rename'
+/** 'newer': replace only what is older than the incoming item (files; folders merge), keep the rest */
+export type ConflictPolicy = 'overwrite' | 'skip' | 'rename' | 'newer'
+
+/** One name taken at the destination: the incoming item and the one already there, for the conflict dialog. */
+export interface ConflictInfo {
+  name: string
+  src: { isDir: boolean; size: number; mtime: number }
+  dest: { isDir: boolean; size: number; mtime: number }
+}
+
+/** Put back from the recycle bin (undo of a delete): each path back where it was, or why not. */
+export interface RestoreResult {
+  restored: string[]
+  /** not in the recycle bin any more (emptied, or restored by hand) */
+  missing: string[]
+  /** something of that name is at the original place now: left in the bin */
+  blocked: string[]
+  /** found, but Windows' restore did not bring it back (no permission, the bin's drive refused) */
+  failed: string[]
+}
+
+/** A kind of file Explorer's 「新規作成」 offers (Windows' ShellNew registrations). */
+export interface NewFileType {
+  ext: string
+  /** the kind as the menu shows it ("圧縮 (zip 形式) フォルダー") */
+  name: string
+  /** the name a new one gets, without the extension ("新しい圧縮された (ZIP) フォルダー"), when Windows has one */
+  itemName?: string
+}
 
 export interface OpRequest {
   id: string
@@ -96,6 +126,9 @@ export interface OpProgress {
   errors?: string[]
   cancelled?: boolean
   results?: OpResultItem[]
+  /** copy / move: bytes so far and in all (a single big file moves the bar too); absent for archives */
+  bytesDone?: number
+  bytesTotal?: number
 }
 
 export interface SearchRequest {
@@ -219,8 +252,9 @@ export interface ExeInfo {
     originalName: string | null
   }
   pe?: { machine: string; subsystem: 'gui' | 'console' | 'native' | 'efi' | null; dotnet: boolean }
-  /** status: valid / none / untrusted / expired / revoked / bad / error:XXXXXXXX */
-  signature: { status: string; signer: string | null; via: 'embedded' | 'catalog' | null }
+  /** status: valid / none / untrusted / expired / revoked / bad / error:XXXXXXXX, or skipped (not checked: too big to
+   *  read for a preview, `reason` 'size' or 'network') */
+  signature: { status: string; signer: string | null; via: 'embedded' | 'catalog' | null; reason?: 'size' | 'network' }
 }
 
 export interface CertInfo {
@@ -239,7 +273,8 @@ export interface CertInfo {
 export interface ShortcutInfo {
   target: string
   args: string
-  exists: boolean
+  /** null: not looked at (a network target: looking would make Windows sign in to that server) */
+  exists: boolean | null
   isDir: boolean
 }
 
@@ -314,8 +349,9 @@ export interface ExploreApi {
     listNames(dir: string): Promise<Array<{ name: string; isDir: boolean; hidden?: boolean }>>
     /** Visible subfolder names of `dir` (navigation tree), sorted. */
     subdirs(dir: string): Promise<string[]>
-    /** Expand %ENV%, ~, relative segments against `base`; say what the result is. */
-    resolve(input: string, base: string): Promise<{ path: string; kind: 'dir' | 'file' | 'missing' | 'denied' }>
+    /** Expand %ENV%, ~, relative segments against `base`; say what the result is. `literal`: a path from Windows (the
+     *  command line): no %ENV% / ~ expansion, a folder may really be called that */
+    resolve(input: string, base: string, literal?: boolean): Promise<{ path: string; kind: 'dir' | 'file' | 'missing' | 'denied' }>
     /** First `maxBytes` of a file as text (UTF-8 / UTF-16 BOM / Shift_JIS auto-detected). */
     readHead(path: string, maxBytes: number): Promise<{ text: string; truncated: boolean; binary: boolean; encoding: string }>
     mkdir(path: string): Promise<void>
@@ -323,8 +359,20 @@ export interface ExploreApi {
     rename(from: string, to: string): Promise<void>
     /** false = the user cancelled Windows' own confirmation (e.g. too big for the recycle bin); not an error */
     trash(paths: string[]): Promise<boolean>
+    /** Undo of `trash`: put these back from the recycle bin (`since` = when they were sent there, ms) */
+    restoreTrash(items: Array<{ path: string; since: number }>): Promise<RestoreResult>
     remove(paths: string[]): Promise<void>
-    checkConflicts(sources: string[], destDir: string): Promise<string[]>
+    checkConflicts(sources: string[], destDir: string): Promise<ConflictInfo[]>
+    /** Online-only (1) or not (0) for each path, from its attributes alone (reads nothing); at most 2000 */
+    cloud(paths: string[]): Promise<CloudState[]>
+    /** SHA-256 of a file (hex); cancel with `fs.cancel(id)` (rejects then) */
+    hash(req: { id: string; path: string }): Promise<string>
+    /** The kinds of file Explorer's 「新規作成」 offers on this PC */
+    newFileTypes(): Promise<NewFileType[]>
+    /** Create a new file of that kind at `path` (Windows' template for it); rejects when `path` exists */
+    createFromTemplate(ext: string, path: string): Promise<void>
+    /** 撮影日時 (System.Photo.DateTaken, ms) per path, 0 when there is none; online-only files are not read */
+    photoDates(paths: string[]): Promise<number[]>
     run(req: OpRequest): Promise<void>
     cancel(id: string): Promise<void>
     watch(path: string): Promise<void>

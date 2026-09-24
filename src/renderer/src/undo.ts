@@ -1,22 +1,28 @@
 import { t } from '@shared/i18n'
 import { api } from './api'
 import { alert, confirm } from './dialog'
-import { baseName, uid } from './format'
+import { baseName, isInsideOf, uid } from './format'
+import { forgetLabels, setLabel, type LabelColor } from './labels'
 import { onOpCompleted, renameAll, runRequest, trashSilently } from './ops'
 
 /**
  * Undo journal (Ctrl+Z / Ctrl+Y). Entries describe what happened so it can be reversed:
- * moves go back, copies and creations go to the recycle bin, renames are renamed back.
- * The recycle bin itself is not undoable (no restore API), so `trash` never journals.
+ * moves go back, copies and creations go to the recycle bin, renames are renamed back, and what went to the recycle
+ * bin comes back out of it (the helper finds each item there by where it came from and when it went, and has Windows
+ * restore it — Explorer's Ctrl+Z after a delete).
  */
 type Moved = Array<{ from: string; to: string; overwrote: boolean; merged?: boolean }>
 export type UndoEntry =
   | { kind: 'move'; items: Moved; label: string }
   | { kind: 'copy'; items: Moved; label: string }
   | { kind: 'rename'; items: Array<{ from: string; to: string }>; label: string }
-  | { kind: 'create'; path: string; isDir: boolean; label: string }
+  /** `at` / `size`: when it was made and its size then — a file changed since (edited, saved over) is not binned
+   *  without asking */
+  | { kind: 'create'; path: string; isDir: boolean; label: string; at?: number; size?: number; template?: string }
   /** a zip made / a folder extracted: undo bins it, redo runs the archiver again (it may land on a new name) */
   | { kind: 'archive'; path: string; isDir: boolean; label: string; again: () => Promise<string | null> }
+  /** sent to the recycle bin at `since`; `labels`: the カラーラベル they (and what is inside them) had */
+  | { kind: 'trash'; paths: string[]; since: number; labels: Array<[string, LabelColor]>; label: string }
 
 const LIMIT = 50
 const undoStack: UndoEntry[] = []
@@ -96,9 +102,10 @@ async function missingOf(paths: string[]): Promise<Set<string>> {
 }
 
 /** Bin something this app created (a new folder / file / zip / extracted folder), asking first when a folder has
- *  content: the user may have put their own files in it since. */
-async function binCreated(path: string, isDir: boolean, mustAsk: boolean): Promise<Outcome> {
-  if (!(await api.fs.exists(path))) {
+ *  content, or a new file was changed since it was made (`at`): the user may have put their own work in it since. */
+async function binCreated(path: string, isDir: boolean, mustAsk: boolean, at?: number, size = 0): Promise<Outcome> {
+  const st = await api.fs.stat(path)
+  if (!st) {
     await alert(t('元に戻せませんでした'), t('作成した項目が見つかりません'))
     return 'gone'
   }
@@ -107,7 +114,30 @@ async function binCreated(path: string, isDir: boolean, mustAsk: boolean): Promi
     if (listing.entries.length && !(await confirm(t('フォルダーは空ではありません'), t('{name} の中身ごとごみ箱に移動しますか？', { name: baseName(path) }), t('ごみ箱へ'), true)))
       return 'cancelled'
   }
+  if (!isDir && at !== undefined && (st.size !== size || st.mtime > at + 2000)) {
+    if (!(await confirm(t('ファイルは作成後に変更されています'), t('{name} をごみ箱に移動しますか？', { name: baseName(path) }), t('ごみ箱へ'), true))) return 'cancelled'
+  }
   return (await trashSilently([path])) ? 'done' : 'cancelled'
+}
+
+/** Undo of a delete: out of the recycle bin, back where they were; their labels come back with them. */
+async function restoreTrashed(e: Extract<UndoEntry, { kind: 'trash' }>): Promise<Outcome> {
+  const r = await api.fs.restoreTrash(e.paths.map((p) => ({ path: p, since: e.since })))
+  const notes: string[] = []
+  if (r.blocked.length) notes.push(t('元の場所に同じ名前の項目があるため {n} 件は戻していません', { n: r.blocked.length }))
+  if (r.missing.length) notes.push(t('ごみ箱に見つからないため {n} 件は戻せません', { n: r.missing.length }))
+  if (r.failed?.length) notes.push(t('ごみ箱から戻せなかった項目が {n} 件あります', { n: r.failed.length }))
+  if (!r.restored.length) {
+    await alert(t('元に戻せませんでした'), notes.join('\n') || t('ごみ箱に見つかりません'))
+    return 'gone'
+  }
+  const back = e.labels.filter(([p]) => r.restored.some((x) => isInsideOf(p, x)))
+  for (const [p, color] of back) setLabel([p], color)
+  if (notes.length) void alert(t('元に戻しました'), notes.join('\n'))
+  // what the redo sends to the bin again
+  e.paths = r.restored
+  e.labels = back
+  return 'done'
 }
 
 async function reverse(e: UndoEntry): Promise<Outcome> {
@@ -129,8 +159,11 @@ async function reverse(e: UndoEntry): Promise<Outcome> {
       )
       if (r.error || r.cancelled) return 'cancelled'
       const notes: string[] = []
-      const blocked = r.results?.filter((x) => x.skipped).length ?? 0
+      const blockedPaths = new Set((r.results ?? []).filter((x) => x.skipped).map((x) => x.src.toLowerCase()))
+      const blocked = blockedPaths.size
       if (blocked) notes.push(t('元の場所に同じ名前の項目があるため {n} 件は戻していません', { n: blocked }))
+      // those stay where they were moved to: the entry (and a redo) is about the rest
+      if (blocked) e.items = e.items.filter((i) => i.merged || !blockedPaths.has(i.to.toLowerCase()))
       const overwrote = e.items.filter((i) => i.overwrote && !i.merged).length
       if (overwrote) notes.push(t('上書きされていた {n} 件の元のファイルは戻せません', { n: overwrote }))
       if (merged.length) notes.push(t('既存のフォルダーと統合した {n} 件は移動先に残しました', { n: merged.length }))
@@ -151,15 +184,37 @@ async function reverse(e: UndoEntry): Promise<Outcome> {
       return 'done'
     }
     case 'create':
-      return binCreated(e.path, e.isDir, true)
+      return binCreated(e.path, e.isDir, true, e.at, e.size)
     case 'archive':
       return binCreated(e.path, e.isDir, true)
-    case 'rename':
-      return renameSteps(
-        e.items.map((i) => ({ from: i.to, to: i.from })),
-        t('元に戻せませんでした')
-      )
+    case 'trash':
+      return restoreTrashed(e)
+    case 'rename': {
+      const back = e.items.map((i) => ({ from: i.to, to: i.from }))
+      const stale = await renameStale(back)
+      if (stale) {
+        await alert(t('元に戻せませんでした'), stale)
+        return 'gone'
+      }
+      return renameSteps(back, t('元に戻せませんでした'))
+    }
   }
+}
+
+/**
+ * Why these renames can no longer be done at all (null when they can): the items are gone, or another item has taken
+ * a name meanwhile. Such an entry is dropped — kept, it would fail the same way on every Ctrl+Z and hide every step
+ * before it. (A file in use is a reason to try again later, not this.)
+ */
+async function renameStale(pairs: Array<{ from: string; to: string }>): Promise<string | null> {
+  const froms = new Set(pairs.map((p) => p.from.toLowerCase()))
+  const missing = await missingOf(pairs.map((p) => p.from))
+  if (missing.size === pairs.length) return t('名前を変更した項目が見つかりません')
+  for (const p of pairs) {
+    if (froms.has(p.to.toLowerCase()) || p.to.toLowerCase() === p.from.toLowerCase()) continue // part of a rotation
+    if (await api.fs.exists(p.to)) return t('「{name}」という名前は別の項目が使っています', { name: baseName(p.to) })
+  }
+  return null
 }
 
 async function forward(e: UndoEntry): Promise<Outcome> {
@@ -173,12 +228,35 @@ async function forward(e: UndoEntry): Promise<Outcome> {
         t('やり直す: {label}', { label: e.label }),
         false
       )
-      return !r.error && !r.cancelled ? 'done' : 'cancelled'
+      if (r.error || r.cancelled) return 'cancelled'
+      // something of that name was there by now and was left alone: it is not this app's, and the next undo must
+      // not bin (or move away) what the redo did not put there
+      const skipped = new Set((r.results ?? []).filter((x) => x.skipped).map((x) => x.src.toLowerCase()))
+      if (skipped.size) {
+        e.items = e.items.filter((i) => i.merged || !skipped.has(i.from.toLowerCase()))
+        void alert(t('やり直しました'), t('同じ名前の項目が既にあるため {n} 件はやり直していません', { n: skipped.size }))
+      }
+      return e.items.some((i) => !i.merged) ? 'done' : 'gone'
+    }
+    case 'trash': {
+      const live = (await Promise.all(e.paths.map(async (p) => ((await api.fs.exists(p)) ? p : null)))).filter((p): p is string => !!p)
+      if (!live.length) return 'gone'
+      const since = Date.now()
+      if (!(await trashSilently(live))) return 'cancelled'
+      forgetLabels(live)
+      e.paths = live
+      e.since = since
+      return 'done'
     }
     case 'create': {
       try {
         if (e.isDir) await api.fs.mkdir(e.path)
+        else if (e.template) await api.fs.createFromTemplate(e.template, e.path)
         else await api.fs.createFile(e.path)
+        if (!e.isDir) {
+          e.at = Date.now()
+          e.size = (await api.fs.stat(e.path))?.size ?? 0
+        }
         return 'done'
       } catch (err) {
         await alert(t('やり直せませんでした'), (err as Error).message)

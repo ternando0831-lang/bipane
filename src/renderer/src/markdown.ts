@@ -8,6 +8,8 @@
 export interface MarkdownOptions {
   /** URL to load an image from (relative ones against the document's folder), or null to leave it out */
   resolve(href: string): string | null
+  /** the images' URLs go into `data-src` instead of `src` (nothing loads): the caller checks them first */
+  deferImages?: boolean
   /** a link was clicked (in-page `#anchor` links are handled here and never reach this) */
   onLink(href: string): void
 }
@@ -30,8 +32,29 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 
 // `_` emphasis only at word edges (snake_case_name stays plain, as in CommonMark); `*` works anywhere
 // groups: 1-2 code, 3-4 image, 5-6 link, 7 <autolink>, 8 **strong**, 9 __strong__, 10 *em*, 11 _em_, 12 ~~strike~~, 13 bare URL
+// Every span has a length limit: an opening mark that is never closed would otherwise be looked up to the end of
+// the paragraph from each of its places — a file of "*a " repeated froze the window for seconds (quadratic).
 const INLINE =
-  /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|<(https?:\/\/[^>\s]+)>|\*\*(?=\S)([\s\S]*?\S)\*\*|(?<![\p{L}\p{N}_])__(?=\S)([\s\S]*?\S)__(?![\p{L}\p{N}_])|\*(?=\S)([\s\S]*?\S)\*|(?<![\p{L}\p{N}_])_(?=\S)([\s\S]*?\S)_(?![\p{L}\p{N}_])|~~(?=\S)([\s\S]*?\S)~~|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'")\]])/gu
+  /(`+)([^`]|[^`][\s\S]{0,2000}?[^`])\1(?!`)|!\[([^\]]{0,1000})\]\(([^)\s]{1,2048})(?:\s+"[^"]{0,1000}")?\)|\[([^\]]{1,1000})\]\(([^)\s]{1,2048})(?:\s+"[^"]{0,1000}")?\)|<(https?:\/\/[^>\s]{1,2048})>|\*\*(?=\S)([\s\S]{0,1000}?\S)\*\*|(?<![\p{L}\p{N}_])__(?=\S)([\s\S]{0,1000}?\S)__(?![\p{L}\p{N}_])|\*(?=\S)([\s\S]{0,1000}?\S)\*|(?<![\p{L}\p{N}_])_(?=\S)([\s\S]{0,1000}?\S)_(?![\p{L}\p{N}_])|~~(?=\S)([\s\S]{0,1000}?\S)~~|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'")\]])/gu
+
+/** Block quotes and lists nest at most this deep; deeper levels read as the deepest (a line of ">>>>…" re-read the
+ *  rest of itself once per level). */
+const MAX_NEST = 16
+
+/** An ATX heading "## text ##": its level and text, or null. Scanned by hand: the regex for it
+ *  (`(.*?)(?:\s+#+)?\s*$`) took 40 seconds on one long line of spaces. Closing #s need a space before them:
+ *  "# C#" keeps its #. */
+function heading(line: string): { level: number; text: string } | null {
+  let n = 0
+  while (n < line.length && n < 7 && line[n] === '#') n++
+  if (n === 0 || n > 6) return null
+  if (n < line.length && line[n] !== ' ' && line[n] !== '\t') return null
+  let text = line.slice(n).trim()
+  let j = text.length
+  while (j > 0 && text[j - 1] === '#') j--
+  if (j < text.length && (j === 0 || text[j - 1] === ' ' || text[j - 1] === '\t')) text = text.slice(0, j).trimEnd()
+  return { level: n, text }
+}
 
 function inline(text: string, into: HTMLElement, o: MarkdownOptions): void {
   let last = 0
@@ -44,7 +67,9 @@ function inline(text: string, into: HTMLElement, o: MarkdownOptions): void {
       if (src) {
         const img = el('img', 'md-img')
         img.alt = m[3]
-        img.src = src
+        // (setting src starts the load at once, even before the image is in the page)
+        if (o.deferImages) img.dataset['src'] = src
+        else img.src = src
         into.append(img)
       } else if (m[3]) into.append(`[${m[3]}]`)
     } else if (m[5] !== undefined) into.append(link(m[5], m[6], o))
@@ -102,7 +127,7 @@ interface ListItem {
   task: 'none' | 'todo' | 'done'
 }
 
-export function renderMarkdown(src: string, o: MarkdownOptions): HTMLElement {
+export function renderMarkdown(src: string, o: MarkdownOptions, depth = 0): HTMLElement {
   const root = el('div', 'md')
   const lines = src.replace(/\r\n?/g, '\n').split('\n')
   let i = 0
@@ -133,12 +158,11 @@ export function renderMarkdown(src: string, o: MarkdownOptions): HTMLElement {
       root.append(pre)
       continue
     }
-    // closing #s need a space before them: "# C#" keeps its #
-    const h = line.match(/^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/)
+    const h = heading(line)
     if (h) {
       flushPara()
-      const hx = el(`h${h[1].length}` as 'h1', 'md-h')
-      inline(h[2], hx, o)
+      const hx = el(`h${h.level}` as 'h1', 'md-h')
+      inline(h.text, hx, o)
       hx.dataset['anchor'] = slug(hx.textContent ?? '')
       root.append(hx)
       i++
@@ -150,12 +174,12 @@ export function renderMarkdown(src: string, o: MarkdownOptions): HTMLElement {
       i++
       continue
     }
-    if (/^\s*>/.test(line)) {
+    if (/^\s*>/.test(line) && depth < MAX_NEST) {
       flushPara()
       const body: string[] = []
       while (i < lines.length && /^\s*>/.test(lines[i])) body.push(lines[i++].replace(/^\s*>\s?/, ''))
       const q = el('blockquote', 'md-quote')
-      q.append(renderMarkdown(body.join('\n'), o))
+      q.append(renderMarkdown(body.join('\n'), o, depth + 1))
       root.append(q)
       continue
     }
@@ -219,7 +243,8 @@ export function renderMarkdown(src: string, o: MarkdownOptions): HTMLElement {
           break
         }
         items.push({
-          indent: m[1].replace(/\t/g, '  ').length,
+          // (levels past MAX_NEST share the deepest one: every new level is a nested call)
+          indent: Math.min(m[1].replace(/\t/g, '  ').length, MAX_NEST * 2),
           ordered: /\d/.test(m[2]),
           start: /\d/.test(m[2]) ? parseInt(m[2], 10) : 1,
           text: m[4],

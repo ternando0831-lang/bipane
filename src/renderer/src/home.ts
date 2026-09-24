@@ -155,7 +155,7 @@ export class HomeView {
     const driveCards = drives.map((d) =>
       this.card({
         label: `${d.label} (${d.path.slice(0, 2)})`,
-        sub: d.total ? `空き ${formatSize(d.free)} / ${formatSize(d.total)}` : undefined,
+        sub: d.total ? t('空き {free} / {total}', { free: formatSize(d.free), total: formatSize(d.total) }) : undefined,
         path: d.path,
         isDir: true,
         icon: iconEl(stubEntry(d.path, true, 0, true), 32),

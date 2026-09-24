@@ -1,7 +1,8 @@
 import { t, type LangSetting } from '@shared/i18n'
 import type { Entry } from '@shared/types'
 import { isPictureOrVideo } from '@shared/formats'
-import type { SortKey } from './format'
+import type { PathMap, SortKey } from './format'
+import type { GroupBy } from './groups'
 import { uid } from './format'
 import { langSetting } from './lang'
 import { DEFAULT_PREFS, PREF_KEYS, sanitizePrefs, type FeatureKey, type Prefs } from './prefs'
@@ -30,6 +31,8 @@ export interface Tab {
   filter: string
   sortKey: SortKey
   sortAsc: boolean
+  /** グループで表示: items under headers by this property (null: one plain list) */
+  group: GroupKey | null
   selected: Set<string>
   cursor: number
   anchor: number
@@ -75,6 +78,7 @@ export function newTab(path: string, view: ViewMode = 'details'): Tab {
     filter: '',
     sortKey: 'name',
     sortAsc: true,
+    group: null,
     selected: new Set(),
     cursor: -1,
     anchor: -1,
@@ -107,6 +111,41 @@ export function rememberFolderView(path: string, mode: ViewMode): void {
   for (let i = 0; i < keys.length - FOLDER_VIEWS_MAX; i++) delete settings.folderViews[keys[i]]
 }
 
+// ---- per-folder sort order and grouping (Explorer keeps them per folder too) ----
+/** グループで表示: by what */
+export type GroupKey = GroupBy
+export const GROUP_KEYS: GroupKey[] = ['name', 'mtime', 'ext', 'size', 'taken']
+export interface FolderSort {
+  key: SortKey
+  asc: boolean
+  group?: GroupKey | null
+}
+const SORT_KEYS_ALL: SortKey[] = ['name', 'ext', 'size', 'mtime', 'birthtime', 'attrs', 'taken']
+/** How to sort / group `path` when it is opened: what the user last chose there, else by name and ungrouped
+ *  (Explorer's default for a folder never touched). */
+export function sortForFolder(path: string): FolderSort {
+  return settings.folderSorts[path.toLowerCase()] ?? { key: 'name', asc: true, group: null }
+}
+/** Remember the user's sort / grouping for this folder (the default — by name, ungrouped — is not kept). */
+export function rememberFolderSort(path: string, key: SortKey, asc: boolean, group: GroupKey | null): void {
+  const k = path.toLowerCase()
+  delete settings.folderSorts[k]
+  if (key !== 'name' || !asc || group) settings.folderSorts[k] = group ? { key, asc, group } : { key, asc }
+  const keys = Object.keys(settings.folderSorts)
+  for (let i = 0; i < keys.length - FOLDER_VIEWS_MAX; i++) delete settings.folderSorts[keys[i]]
+}
+function sanitizeFolderSorts(v: unknown): Record<string, FolderSort> {
+  const out: Record<string, FolderSort> = {}
+  if (!v || typeof v !== 'object') return out
+  for (const [k, s] of Object.entries(v as Record<string, unknown>).slice(-FOLDER_VIEWS_MAX)) {
+    const x = s as Partial<FolderSort> | null
+    if (!k || !x || !SORT_KEYS_ALL.includes(x.key as SortKey) || typeof x.asc !== 'boolean') continue
+    const group = GROUP_KEYS.includes(x.group as GroupKey) ? (x.group as GroupKey) : null
+    out[k.toLowerCase()] = group ? { key: x.key as SortKey, asc: x.asc, group } : { key: x.key as SortKey, asc: x.asc }
+  }
+  return out
+}
+
 export type { Theme, StartupMode, ExtMode } from './prefs'
 
 // ---- details-view columns (global setting, persisted) ----
@@ -118,9 +157,11 @@ export const COLUMNS: Record<ColumnKey, { label: string; width: number; optional
   ext: { label: t('種類'), width: 150, optional: true },
   size: { label: t('サイズ'), width: 84, optional: true },
   birthtime: { label: t('作成日時'), width: 144, optional: true },
-  attrs: { label: t('属性'), width: 60, optional: true }
+  attrs: { label: t('属性'), width: 60, optional: true },
+  // pictures and videos: when the camera took them (read from the files only while shown or sorted by)
+  taken: { label: t('撮影日時'), width: 144, optional: true }
 }
-export const COLUMN_ORDER: ColumnKey[] = ['name', 'mtime', 'ext', 'size', 'birthtime', 'attrs']
+export const COLUMN_ORDER: ColumnKey[] = ['name', 'mtime', 'ext', 'size', 'birthtime', 'taken', 'attrs']
 export const DEFAULT_COLUMNS: ColumnKey[] = ['name', 'mtime', 'ext', 'size']
 /** width limits for column dragging */
 export const COLUMN_MIN = { name: 120, other: 40 }
@@ -170,6 +211,8 @@ export interface Settings extends Prefs {
   syncNav: boolean
   /** view mode chosen per folder, keyed by lower-cased path */
   folderViews: Record<string, ViewMode>
+  /** sort order chosen per folder, keyed by lower-cased path (by name ascending is not kept) */
+  folderSorts: Record<string, FolderSort>
 }
 /** Whether an optional feature is on (設定 → 機能). */
 export function feature(k: FeatureKey): boolean {
@@ -206,7 +249,8 @@ export const settings: Settings = {
   recent: [],
   tray: [],
   syncNav: false,
-  folderViews: {}
+  folderViews: {},
+  folderSorts: {}
 }
 
 const sameKey = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
@@ -218,13 +262,17 @@ export function noteRecent(path: string): void {
 export function isFavorite(path: string): boolean {
   return settings.favorites.some((f) => sameKey(f.path, path))
 }
-export function toggleFavorite(path: string, name: string): boolean {
+/** Pinned folders kept at most (the same limit applies when they are read back at startup). */
+export const FAVORITES_MAX = 100
+/** 'full': FAVORITES_MAX reached, nothing added (one more would be dropped at the next start without a word). */
+export function toggleFavorite(path: string, name: string): 'added' | 'removed' | 'full' {
   if (isFavorite(path)) {
     settings.favorites = settings.favorites.filter((f) => !sameKey(f.path, path))
-    return false
+    return 'removed'
   }
+  if (settings.favorites.length >= FAVORITES_MAX) return 'full'
   settings.favorites = [...settings.favorites, { name, path }]
-  return true
+  return 'added'
 }
 export function inTray(path: string): boolean {
   return settings.tray.some((p) => sameKey(p, path))
@@ -243,18 +291,21 @@ export function trayRemove(paths: string[]): void {
   const drop = new Set(paths.map((p) => p.toLowerCase()))
   settings.tray = settings.tray.filter((p) => !drop.has(p.toLowerCase()))
 }
-/** A rename / move happened: keep pinned and parked paths pointing at the new location. */
-export function remapPath(from: string, to: string): void {
-  const fix = (p: string): string => {
-    if (sameKey(p, from)) return to
-    const prefix = from.endsWith('\\') ? from : from + '\\'
-    return p.toLowerCase().startsWith(prefix.toLowerCase()) ? to + '\\' + p.slice(prefix.length) : p
+/** Renames / moves happened (format.ts `pathMapper`): keep pinned, parked, labelled and recent paths pointing at
+ *  the new locations. Only entries that changed are replaced (a pin's object stays the same otherwise). */
+export function remapPaths(map: PathMap): void {
+  const dedupe = (list: string[]): string[] => {
+    const seen = new Set<string>()
+    return list.filter((p) => !seen.has(p.toLowerCase()) && !!seen.add(p.toLowerCase()))
   }
-  settings.tray = settings.tray.map(fix)
-  settings.recent = settings.recent.map(fix)
-  settings.favorites = settings.favorites.map((f) => ({ ...f, path: fix(f.path) }))
-  remapLabels(from, to)
-  remapWorkspaces(from, to)
+  settings.tray = dedupe(settings.tray.map(map))
+  settings.recent = dedupe(settings.recent.map(map))
+  settings.favorites = settings.favorites.map((f) => {
+    const p = map(f.path)
+    return p === f.path ? f : { ...f, path: p }
+  })
+  remapLabels(map)
+  remapWorkspaces(map)
 }
 
 export interface PersistedTab {
@@ -274,6 +325,7 @@ export interface PersistedState extends Partial<Prefs> {
   tray?: string[]
   syncNav?: boolean
   folderViews?: Record<string, ViewMode>
+  folderSorts?: Record<string, FolderSort>
   /** カラーラベル: [path, color] pairs (labels.ts sanitizes) */
   labels?: unknown
   /** ワークスペース (workspaces.ts sanitizes) */
@@ -340,12 +392,13 @@ export function loadPersisted(): PersistedState | null {
         ? s.favorites
             .filter((f) => f && typeof f.path === 'string' && f.path)
             .map((f) => ({ path: f.path, name: typeof f.name === 'string' && f.name ? f.name : f.path }))
-            .slice(0, 100)
+            .slice(0, FAVORITES_MAX)
         : [],
       recent: stringList(s.recent, RECENT_MAX),
       tray: stringList(s.tray, TRAY_MAX),
       syncNav: !!s.syncNav,
       folderViews: sanitizeFolderViews(s.folderViews),
+      folderSorts: sanitizeFolderSorts(s.folderSorts),
       labels: s.labels,
       workspaces: s.workspaces
     }
@@ -354,10 +407,12 @@ export function loadPersisted(): PersistedState | null {
   }
 }
 
-export function savePersisted(s: PersistedState): void {
+/** false: not saved (the storage is full) — the caller decides what to leave out and tries again. */
+export function savePersisted(s: PersistedState): boolean {
   try {
     localStorage.setItem(KEY, JSON.stringify(s))
+    return true
   } catch {
-    /* ignore */
+    return false
   }
 }

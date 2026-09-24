@@ -1,4 +1,4 @@
-import { createReadStream, createWriteStream, promises as fs } from 'node:fs'
+import { createReadStream, createWriteStream, promises as fs, type WriteStream } from 'node:fs'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { app, WebContents } from 'electron'
@@ -7,7 +7,7 @@ import yauzl from 'yauzl'
 import type { ArchiveEntry, ArchiveListing, OpProgress, ZipPart } from '@shared/types'
 import { t } from '@shared/i18n'
 import { describeError } from './listing'
-import { registerJob } from './fsops'
+import { registerJob, replaceFile } from './fsops'
 import { markFromInternet, zoneOf } from './zone'
 
 // zip is done in-process (yazl / yauzl) rather than with Windows' tar.exe: tar takes names through the ANSI code
@@ -61,23 +61,44 @@ export async function zipPaths(req: { id: string; sources: string[]; out: string
   const send = sender(req.id, wc)
   const state = { cancelled: false }
   let abort: (() => void) | null = null
-  const unregister = registerJob(req.id, () => {
-    state.cancelled = true
-    abort?.()
-  })
+  const unregister = registerJob(
+    req.id,
+    () => {
+      state.cancelled = true
+      abort?.()
+    },
+    true
+  )
   const notes: string[] = []
   let done = 0
   let total = 0
+  // the name is taken before anything is counted: a second archive of the same items started meanwhile (the other
+  // pane, a double click) picks the next free name instead of failing on this one and deleting it on its way out
+  let outPath = req.out
+  let created = false
+  let out: WriteStream | null = null
+  /** Drop the archive being made: its handle closed first (Windows keeps a file that is still open, and the handle
+   *  would leak), then the file — only one this job made. */
+  const discard = async (): Promise<void> => {
+    const o = out
+    if (o && !o.closed) await new Promise<void>((resolve) => (o.once('close', () => resolve()), o.destroy()))
+    if (created) await fs.rm(outPath, { force: true }).catch(() => undefined)
+  }
   try {
+    const reserved = await reserveName(req.out)
+    outPath = reserved.path
+    created = true
+    out = createWriteStream('', { fd: reserved.handle })
+    const stream = out
     send({ current: t('項目を数えています…') })
     const items = await collect(req.sources, state, notes)
     total = items.length
     if (state.cancelled) {
+      await discard()
       send({ finished: true, cancelled: true })
       return
     }
     const zip = new yazl.ZipFile()
-    const out = createWriteStream(req.out, { flags: 'wx' }) // never replace an existing file (the caller picked a free name)
     let lastSent = 0
     const tick = (name: string): void => {
       done++
@@ -100,28 +121,42 @@ export async function zipPaths(req: { id: string; sources: string[]; out: string
       })
     }
     zip.end()
-    const finished = pipeline(zip.outputStream, out)
+    const finished = pipeline(zip.outputStream, stream)
     const failed = new Promise<never>((_, reject) => zip.once('error', reject))
     abort = () => {
       const err = new Error('cancelled')
       ;(zip.outputStream as unknown as { destroy(e: Error): void }).destroy(err)
-      out.destroy(err)
+      stream.destroy(err)
     }
     try {
       await Promise.race([finished, failed])
     } catch (err) {
-      out.destroy()
-      await fs.rm(req.out, { force: true }).catch(() => undefined)
+      await discard()
       if (state.cancelled) send({ done, total, finished: true, cancelled: true })
       else send({ done, total, finished: true, error: describeError(err) })
       return
     }
-    send({ done: total, total, finished: true, errors: notes.length ? notes : undefined })
+    // where it went (another name when the asked one was taken meanwhile)
+    send({ done: total, total, finished: true, errors: notes.length ? notes : undefined, results: [{ src: req.out, dest: outPath, overwrote: false, skipped: false }] })
   } catch (err) {
-    await fs.rm(req.out, { force: true }).catch(() => undefined)
+    await discard() // (counting failed, e.g. a folder that cannot be read)
     send({ done, total, finished: true, error: describeError(err) })
   } finally {
     unregister()
+  }
+}
+
+/** Create `p` exclusively, or "name (2).zip", "name (3).zip"… when it exists by now. */
+async function reserveName(p: string): Promise<{ path: string; handle: fs.FileHandle }> {
+  const ext = path.extname(p)
+  const stem = p.slice(0, p.length - ext.length)
+  for (let i = 1; ; i++) {
+    const cand = i === 1 ? p : `${stem} (${i})${ext}`
+    try {
+      return { path: cand, handle: await fs.open(cand, 'wx') }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || i >= 999) throw err
+    }
   }
 }
 
@@ -331,10 +366,14 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
   const send = sender(req.id, wc)
   const state = { cancelled: false }
   let current: NodeJS.ReadableStream | null = null
-  const unregister = registerJob(req.id, () => {
-    state.cancelled = true
-    ;(current as unknown as { destroy?: (e: Error) => void } | null)?.destroy?.(new Error('cancelled'))
-  })
+  const unregister = registerJob(
+    req.id,
+    () => {
+      state.cancelled = true
+      ;(current as unknown as { destroy?: (e: Error) => void } | null)?.destroy?.(new Error('cancelled'))
+    },
+    true
+  )
   const notes: string[] = []
   let done = 0
   let total = 0
@@ -346,6 +385,8 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
     total = z.entryCount
     const root = path.resolve(req.destDir)
     await fs.mkdir(root, { recursive: true })
+    /** lower-cased target → the entry name that went there (this run) */
+    const written = new Map<string, string>()
     let lastSent = 0
     for (let e = await nextEntry(z); e && !state.cancelled; e = await nextEntry(z)) {
       const name = entryName(e)
@@ -376,26 +417,37 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
         notes.push(t('{name}: シンボリック リンクは展開しません', { name }))
         continue
       }
-      await fs.mkdir(path.dirname(target), { recursive: true })
-      if (!req.overwrite) {
-        try {
-          await fs.lstat(target)
-          continue // keep what is already there
-        } catch {
-          /* free */
-        }
+      // "Foo.txt" and "foo.txt" in one zip (made on Linux) are one name here: the first stays, the rest are named
+      const key = target.toLowerCase()
+      if (written.has(key)) {
+        notes.push(t('{name}: 「{first}」と同じ名前になるため展開しません（Windows では大文字と小文字を区別しません）', { name, first: written.get(key)! }))
+        continue
       }
+      await fs.mkdir(path.dirname(target), { recursive: true })
+      let replacing = false
+      try {
+        await fs.lstat(target)
+        if (!req.overwrite) continue // keep what is already there
+        replacing = true
+      } catch {
+        /* free */
+      }
+      // replacing a file: write beside it and swap at the end, so a failure (an unsupported compression method, a
+      // damaged entry, a cancel) leaves the file that was there as it was instead of deleting it
+      const into = replacing ? `${target}.${process.pid}-${Date.now().toString(36)}.part` : target
       try {
         const rs = await entryStream(z, e)
         current = rs
-        await pipeline(rs, createWriteStream(target))
+        await pipeline(rs, createWriteStream(into, { flags: 'wx' }))
         current = null
-        await markFromInternet(zone, [target])
+        await markFromInternet(zone, [into])
         const when = e.getLastModDate()
-        await fs.utimes(target, when, when).catch(() => undefined)
+        await fs.utimes(into, when, when).catch(() => undefined)
+        if (replacing) await replaceFile(into, target)
+        written.set(key, name)
       } catch (err) {
         current = null
-        await fs.rm(target, { force: true }).catch(() => undefined) // no half-written file
+        await fs.rm(into, { force: true }).catch(() => undefined) // no half-written file (never the one it replaces)
         if (state.cancelled) break
         notes.push(`${name}: ${describeError(err)}`)
       }

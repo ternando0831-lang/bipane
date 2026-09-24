@@ -27,7 +27,10 @@ export function resolveLang(setting: LangSetting | undefined, systemLocale: stri
 
 export function t(ja: string, vars?: Vars): string {
   const p: Phrase | undefined = lang === 'ja' ? undefined : en[ja]
-  const s = typeof p === 'function' ? p(vars ?? {}) : (p ?? ja)
+  // a translation written as a function has put the values in itself: substituting again would turn a folder named
+  // "{n}" in one of them into a number
+  if (typeof p === 'function') return p(vars ?? {})
+  const s = p ?? ja
   if (!vars) return s
   return s.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m))
 }

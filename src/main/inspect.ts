@@ -84,16 +84,13 @@ export async function shortcut(p: string): Promise<ShortcutInfo | null> {
   try {
     const link = shell.readShortcutLink(p)
     if (!link.target) return null
-    let exists = false
-    let isDir = false
-    try {
-      const st = await fs.stat(link.target)
-      exists = true
-      isDir = st.isDirectory()
-    } catch {
-      /* broken, or on a drive that is not there */
-    }
-    return { target: link.target, args: link.args ?? '', exists, isDir }
+    // a shortcut is anyone's to make: one pointing at \\some-server\x would have Windows connect (and offer the
+    // user's sign-in) to that server the moment it is selected. Only local targets are looked at, briefly (a
+    // drive that does not answer must not hold up the file-system threads the rest of the app needs)
+    if (/^[\\/]{2}/.test(link.target)) return { target: link.target, args: link.args ?? '', exists: null, isDir: false }
+    const st = await Promise.race([fs.stat(link.target).catch(() => null), new Promise<'slow'>((r) => setTimeout(() => r('slow'), 1500))])
+    if (st === 'slow') return { target: link.target, args: link.args ?? '', exists: null, isDir: false }
+    return { target: link.target, args: link.args ?? '', exists: !!st, isDir: !!st?.isDirectory() }
   } catch {
     return null
   }

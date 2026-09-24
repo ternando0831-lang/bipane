@@ -54,9 +54,11 @@ function onDocKey(ev: KeyboardEvent): void {
   } else if (ev.key === 'Enter') {
     ev.preventDefault()
     items[idx]?.click()
-  } else {
-    return
-  }
+  } else if (!['Control', 'Shift', 'Alt', 'Meta'].includes(ev.key)) {
+    // like Windows' own menus, an open menu holds the keyboard: Delete must not delete the selection behind it, and
+    // Ctrl+K must not open the palette underneath a menu that still takes the arrows and Enter
+    ev.preventDefault()
+  } else return
   // the menu owns this key: dialogs / help listening on the same node must not see it
   ev.stopImmediatePropagation()
 }
@@ -82,6 +84,7 @@ export function showMenu(x: number, y: number, items: MenuItem[], iconRow?: Menu
   closeMenu()
   const m = document.createElement('div')
   m.className = 'menu flyout'
+  m.setAttribute('role', 'menu')
   if (iconRow?.length) {
     const row = document.createElement('div')
     row.className = 'menu-iconrow'
@@ -135,6 +138,10 @@ export function showMenu(x: number, y: number, items: MenuItem[], iconRow?: Menu
     }
     const row = document.createElement('div')
     row.className = 'menu-item' + (it.disabled ? ' disabled' : '') + (it.danger ? ' danger' : '')
+    // for screen readers: a menu item, a checked one as such, a disabled one as such
+    row.setAttribute('role', it.checked !== undefined ? 'menuitemcheckbox' : 'menuitem')
+    if (it.checked !== undefined) row.setAttribute('aria-checked', String(!!it.checked))
+    if (it.disabled) row.setAttribute('aria-disabled', 'true')
     if (hasIcons) {
       const ic = document.createElement('span')
       ic.className = 'menu-icon'

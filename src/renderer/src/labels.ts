@@ -71,6 +71,11 @@ export function commonLabel(paths: string[]): LabelColor | null {
   return c ?? null
 }
 
+/** Every labelled path, as written. */
+export function allLabeledPaths(): string[] {
+  return [...labels.values()].map((v) => v.path)
+}
+
 /** Paths with `color`, as written. */
 export function labeledPaths(color: LabelColor): string[] {
   return [...labels.values()].filter((v) => v.color === color).map((v) => v.path)
@@ -81,20 +86,34 @@ export function labelCounts(): Record<LabelColor, number> {
   return out
 }
 
-/** A rename / move: labels on the item and everything inside it follow. */
-export function remapLabels(from: string, to: string): void {
-  const f = from.toLowerCase()
-  const prefix = f.endsWith('\\') ? f : f + '\\'
-  let any = false
+/** Renames / moves (format.ts `pathMapper`): labels on the items and everything inside them follow. All labels are
+ *  re-keyed in one go, so two items that traded names (a ↔ b) trade labels too instead of one overwriting the other. */
+export function remapLabels(map: (p: string) => string): void {
+  const moved: Array<{ path: string; color: LabelColor }> = []
   for (const [k, v] of [...labels]) {
-    if (k === f || k.startsWith(prefix)) {
-      labels.delete(k)
-      const p = k === f ? to : to.replace(/\\$/, '') + '\\' + v.path.slice(prefix.length)
-      labels.set(p.toLowerCase(), { path: p, color: v.color })
-      any = true
+    const p = map(v.path)
+    if (p === v.path) continue
+    labels.delete(k)
+    moved.push({ path: p, color: v.color })
+  }
+  for (const m of moved) labels.set(m.path.toLowerCase(), m)
+  if (moved.length) changed()
+}
+
+/** The labels on these items and on anything inside them (kept with a delete, for its undo). */
+export function labelsUnder(paths: string[]): Array<[string, LabelColor]> {
+  if (!labels.size) return []
+  const roots = new Set(paths.map((p) => p.toLowerCase().replace(/\\+$/, '')))
+  const out: Array<[string, LabelColor]> = []
+  for (const [k, v] of labels) {
+    for (let at = k.length; at > 0; at = k.lastIndexOf('\\', at - 1)) {
+      if (roots.has(k.slice(0, at))) {
+        out.push([v.path, v.color])
+        break
+      }
     }
   }
-  if (any) changed()
+  return out
 }
 
 /** Items that are gone (deleted, or found missing when listed): their labels go too, and those of anything inside

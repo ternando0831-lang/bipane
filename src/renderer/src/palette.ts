@@ -1,6 +1,7 @@
 import { getLang, t } from '@shared/i18n'
 import { en } from '@shared/locales/en'
-import { svgIcon } from './menu'
+import { closeMenu, svgIcon } from './menu'
+import { isDialogOpen } from './dialog'
 
 /**
  * コマンドパレット (Ctrl+K / Ctrl+Shift+P): every command, the open tabs, pinned / recent folders and the drives in
@@ -88,6 +89,7 @@ export function isPaletteOpen(): boolean {
 
 export function openPalette(src: PaletteSource, initial = ''): void {
   current?.close()
+  closeMenu() // an open menu would go on taking the arrows and Enter
   const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   const overlay = el('div', 'pal-overlay')
   const box = el('div', 'pal flyout')
@@ -171,6 +173,9 @@ export function openPalette(src: PaletteSource, initial = ''): void {
   }
   const onKey = (e: KeyboardEvent): void => {
     if (e.isComposing || e.keyCode === 229) return
+    // a dialog that came up over the palette (a command's question, a failure) owns the keyboard: its Enter must
+    // not also run the palette's highlighted command
+    if (isDialogOpen()) return
     const move = (d: number): void => {
       e.preventDefault()
       e.stopPropagation()

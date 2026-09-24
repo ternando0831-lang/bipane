@@ -2,11 +2,12 @@ import { G } from './glyphs'
 import { closeMenu, isMenuOpen, showMenu, svgIcon, type MenuItem } from './menu'
 import { copyToClipboard } from './ops'
 import type { PaneView } from './pane'
-import { COLUMNS, feature, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
-import { keyLabel } from './keys'
+import { COLUMNS, feature, GROUP_KEYS, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
+import { keyLabel, withKey } from './keys'
 import { apps, openInCode } from './apps'
 import { api } from './api'
 import { t } from '@shared/i18n'
+import { newFileTypes } from './newtypes'
 
 export interface CommandHost {
   active(): PaneView
@@ -19,7 +20,7 @@ export interface CommandHost {
 }
 
 const VIEW_ICON = { details: G.details, list: G.list, icons: G.icons, large: G.large } as const
-const SORT_KEYS: ColumnKey[] = ['name', 'mtime', 'ext', 'size', 'birthtime']
+const SORT_KEYS: ColumnKey[] = ['name', 'mtime', 'ext', 'size', 'birthtime', 'taken']
 
 /**
  * The command bar in the title-bar row (Windows 11 Explorer's toolbar): 新規作成 / cut copy paste rename delete /
@@ -36,14 +37,17 @@ export class CommandBar {
     const p = (): PaneView => host.active()
     this.menuButton('new', G.add, t('新規作成'), t('新規作成'), () => [
       { label: t('フォルダー'), icon: G.newFolder, shortcut: keyLabel('newFolder', 'Ctrl+Shift+N'), action: () => void p().createFolder() },
-      { label: t('テキスト ドキュメント'), icon: G.newFile, action: () => void p().createFile() }
+      { label: t('テキスト ドキュメント'), icon: G.newFile, action: () => void p().createFile() },
+      // Windows' own 「新規作成」 kinds on this PC (Word, Excel…)
+      ...(newFileTypes().length ? [{ separator: true }] : []),
+      ...newFileTypes().map((k) => ({ label: k.name, icon: G.newFile, action: () => void p().createFile(k) }))
     ])
     this.sep()
-    this.button('cut', G.cut, t('切り取り') + '  Ctrl+X', () => void copyToClipboard(p().selectedPaths, true))
-    this.button('copy', G.copy, t('コピー') + '  Ctrl+C', () => void copyToClipboard(p().selectedPaths, false))
-    this.button('paste', G.paste, t('貼り付け') + '  Ctrl+V', () => void p().paste())
-    this.button('rename', G.rename, t('名前の変更') + '  F2', () => void p().rename())
-    this.button('delete', G.delete, t('削除') + '  Delete', () => void p().deleteSelected(false))
+    this.button('cut', G.cut, () => withKey(t('切り取り'), keyLabel('cut', 'Ctrl+X')), () => void copyToClipboard(p().selectedPaths, true))
+    this.button('copy', G.copy, () => withKey(t('コピー'), keyLabel('copy', 'Ctrl+C')), () => void copyToClipboard(p().selectedPaths, false))
+    this.button('paste', G.paste, () => withKey(t('貼り付け'), keyLabel('paste', 'Ctrl+V')), () => void p().paste())
+    this.button('rename', G.rename, () => withKey(t('名前の変更'), keyLabel('rename', 'F2')), () => void p().rename())
+    this.button('delete', G.delete, () => withKey(t('削除'), keyLabel('delete', 'Delete')), () => void p().deleteSelected(false))
     this.sep()
     this.menuButton('sort', G.sort, t('並べ替え'), t('並べ替え'), () => {
       const tab = p().tab
@@ -51,7 +55,11 @@ export class CommandBar {
         ...SORT_KEYS.map((k) => ({ label: COLUMNS[k].label, checked: tab.sortKey === k, action: () => p().sortBy(k, tab.sortAsc) })),
         { separator: true },
         { label: t('昇順'), checked: tab.sortAsc, action: () => p().sortBy(tab.sortKey, true) },
-        { label: t('降順'), checked: !tab.sortAsc, action: () => p().sortBy(tab.sortKey, false) }
+        { label: t('降順'), checked: !tab.sortAsc, action: () => p().sortBy(tab.sortKey, false) },
+        // Explorer's 「グループで表示」
+        { separator: true },
+        { label: t('グループなし'), checked: !tab.group, action: () => p().setGroup(null) },
+        ...GROUP_KEYS.map((k) => ({ label: t('グループ: {name}', { name: COLUMNS[k].label }), checked: tab.group === k, action: () => p().setGroup(k) }))
       ]
     })
     this.menuButton('view', G.view, t('表示'), t('表示'), () => {
@@ -61,7 +69,7 @@ export class CommandBar {
           label: VIEW_LABEL[m],
           icon: VIEW_ICON[m],
           checked: tab.view === m ? true : undefined,
-          shortcut: VIEW_SHORTCUT[m],
+          shortcut: keyLabel('view-' + m, VIEW_SHORTCUT[m]),
           action: () => p().setView(m)
         })),
         { separator: true },
@@ -93,8 +101,12 @@ export class CommandBar {
     })
     // Explore Me's own: the two-pane transfers (only while two panes are shown)
     this.dual.push(this.sep())
-    this.dual.push(this.button('toOtherCopy', G.toOtherCopy, t('反対側へコピー') + '  Shift+F5', () => void p().transferToOther('copy'), t('反対側へコピー')))
-    this.dual.push(this.button('toOtherMove', G.toOtherMove, t('反対側へ移動') + '  Shift+F6', () => void p().transferToOther('move'), t('反対側へ移動')))
+    this.dual.push(
+      this.button('toOtherCopy', G.toOtherCopy, () => withKey(t('反対側へコピー'), keyLabel('toOtherCopy', 'Shift+F5')), () => void p().transferToOther('copy'), t('反対側へコピー'))
+    )
+    this.dual.push(
+      this.button('toOtherMove', G.toOtherMove, () => withKey(t('反対側へ移動'), keyLabel('toOtherMove', 'Shift+F6')), () => void p().transferToOther('move'), t('反対側へ移動'))
+    )
     // buttons are not focus stops: keyboard focus stays in the file list
     root.addEventListener('mousedown', (e) => {
       if ((e.target as HTMLElement).closest('button')) e.preventDefault()
@@ -108,15 +120,20 @@ export class CommandBar {
     return s
   }
 
-  private button(id: string, icon: string, title: string, fn: () => void, label?: string): HTMLButtonElement {
+  /** `title` is read each time the pointer comes over the button: the shortcut in it follows 設定 → ショートカット. */
+  private button(id: string, icon: string, title: () => string, fn: () => void, label?: string): HTMLButtonElement {
     const b = document.createElement('button')
     b.className = 'cmd' + (label ? ' labeled' : '')
-    b.title = title
+    b.title = title()
+    b.addEventListener('pointerenter', () => (b.title = title()))
     b.append(svgIcon(icon))
     if (label) b.append(Object.assign(document.createElement('span'), { textContent: label }))
     b.addEventListener('click', () => {
+      // the button never takes the focus (mousedown below): the keyboard goes back to the list — unless the command
+      // put it somewhere itself (名前の変更's box, a dialog), which pulling it back would cancel
+      const before = document.activeElement
       fn()
-      this.host.active().focus()
+      if (document.activeElement === before) this.host.active().focus()
     })
     this.root.append(b)
     this.btns.set(id, b)
@@ -136,7 +153,8 @@ export class CommandBar {
     // closed the menu (menu.ts closes on any mousedown outside it) and cleared `open`, so remember the state at
     // pointerdown, which comes before both
     let wasOpen = false
-    b.addEventListener('pointerdown', () => (wasOpen = b.classList.contains('open')))
+    // (a menu closed by Esc, a key or another window leaves `open` behind: only a menu really up counts)
+    b.addEventListener('pointerdown', () => (wasOpen = b.classList.contains('open') && isMenuOpen()))
     b.addEventListener('click', () => {
       if (wasOpen) {
         wasOpen = false
@@ -144,6 +162,7 @@ export class CommandBar {
         return
       }
       const r = b.getBoundingClientRect()
+      for (const x of this.btns.values()) x.classList.remove('open')
       showMenu(r.left, r.bottom + 4, items())
       b.classList.add('open')
       const clear = (): void => b.classList.remove('open')

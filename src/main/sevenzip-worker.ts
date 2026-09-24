@@ -23,6 +23,9 @@ interface Job {
   overwrite?: boolean
   /** exact archive paths to leave out (links, encrypted items) */
   exclude?: string[]
+  /** list: keep the full lines of the first this many items only, and count the rest (an ISO's install.wim or a big
+   *  source tarball holds a million items: every line of them would go to the main process to be parsed there) */
+  maxItems?: number
   /** Int32Array over it: [0] = 1 once cancelled */
   cancel: SharedArrayBuffer
 }
@@ -115,6 +118,41 @@ async function main(): Promise<void> {
   const extracted: string[] = [] // "- name" lines: what it wrote (skipped existing items are not printed)
   let done = 0
   let lastSent = 0
+  const max = job.op === 'list' && job.maxItems !== undefined ? job.maxItems : -1
+  // `l -slt` with a limit: every item counted (and its size, and the names at the top), only the first `max` kept
+  const summary = { count: 0, size: 0, tops: new Set<string>() }
+  let listing = false // past the "----------" line: item blocks from here on
+  let block = { path: '', dir: false, size: 0 }
+  const endBlock = (): void => {
+    if (!block.path) return
+    summary.count++
+    if (!block.dir) summary.size += block.size
+    const top = block.path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '').replace(/^\/+/, '').split('/')[0]
+    if (top && summary.tops.size < 2000) summary.tops.add(top)
+    block = { path: '', dir: false, size: 0 }
+  }
+  const listLine = (s: string): void => {
+    if (!listing) {
+      out.push(s)
+      if (s === '----------') listing = true
+      return
+    }
+    if (!s.trim()) {
+      const keep = summary.count < max
+      endBlock()
+      if (keep) out.push(s)
+      return
+    }
+    if (summary.count < max) out.push(s)
+    const i = s.indexOf(' = ')
+    if (i <= 0) return
+    const key = s.slice(0, i)
+    const value = s.slice(i + 3)
+    if (key === 'Path') block.path = value
+    else if (key === 'Size') block.size = Number(value) || 0
+    else if (key === 'Folder' && value === '+') block.dir = true
+    else if (key === 'Attributes' && (/^D/.test(value) || /(?:^|\s)d[-rwxsStT]{9}/.test(value))) block.dir = true
+  }
   const sz = await factory({
     wasmBinary: readFileSync(path.join(job.moduleDir, '7zz.wasm')),
     // no terminal: a password prompt reads end-of-input and fails instead of waiting forever
@@ -128,7 +166,8 @@ async function main(): Promise<void> {
           lastSent = done
           post({ type: 'progress', done, current: s.slice(2) })
         }
-      } else out.push(s)
+      } else if (max >= 0) listLine(s)
+      else out.push(s)
     },
     printErr: (s: string) => err.push(s),
     // 7-Zip's own exit must not end the thread (or set the process's exit code)
@@ -184,8 +223,15 @@ async function main(): Promise<void> {
   try {
     if (job.op === 'list') {
       const rc = sz.callMain(['l', '-slt', '-sccUTF-8', '-bsp0', arc])
+      endBlock()
       cleanup()
-      post({ type: 'done', rc, out, err: err.map((l) => l.split(src + '/').join('')) })
+      post({
+        type: 'done',
+        rc,
+        out,
+        err: err.map((l) => l.split(src + '/').join('')),
+        ...(max >= 0 ? { summary: { count: summary.count, size: summary.size, tops: [...summary.tops] } } : {})
+      })
       return
     }
     mount(job.dest!, '/d')
@@ -201,8 +247,9 @@ async function main(): Promise<void> {
   } catch (e) {
     const partial = cleanup()
     const errs = err.map((l) => l.split(src + '/').join(''))
-    if (e instanceof Cancelled) post({ type: 'done', cancelled: true, out, err: errs, done, partial })
-    else post({ type: 'done', rc: 2, out, err: [...errs, e instanceof Error ? e.message : String(e)], done, partial })
+    // what it wrote before stopping is on the disk all the same: the caller still marks it (Mark of the Web)
+    if (e instanceof Cancelled) post({ type: 'done', cancelled: true, out, err: errs, done, partial, extracted })
+    else post({ type: 'done', rc: 2, out, err: [...errs, e instanceof Error ? e.message : String(e)], done, partial, extracted })
   }
 }
 

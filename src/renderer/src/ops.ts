@@ -1,4 +1,4 @@
-import type { ConflictPolicy, OpProgress, OpRequest } from '@shared/types'
+import type { ConflictInfo, ConflictPolicy, OpProgress, OpRequest } from '@shared/types'
 import { t } from '@shared/i18n'
 import { archiveBase } from '@shared/archives'
 import { api } from './api'
@@ -23,13 +23,16 @@ export function onOpCompleted(cb: (r: OpCompleted) => void): () => void {
   return () => completedListeners.delete(cb)
 }
 
-/** A single item changed its path outside a copy / move (rename, and its undo / redo): pins and the tray follow. */
-const renameListeners = new Set<(from: string, to: string) => void>()
-export function onRenamed(cb: (from: string, to: string) => void): void {
+/** Items changed their paths outside a copy / move (renames, and their undo / redo): pins and the tray follow. All
+ *  pairs of one operation come together (a rotation 01 → 02 → 03 is one mapping, format.ts `pathMapper`). */
+type Pairs = Array<{ from: string; to: string }>
+const renameListeners = new Set<(pairs: Pairs) => void>()
+export function onRenamed(cb: (pairs: Pairs) => void): void {
   renameListeners.add(cb)
 }
-export function notifyRenamed(from: string, to: string): void {
-  for (const cb of renameListeners) cb(from, to)
+export function notifyRenamed(pairs: Pairs): void {
+  if (!pairs.length) return
+  for (const cb of renameListeners) cb(pairs)
 }
 
 /**
@@ -53,7 +56,7 @@ async function whileReleased<T>(run: () => Promise<T>, ok: (r: T) => boolean): P
 }
 
 api.fs.onProgress((p) => {
-  toasts.get(p.id)?.update(p.done, p.total, p.current.includes('\\') ? baseName(p.current) : p.current)
+  toasts.get(p.id)?.update(p.done, p.total, p.current.includes('\\') ? baseName(p.current) : p.current, p.bytesDone, p.bytesTotal)
   if (p.finished) {
     const toast = toasts.get(p.id)
     if (toast) {
@@ -144,20 +147,24 @@ const stripExt = (name: string): string => {
 }
 
 async function uniquePath(dir: string, base: string, ext: string): Promise<string> {
-  let cand = `${dir}\\${base}${ext}`
-  for (let i = 2; await api.fs.exists(cand); i++) cand = `${dir}\\${base} (${i})${ext}`
+  const at = dir.endsWith('\\') ? dir : dir + '\\' // a drive's root already ends in one ("D:\")
+  let cand = `${at}${base}${ext}`
+  for (let i = 2; await api.fs.exists(cand); i++) cand = `${at}${base} (${i})${ext}`
   return cand
 }
 
 /** 圧縮: one item → `<name>.zip`, several → `<folder>.zip`, never overwriting. Resolves with the archive path. */
 export async function zipPaths(sources: string[], dir: string): Promise<string | null> {
   if (!sources.length) return null
-  const base = sources.length === 1 ? stripExt(baseName(sources[0])) : baseName(dir) || 'archive'
+  // several items at a drive's root: the drive has no folder name ("D:" is no file name) — use its letter
+  const folderName = baseName(dir).replace(/:$/, '')
+  const base = sources.length === 1 ? stripExt(baseName(sources[0])) : folderName || 'archive'
   const out = await uniquePath(dir, base, '.zip')
   const id = uid()
   try {
     const r = await runJob(id, t('圧縮: {n} 項目 → {name}', { n: sources.length, name: baseName(out) }), () => api.archive.zip({ id, sources, out }))
-    return !r.error && !r.cancelled ? out : null
+    // the main process takes the next free name if this one was taken meanwhile
+    return !r.error && !r.cancelled ? (r.results?.[0]?.dest ?? out) : null
   } catch {
     return null
   }
@@ -169,7 +176,7 @@ export async function zipPaths(sources: string[], dir: string): Promise<string |
  */
 export async function unzipInto(zip: string, destDir: string): Promise<{ folder: string; fresh: boolean } | null> {
   const base = archiveBase(baseName(zip)) // "photos.tar.gz" → photos
-  let folder = `${destDir}\\${base}`
+  let folder = `${destDir.endsWith('\\') ? destDir : destDir + '\\'}${base}`
   let overwrite = false
   if (await api.fs.exists(folder)) {
     const c = await conflict([baseName(folder)], destDir)
@@ -205,7 +212,7 @@ export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destD
   const intoOwnDir = kind === 'copy' && sources.every((s) => isSamePath(parentOf(s) ?? '', destDir))
   if (intoOwnDir) policy = 'rename'
   else {
-    let conflicts: string[]
+    let conflicts: ConflictInfo[]
     try {
       conflicts = await api.fs.checkConflicts(sources, destDir)
     } catch (e) {
@@ -290,12 +297,23 @@ export async function renameAll(pairs: Array<{ from: string; to: string }>): Pro
         try {
           await api.fs.rename(tmp[i].via, tmp[i].to)
         } catch (err) {
-          // the ones still under a temporary name go back to their own names
-          for (const p of tmp.slice(i)) await api.fs.rename(p.via, p.from).catch(() => undefined)
+          // back to where it all started. The ones already renamed step back to their temporary names first: their
+          // own names may be taken by those (01 → 02 done, 02 failing: 02 is 01 now). Then every temporary name goes
+          // back to its own. One that cannot step back stays renamed (and is reported as done)
+          const kept: typeof tmp = []
+          for (const p of tmp.slice(0, i).reverse()) {
+            try {
+              await api.fs.rename(p.to, p.via)
+            } catch {
+              kept.push(p)
+            }
+          }
+          for (const p of tmp) if (!kept.includes(p)) await api.fs.rename(p.via, p.from).catch(() => undefined)
+          done.push(...kept)
           throw err
         }
-        done.push(tmp[i])
       }
+      done.push(...tmp)
     } else {
       for (const p of pairs) {
         await api.fs.rename(p.from, p.to)
@@ -305,7 +323,7 @@ export async function renameAll(pairs: Array<{ from: string; to: string }>): Pro
   } catch (err) {
     throw Object.assign(err instanceof Error ? err : new Error(String(err)), { done })
   } finally {
-    for (const p of done) notifyRenamed(p.from, p.to)
+    notifyRenamed(done.map((p) => ({ from: p.from, to: p.to })))
   }
 }
 
@@ -318,7 +336,13 @@ export async function copyToClipboard(paths: string[], cut: boolean): Promise<vo
 }
 
 export async function pasteInto(destDir: string): Promise<boolean> {
-  const clip = await api.shell.readFiles()
+  let clip: { paths: string[]; cut: boolean }
+  try {
+    clip = await api.shell.readFiles()
+  } catch (e) {
+    await alert(t('クリップボードを読めませんでした'), (e as Error).message)
+    return false
+  }
   if (!clip.paths.length) return false
   const ok = await copyOrMove(clip.cut ? 'move' : 'copy', clip.paths, destDir)
   // a cut is one-shot: the moved files must not be pasted (and fail) a second time

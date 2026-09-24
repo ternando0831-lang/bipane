@@ -21,7 +21,12 @@ const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
  */
 export function safeName(name: string): string {
   // eslint-disable-next-line no-control-regex
-  let s = name.replace(/[<>:"|?*\\\x00-\x1f]/g, '_').replace(/[. ]+$/, '')
+  let s = name.replace(/[<>:"|?*\\\x00-\x1f]/g, '_')
+  // trailing dots and spaces, trimmed by hand: /[. ]+$/ retries from every dot of a long run that does not end the
+  // name (an archive's entry name can be 64 KB of them) — quadratic
+  let end = s.length
+  while (end > 0 && (s[end - 1] === '.' || s[end - 1] === ' ')) end--
+  s = s.slice(0, end)
   if (!s) s = '_'
   if (RESERVED.test(s)) s = '_' + s
   return s

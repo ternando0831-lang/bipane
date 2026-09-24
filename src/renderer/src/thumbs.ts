@@ -7,8 +7,8 @@ import { fileUrl } from './format'
 const shellCache = new Map<string, string>()
 const shellOrder: string[] = []
 const SHELL_LIMIT = 600
-/** requests on the wire: key → owner (pane) and the callbacks waiting for it */
-const inflight = new Map<string, { owner: string; waiters: Array<(url: string) => void> }>()
+/** requests on the wire: key → the panes that want it (both may show the same folder) and the callbacks waiting */
+const inflight = new Map<string, { owners: Set<string>; waiters: Array<(url: string) => void> }>()
 
 /** Result of `shellThumb`: a URL now, `null` = wait for onReady, `'fallback'` = draw it the old way. */
 export type ThumbNow = string | null | 'fallback'
@@ -27,28 +27,37 @@ export function shellThumb(e: Entry, cssSize: number, owner: string, onReady: (u
   const cur = inflight.get(key)
   if (cur) {
     cur.waiters.push(onReady)
-    cur.owner = owner
+    cur.owners.add(owner)
     return null
   }
-  inflight.set(key, { owner, waiters: [onReady] })
+  const rec = { owners: new Set([owner]), waiters: [onReady] }
+  inflight.set(key, rec)
   void api.thumb.get({ key, path: e.path, px, cacheOnly: e.cloud === 1 }).then((r) => {
-    const rec = inflight.get(key)
-    inflight.delete(key)
+    const current = inflight.get(key) === rec
+    if (current) inflight.delete(key)
     if (r.cancelled) return // asked again later if the row comes back
-    const url = r.fallback ? 'fallback' : r.url ?? ''
+    const url = r.fallback ? 'fallback' : (r.url ?? '')
     shellCache.set(key, url)
     shellOrder.push(key)
     while (shellOrder.length > SHELL_LIMIT) shellCache.delete(shellOrder.shift()!)
-    // waiters get the URL, or 'fallback' so they can draw it themselves
-    if (url) for (const w of rec?.waiters ?? []) w(url)
+    // waiters get the URL, or 'fallback' so they can draw it themselves (a request dropped meanwhile has none left:
+    // a row that came back asked anew)
+    if (url && current) for (const w of rec.waiters) w(url)
   })
   return null
 }
 
-/** Drop this pane's queued requests whose keys are no longer on screen. */
+/** Drop this pane's queued requests whose keys are no longer on screen — cancelled once no pane wants them. */
 export function pruneThumbs(owner: string, liveKeys: Set<string>): void {
   const drop: string[] = []
-  for (const [key, rec] of inflight) if (rec.owner === owner && !liveKeys.has(key)) drop.push(key)
+  for (const [key, rec] of inflight) {
+    if (!rec.owners.has(owner) || liveKeys.has(key)) continue
+    rec.owners.delete(owner)
+    if (rec.owners.size) continue // the other pane still shows it
+    // forgotten here at once: asked again (the row scrolled back), it is a new request, not a wait on this one
+    inflight.delete(key)
+    drop.push(key)
+  }
   if (drop.length) void api.thumb.cancel(drop)
 }
 

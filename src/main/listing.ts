@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process'
 import type { CloudState, DirListing, DriveInfo, Entry, QuickPlace, RecentFile } from '@shared/types'
 import { t } from '@shared/i18n'
 import * as host from './shellhost'
+import { POWERSHELL, system32 } from './winpaths'
 
 const HIDDEN_NAMES = new Set([
   '$recycle.bin',
@@ -98,7 +99,7 @@ function entriesFromRows(dir: string, rows: Array<[string, number, number, numbe
   return out
 }
 
-const ATTRIB_EXE = path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'attrib.exe')
+const ATTRIB_EXE = system32('attrib.exe')
 // "A  SH        C:\dir\name": flag letters, whitespace, then a path starting with a drive or UNC prefix.
 // The flag field's width differs between Windows versions, so anchor on the path instead of a column.
 const ATTRIB_LINE = /^([A-Z ]*?)\s+((?:[A-Za-z]:\\|\\\\).*)$/
@@ -127,6 +128,42 @@ function attrFlags(dir: string): Promise<Map<string, string>> {
       }
     )
   })
+}
+
+/**
+ * attrib.exe's letters don't include the recall attributes; O (offline) and U (unpinned: OneDrive may keep it in the
+ * cloud only) count as online-only — the safe side: such a file is not read for a preview without asking.
+ */
+function cloudFromLetters(flags: string): CloudState {
+  if (/[OU]/.test(flags)) return 1
+  return flags.includes('P') ? 3 : 0
+}
+
+/**
+ * Whether each path is online-only (1) or not (0), reading nothing but its attributes: for files outside the listing
+ * (a Markdown document's pictures, the items of a label list). At most 2000; an answer that cannot be had counts as
+ * online-only.
+ */
+export async function cloudStates(paths: string[]): Promise<CloudState[]> {
+  const list = paths.slice(0, 2000)
+  if (host.available()) {
+    try {
+      const at = await host.call<number[]>('attrs', { paths: list }, 15_000)
+      return list.map((_, i) => (typeof at[i] === 'number' && at[i] >= 0 ? cloudState(at[i], 0) : 0))
+    } catch (err) {
+      if (!host.isHostFailure(err)) return list.map(() => 1)
+    }
+  }
+  const byDir = new Map<string, Promise<Map<string, string>>>()
+  return Promise.all(
+    list.map(async (p) => {
+      const dir = path.dirname(p)
+      let flags = byDir.get(dir.toLowerCase())
+      if (!flags) byDir.set(dir.toLowerCase(), (flags = attrFlags(dir)))
+      const f = (await flags).get(path.basename(p).toLowerCase())
+      return f ? cloudFromLetters(f) : 0
+    })
+  )
 }
 
 /** One entry from a full path and its attributes (Windows' index answers this way: no reparse tag). */
@@ -206,6 +243,7 @@ async function listDirNode(dir: string): Promise<DirListing> {
         e.attrs = ['R', 'H', 'S', 'A'].filter((c) => f.includes(c)).join('')
         if (f.includes('H')) e.hidden = true
         if (f.includes('H') && f.includes('S')) e.system = true
+        e.cloud = cloudFromLetters(f)
       }
     }
     return { path: dir, entries }
@@ -250,6 +288,8 @@ export function describeError(err: unknown): string {
       return t('応答がありません（ネットワークや外付けドライブを確認してください）')
     case 'ETRASH':
       return t('ごみ箱に移動できませんでした ({code})', { code: e?.message ?? '' })
+    case 'ECANCELED':
+      return t('中止しました')
     default:
       return e?.message ?? String(err)
   }
@@ -334,7 +374,7 @@ export function runPowerShell(script: string, timeout = 10_000): Promise<string>
   const wrapped = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; try { ${script} } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }`
   return new Promise((resolve, reject) => {
     execFile(
-      'powershell.exe',
+      POWERSHELL,
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', wrapped],
       { timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024 },
       (err, stdout, stderr) => {

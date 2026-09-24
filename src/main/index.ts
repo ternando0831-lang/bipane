@@ -7,8 +7,24 @@ import { execFile } from 'node:child_process'
 import { resolveLang, setLang, t } from '@shared/i18n'
 import { FEEDBACK_EMAIL, type FeedbackKind } from '@shared/app-info'
 import type { IconRequest, NativeMenuRequest, NativeMenuResult, OpRequest, SearchRequest, StatInfo, ThumbRequest } from '@shared/types'
-import { listDir, listDrives, listSubdirs, quickPlaces, recentFiles, describeError } from './listing'
-import { cancelOp, checkConflicts, closeAllWatchers, registerJob, releaseWatches, removePaths, runOp, setWatchForeground, trashPaths, unwatchDir, watchDir } from './fsops'
+import { cloudStates, listDir, listDrives, listSubdirs, quickPlaces, recentFiles, describeError } from './listing'
+import {
+  cancelOp,
+  cancelWritingJobs,
+  checkConflicts,
+  closeAllWatchers,
+  explain,
+  registerJob,
+  releaseWatches,
+  removePaths,
+  runOp,
+  setWatchForeground,
+  trashPaths,
+  unwatchDir,
+  watchDir,
+  writingJobs
+} from './fsops'
+import { createFromTemplate, hashFile, newFileTypes, photoDates, restoreTrash } from './fileextras'
 import { cancelSearch, everythingStatus, startSearch } from './search'
 import { cancelThumbs, getIconDataUrl, getThumb } from './icons'
 import * as shellhost from './shellhost'
@@ -154,6 +170,23 @@ function createWindow(): void {
   win.webContents.on('will-navigate', (e, url) => {
     if (url !== win?.webContents.getURL()) e.preventDefault()
   })
+  // A frame of a preview (an HTML document, a PDF) is untrusted content: a link in it must not take the frame to
+  // another page or a network share. The app's own page may still point its frames somewhere (that is how a preview
+  // loads); only a frame navigating itself (or being navigated by another frame) is stopped.
+  win.webContents.on('will-frame-navigate', (details) => {
+    if (details.isMainFrame) return
+    const main = win?.webContents.mainFrame
+    const by = details.initiator
+    if (!by || !main || by.processId !== main.processId || by.routingId !== main.routingId) details.preventDefault()
+  })
+  // nothing the app shows is a download (a link in a previewed document could offer one): no save dialogs
+  win.webContents.session.on('will-download', (e) => e.preventDefault())
+  // quitting in the middle of a copy / an extraction leaves damaged files under their final names: ask first
+  win.on('close', (e) => {
+    if (closeAnyway || !writingJobs()) return
+    e.preventDefault()
+    void confirmCloseDuringJobs()
+  })
   win.webContents.setWindowOpenHandler(({ url }) => {
     // web links go to the browser, mailto: to the mail app; nothing else (file:, custom schemes) is handed out
     if (/^(https?:\/\/|mailto:)/i.test(url)) void shell.openExternal(url)
@@ -168,6 +201,33 @@ function createWindow(): void {
     win.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
     win.loadFile(path.join(__dirname, '../renderer/index.html'))
+  }
+}
+
+/** Set once the user chose to stop the file operations still running and close. */
+let closeAnyway = false
+let askingToClose = false
+async function confirmCloseDuringJobs(): Promise<void> {
+  if (askingToClose || !win || win.isDestroyed()) return
+  askingToClose = true
+  try {
+    const r = await dialog.showMessageBox(win, {
+      type: 'warning',
+      title: 'Explore Me',
+      message: t('ファイルの操作が終わっていません'),
+      detail: t('今閉じると、コピー中・展開中のファイルが途中のまま残ります。操作を中止して閉じますか？'),
+      buttons: [t('終わるまで待つ'), t('中止して閉じる')],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    })
+    if (r.response !== 1) return
+    // each job removes what it was writing when it stops; give them the time to
+    await cancelWritingJobs(15_000)
+    closeAnyway = true
+    win?.close()
+  } finally {
+    askingToClose = false
   }
 }
 
@@ -334,13 +394,15 @@ function registerIpc(): void {
   )
   ipc.handle(
     'fs:resolve',
-    wrap(async (input: string, base: string) => {
-      let s = input.trim().replace(/^"|"$/g, '').replace(/\//g, '\\')
-      s = s.replace(/%([^%]+)%/g, (m, name: string) => {
-        const key = Object.keys(process.env).find((k) => k.toLowerCase() === name.toLowerCase())
-        return key ? process.env[key] ?? m : m
-      })
-      if (s === '~' || s.startsWith('~\\')) s = app.getPath('home') + s.slice(1)
+    wrap(async (input: string, base: string, literal = false) => {
+      let s = literal ? input : input.trim().replace(/^"|"$/g, '').replace(/\//g, '\\')
+      if (!literal) {
+        s = s.replace(/%([^%]+)%/g, (m, name: string) => {
+          const key = Object.keys(process.env).find((k) => k.toLowerCase() === name.toLowerCase())
+          return key ? (process.env[key] ?? m) : m
+        })
+        if (s === '~' || s.startsWith('~\\')) s = app.getPath('home') + s.slice(1)
+      }
       if (/^[A-Za-z]:$/.test(s)) s += '\\'
       // `\\server` alone lists its shares; path.resolve would read it as `\server` on the current drive
       const server = s.match(/^\\\\([^\\?.][^\\]*)\\?$/)
@@ -398,12 +460,23 @@ function registerIpc(): void {
         }
       }
       // a pane showing the inside of the folder holds a watch that would make Windows refuse the rename
-      await releaseWatches([from], () => fs.rename(from, to))
+      try {
+        await releaseWatches([from], () => fs.rename(from, to))
+      } catch (err) {
+        // in use: say by what (Restart Manager), as Explorer's own message does
+        throw new Error(await explain(err, from))
+      }
     })
   )
   ipc.handle('fs:trash', wrap((paths: string[]) => trashPaths(paths)))
+  ipc.handle('fs:restoreTrash', wrap((items: Array<{ path: string; since: number }>) => restoreTrash(items)))
   ipc.handle('fs:remove', wrap((paths: string[]) => removePaths(paths)))
   ipc.handle('fs:checkConflicts', wrap((s: string[], d: string) => checkConflicts(s, d)))
+  ipc.handle('fs:cloud', wrap((ps: string[]) => cloudStates(Array.isArray(ps) ? ps.filter((p) => typeof p === 'string') : [])))
+  ipc.handle('fs:hash', wrap((req: { id: string; path: string }) => hashFile(req)))
+  ipc.handle('fs:newFileTypes', () => newFileTypes())
+  ipc.handle('fs:createFromTemplate', wrap((ext: string, p: string) => createFromTemplate(ext, p)))
+  ipc.handle('fs:photoDates', wrap((ps: string[]) => photoDates(ps)))
   ipc.handle('fs:run', (e, req: OpRequest) => runOp(req, e.sender))
   ipc.handle('fs:cancel', wrap((id: string) => cancelOp(id)))
   ipc.handle('fs:dirSize', (e, req: { id: string; path: string }) => {
@@ -598,7 +671,12 @@ function registerIpc(): void {
     const owner = BrowserWindow.fromWebContents(e.sender)
     // start where the setting points (Electron 43+ would otherwise open Downloads)
     const current = (prefsCache as { startupFolder?: unknown } | null)?.startupFolder
-    const defaultPath = typeof current === 'string' && current && existsSync(current) ? current : app.getPath('home')
+    // asynchronously and briefly: a folder on a server that does not answer must not hold up every window
+    const there =
+      typeof current === 'string' && current
+        ? await Promise.race([fs.stat(current).then((s) => s.isDirectory(), () => false), new Promise<boolean>((r) => setTimeout(() => r(false), 1500))])
+        : false
+    const defaultPath = there ? (current as string) : app.getPath('home')
     const opts: Electron.OpenDialogOptions = { properties: ['openDirectory'], defaultPath }
     const r = owner ? await dialog.showOpenDialog(owner, opts) : await dialog.showOpenDialog(opts)
     return r.canceled ? null : (r.filePaths[0] ?? null)
@@ -609,7 +687,23 @@ function registerIpc(): void {
   })
 }
 
-/** Text preview decoding: UTF-8 / UTF-16 by BOM, strict UTF-8, then Shift_JIS as the local fallback. */
+/** Windows' ANSI code page for the system locale (what Notepad reads a file without UTF-8 in as), by language. */
+function legacyCodePage(): { label: string; name: string } {
+  const loc = (app.getSystemLocale?.() || app.getLocale()).toLowerCase()
+  const lang = loc.split('-')[0]
+  if (lang === 'ja') return { label: 'shift_jis', name: 'Shift_JIS' }
+  if (lang === 'zh') return /tw|hk|mo|hant/.test(loc) ? { label: 'big5', name: 'Big5' } : { label: 'gbk', name: 'GBK' }
+  if (lang === 'ko') return { label: 'euc-kr', name: 'EUC-KR' }
+  const cp: Record<string, string> = {
+    ru: '1251', uk: '1251', bg: '1251', sr: '1251', be: '1251', mk: '1251',
+    pl: '1250', cs: '1250', sk: '1250', hu: '1250', ro: '1250', hr: '1250', sl: '1250',
+    el: '1253', tr: '1254', he: '1255', ar: '1256', fa: '1256', lt: '1257', lv: '1257', et: '1257', vi: '1258', th: '874'
+  }
+  const n = cp[lang] ?? '1252'
+  return { label: n === '874' ? 'windows-874' : `windows-${n}`, name: `Windows-${n}` }
+}
+
+/** Text preview decoding: UTF-8 / UTF-16 by BOM, strict UTF-8, then the system's legacy code page. */
 function decodeText(buf: Buffer, truncated: boolean): { text: string; binary: boolean; encoding: string } {
   if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
     const even = buf.subarray(2, 2 + Math.floor((buf.length - 2) / 2) * 2)
@@ -640,8 +734,10 @@ function decodeText(buf: Buffer, truncated: boolean): { text: string; binary: bo
   try {
     decoded = { text: new TextDecoder('utf-8', { fatal: true }).decode(body), encoding: 'UTF-8' }
   } catch {
-    // Shift_JIS decoding never fails (bad bytes become U+FFFD): any binary without a NUL up front would pass as text
-    decoded = { text: new TextDecoder('shift_jis').decode(buf), encoding: 'Shift_JIS' }
+    // not UTF-8: the code page this Windows uses for old files (Shift_JIS here, Windows-1252 on an English system…).
+    // A legacy decoder never fails (bad bytes become U+FFFD): any binary without a NUL up front would pass as text
+    const cp = legacyCodePage()
+    decoded = { text: new TextDecoder(cp.label).decode(buf), encoding: cp.name }
   }
   if (garbled(decoded.text)) return { text: '', binary: true, encoding: '' }
   return { ...decoded, binary: false }
@@ -668,7 +764,9 @@ process.on('uncaughtException', (err) => console.error('[main uncaught]', err))
 process.on('unhandledRejection', (err) => console.error('[main unhandled rejection]', err))
 
 // One process: a second launch hands its path to the running window instead of opening another
-if (!app.requestSingleInstanceLock()) {
+const primary = app.requestSingleInstanceLock()
+if (!primary) {
+  // (Electron still fires 'ready' after an early quit: nothing below may start a window or the helper then)
   app.quit()
 } else {
   app.on('second-instance', (_e, argv, cwd) => {
@@ -690,10 +788,16 @@ if (!app.requestSingleInstanceLock()) {
 app.setAppUserModelId('dev.terua.exploreme')
 
 app.whenReady().then(() => {
+  if (!primary) return
   // until the page says which language it chose (Settings may fix one), follow Windows' display language
   setLang(resolveLang('auto', app.getPreferredSystemLanguages()[0] ?? app.getLocale()))
   Menu.setApplicationMenu(null)
   shellhost.warmUp() // the first listing should not pay for starting the helper
+  // a dialog of the helper (Open with, the recycle bin's warning) disables the window while it is up; if the helper
+  // dies meanwhile nothing would enable it again
+  shellhost.onExit((hadModal) => {
+    if (hadModal && win && !win.isDestroyed()) win.setEnabled(true)
+  })
   registerIpc()
   createWindow()
   app.on('activate', () => {

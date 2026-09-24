@@ -78,7 +78,7 @@ export function typeLabel(e: Entry): string {
 const collator = new Intl.Collator(['ja', 'en'], { numeric: true, sensitivity: 'base' })
 
 /** Sortable columns of the details view (also the column identifiers for the header). */
-export type SortKey = 'name' | 'ext' | 'size' | 'mtime' | 'birthtime' | 'attrs'
+export type SortKey = 'name' | 'ext' | 'size' | 'mtime' | 'birthtime' | 'attrs' | 'taken'
 
 /** `foldersFirst`: Explorer's way (folders on top whatever the sort); off mixes them (設定 → 一覧の見た目). */
 export function sortEntries(entries: Entry[], key: SortKey, asc: boolean, foldersFirst = true): Entry[] {
@@ -101,6 +101,10 @@ export function sortEntries(entries: Entry[], key: SortKey, asc: boolean, folder
         break
       case 'attrs':
         r = collator.compare(a.attrs, b.attrs)
+        break
+      case 'taken':
+        // not known yet, or none: after those that have one
+        r = (a.taken || Infinity) - (b.taken || Infinity) || 0
         break
     }
     if (r === 0) r = collator.compare(a.name, b.name) * (key === 'name' ? 1 : dir)
@@ -195,6 +199,30 @@ export function sameVolume(a: string, b: string): boolean {
 
 export function isSamePath(a: string, b: string): boolean {
   return normalizePath(a).toLowerCase() === normalizePath(b).toLowerCase()
+}
+
+/** Where each path went after some renames / moves: a function from an old path to its new one (unchanged when none
+ *  of them touched it). */
+export type PathMap = (p: string) => string
+
+/**
+ * Renames / moves as one mapping. A path goes through the pair that names it or the deepest folder above it, once:
+ * so a rotation (01 → 02, 02 → 03, 03 → 04) or a swap (a ↔ b) sends every path where its own item ended up — applied
+ * one pair after another, 01's path would follow 02's rename too, and so on down the chain.
+ */
+export function pathMapper(pairs: Array<{ from: string; to: string }>): PathMap {
+  const list = pairs.map((x) => ({ f: normalizePath(x.from).toLowerCase(), to: x.to })).sort((a, b) => b.f.length - a.f.length)
+  return (p) => {
+    if (isHomePath(p) || !list.length) return p
+    const n = normalizePath(p)
+    const l = n.toLowerCase()
+    for (const x of list) {
+      if (l === x.f) return x.to
+      const prefix = x.f.endsWith('\\') ? x.f : x.f + '\\'
+      if (l.startsWith(prefix)) return joinPath(x.to, n.slice(prefix.length))
+    }
+    return p
+  }
 }
 
 /** True when `child` is `parent` itself or somewhere below it. */

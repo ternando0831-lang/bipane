@@ -101,14 +101,16 @@ export class TrayPanel {
     this.render()
   }
   /** Ctrl+S: park the selection, or take it out when everything is already parked. */
-  toggle(paths: string[]): 'added' | 'removed' | 'none' {
-    if (!paths.length) return 'none'
+  /** Park them, or take them out when all are parked already. `n`: how many went in; `had`: those that were in
+   *  before (lower-cased) — the rest that did not go in found the tray full. */
+  toggle(paths: string[]): { kind: 'added'; n: number; had: Set<string> } | { kind: 'removed' | 'none' } {
+    if (!paths.length) return { kind: 'none' }
     if (paths.every((p) => inTray(p))) {
       this.remove(paths)
-      return 'removed'
+      return { kind: 'removed' }
     }
-    this.add(paths)
-    return 'added'
+    const had = new Set(paths.filter((p) => inTray(p)).map((p) => p.toLowerCase()))
+    return { kind: 'added', n: this.add(paths), had }
   }
   validPaths(): string[] {
     return settings.tray.filter((p) => !this.missing.has(p.toLowerCase()))

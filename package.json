@@ -18,7 +18,8 @@
     "i18n": "node scripts/i18n-check.mjs",
     "dist": "node scripts/build-native.mjs && node scripts/notices.mjs && electron-vite build && electron-builder --win nsis --publish never",
     "dist:dir": "node scripts/build-native.mjs && node scripts/notices.mjs && electron-vite build && electron-builder --win --dir --publish never",
-    "notices": "node scripts/notices.mjs"
+    "notices": "node scripts/notices.mjs",
+    "test": "node scripts/test.mjs"
   },
   "devDependencies": {
     "@types/yauzl": "^3.4.0",

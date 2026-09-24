@@ -2,6 +2,7 @@ import type { Entry } from '@shared/types'
 import { t } from '@shared/i18n'
 import { Preview } from './preview'
 import { formatSize } from './format'
+import { closeMenu } from './menu'
 
 /**
  * クイックルック: Space shows the item under the cursor full-window; the arrow keys walk the list (the pane's cursor
@@ -85,6 +86,7 @@ export class QuickLook {
     if (!items[i]) return
     this.host = host
     this.index = i
+    closeMenu() // a menu left open would take the arrows meant for this viewer
     document.body.append(this.overlay)
     this.preview.setVisible(true, false) // the viewer has its own entrance; no sliding width inside it
     this.overlay.focus({ preventScroll: true })

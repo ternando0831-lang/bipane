@@ -39,10 +39,14 @@ export async function exe(ctx: ViewCtx): Promise<void> {
     ctx.row(t('CPU'), kind ? `${info.pe.machine} (${kind})` : info.pe.machine)
   }
   const s = info.signature
-  const status = SIGNATURE[s.status]?.() ?? t('署名を確認できませんでした（{code}）', { code: s.status.replace(/^error:/, '') })
+  // not checked on purpose: verifying reads the whole file (a 1 GB installer, or one on a server, each time it is
+  // selected) — Windows still checks it when it is run
+  const skipped =
+    s.status === 'skipped' ? (s.reason === 'network' ? t('確認していません（ネットワーク上の大きなファイル）') : t('確認していません（大きなファイル）')) : null
+  const status = skipped ?? SIGNATURE[s.status]?.() ?? t('署名を確認できませんでした（{code}）', { code: s.status.replace(/^error:/, '') })
   const who = s.signer ? t('{status}: {signer}', { status, signer: s.signer }) : status
   ctx.row(t('デジタル署名'), s.via === 'catalog' ? t('{text}（Windows のカタログ）', { text: who }) : who)
-  const badge = el('div', 'pv-sig ' + (s.status === 'valid' ? 'ok' : s.status === 'none' ? 'none' : 'warn'), who)
+  const badge = el('div', 'pv-sig ' + (s.status === 'valid' ? 'ok' : s.status === 'none' || skipped ? 'none' : 'warn'), who)
   ctx.stage.firstElementChild?.append(badge)
 }
 
@@ -80,7 +84,8 @@ export async function shortcut(ctx: ViewCtx): Promise<void> {
   ctx.row(t('リンク先'), s.target, 'System.Link.TargetParsingPath')
   if (s.args) ctx.row(t('引数'), s.args, 'System.Link.Arguments')
   const box = ctx.stage.firstElementChild
-  if (!s.exists) box?.append(el('div', 'pv-sig warn', t('リンク先が見つかりません')))
+  // (null: a network target, not looked at — revealing it is the user's own step)
+  if (s.exists === false) box?.append(el('div', 'pv-sig warn', t('リンク先が見つかりません')))
   else box?.append(button(t('リンク先を表示'), () => ctx.reveal(s.target)))
 }
 

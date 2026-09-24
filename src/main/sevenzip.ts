@@ -29,6 +29,18 @@ interface Result {
   partial?: string[]
   /** the items it wrote, as the archive names them */
   extracted?: string[]
+  /** a listing with `maxItems`: every item counted, only the first ones in `out` */
+  summary?: { count: number; size: number; tops: string[] }
+}
+
+/** 7-Zip could not read it; `notArchive`: not an archive of any kind it knows (as opposed to a damaged one). */
+class ArchiveError extends Error {
+  constructor(
+    message: string,
+    readonly notArchive: boolean
+  ) {
+    super(message)
+  }
 }
 
 export interface Run {
@@ -120,6 +132,11 @@ function parseList(out: string[]): Item[] {
 /** A 7-Zip message with the worker's mount points (/a…/ = the archive's folder, /d/ = the destination) taken out. */
 const clean = (line: string): string => line.replace(/(^|[\s'"])\/(a[0-9a-f]*|d)\//g, '$1').trim()
 
+/** 7-Zip does not recognise the file as an archive at all (rather than finding a damaged one). */
+function notAnArchive(r: Result): boolean {
+  return [...r.err, ...r.out].map(clean).some((l) => /^Open ERROR: Can ?not open the file as (\[[^\]]*\] )?archive/i.test(l) || /^Is not archive$/.test(l))
+}
+
 /**
  * The message 7-Zip gave for a failure, in words the user can act on. Only its own message lines count (anchored at
  * the start): the archive's name and the item names are printed too, and "encrypted-backup.rar" is not a password.
@@ -130,8 +147,7 @@ function failure(r: Result): string {
   // no terminal to type into: a password prompt ends the run ("Enter password:", then an exception)
   if (has(/^Enter password/) || has(/^ERROR: Wrong password\b/) || has(/^Open ERROR: Can ?not open encrypted archive/i))
     return t('パスワード付きの書庫は展開できません')
-  if (has(/^Open ERROR: Can ?not open the file as (\[[^\]]*\] )?archive/i) || has(/^Is not archive$/))
-    return t('書庫として開けませんでした（壊れているか、対応していない形式です）')
+  if (notAnArchive(r)) return t('書庫として開けませんでした（壊れているか、対応していない形式です）')
   if (has(/^ERROR: (CRC Failed|Data Error|Unexpected end of data|Headers Error)\b/) || has(/^(Unexpected end of archive|There are data after the end of archive|Headers Error)$/))
     return t('書庫が壊れています')
   if (has(/No space left on device|ENOSPC/)) return t('ディスクの空き容量が足りません')
@@ -146,35 +162,42 @@ const landing = (dir: string, item: string): string => path.join(dir, ...item.sp
 
 /** The archive's items; null when the listing was cancelled. `track` gets the run (its cancel stops it). */
 async function listItems(archive: string, track?: (r: Run) => void): Promise<Item[] | null> {
-  const run1 = run({ op: 'list', archive })
+  const r = await listRun(archive, undefined, track)
+  return r && parseList(r.out)
+}
+
+/** `l -slt`, the first `maxItems` in full (all of them when undefined) and a count of the rest; null when cancelled. */
+async function listRun(archive: string, maxItems: number | undefined, track?: (r: Run) => void): Promise<Result | null> {
+  const run1 = run({ op: 'list', archive, ...(maxItems !== undefined ? { maxItems } : {}) })
   track?.(run1)
   const r = await run1.result
   if (r.cancelled) return null
-  if (r.rc !== 0 && r.rc !== 1) throw new Error(failure(r))
-  return parseList(r.out)
+  if (r.rc !== 0 && r.rc !== 1) throw new ArchiveError(failure(r), notAnArchive(r))
+  return r
 }
 
 /** Names at the top of the archive and the number of items (the same answer listZip gives). */
 export async function list7z(archive: string): Promise<{ names: string[]; count: number }> {
-  const items = (await listItems(archive)) ?? []
-  const top = new Set(items.map((i) => topOf(i.path)).filter(Boolean))
-  return { names: [...top], count: items.length }
+  const r = await listRun(archive, 0)
+  return { names: r?.summary?.tops ?? [], count: r?.summary?.count ?? 0 }
 }
 
 /** The items for the preview: the first `max`, and the totals; null when cancelled (`track` gets the run). */
 export async function entries7z(archive: string, max: number, track?: (r: Run) => void): Promise<ArchiveListing | null> {
-  const items = await listItems(archive, track)
-  if (!items) return null
-  const entries: ArchiveEntry[] = items.slice(0, max).map((i) => ({
-    path: i.path.replace(/\\/g, '/'),
-    isDir: i.isDir,
-    size: i.size,
-    packed: i.packed,
-    mtime: i.mtime,
-    encrypted: i.encrypted
-  }))
-  const totalSize = items.reduce((s, i) => s + (i.isDir ? 0 : i.size), 0)
-  return { entries, count: items.length, totalSize, truncated: items.length > entries.length }
+  const r = await listRun(archive, max, track)
+  if (!r) return null
+  const entries: ArchiveEntry[] = parseList(r.out)
+    .slice(0, max)
+    .map((i) => ({
+      path: i.path.replace(/\\/g, '/'),
+      isDir: i.isDir,
+      size: i.size,
+      packed: i.packed,
+      mtime: i.mtime,
+      encrypted: i.encrypted
+    }))
+  const count = r.summary?.count ?? entries.length
+  return { entries, count, totalSize: r.summary?.size ?? 0, truncated: count > entries.length }
 }
 
 type Send = (p: Partial<OpProgress>) => void
@@ -200,10 +223,14 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
   const send = sender(req.id, wc)
   let current: Run | null = null
   let cancelled = false
-  const unregister = registerJob(req.id, () => {
-    cancelled = true
-    current?.cancel()
-  })
+  const unregister = registerJob(
+    req.id,
+    () => {
+      cancelled = true
+      current?.cancel()
+    },
+    true
+  )
   const track = (r: Run): void => {
     current = r
     if (cancelled) r.cancel() // asked while it was being started
@@ -234,7 +261,9 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
       let inner: Item[] | null
       try {
         inner = await listItems(tar, track)
-      } catch {
+      } catch (err) {
+        // a damaged tar is an error to report, not a finished extraction of one odd file
+        if (!(err instanceof ArchiveError) || !err.notArchive) throw err
         // named .tar but not one: what the user gets is the file itself
         const to = landing(req.destDir, items[0].path.split('/').pop()!)
         await fs.rename(tar, to).catch(() => fs.copyFile(tar, to, 1))
@@ -260,6 +289,20 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
       }
       exclude.add(it.path)
     }
+    // "Foo.txt" and "foo.txt" (an archive made on Linux), or two names that become the same once made Windows-safe:
+    // Windows can hold one of them. The first stays; the others are left out and named rather than silently lost
+    // (or, extracting over what exists, silently written over the first)
+    const landed = new Map<string, string>()
+    for (const it of items) {
+      if (it.isDir || exclude.has(it.path)) continue
+      const key = landing(req.destDir, it.path).toLowerCase()
+      const first = landed.get(key)
+      if (first === undefined) landed.set(key, it.path)
+      else {
+        notes.push(t('{name}: 「{first}」と同じ名前になるため展開しません（Windows では大文字と小文字を区別しません）', { name: it.path, first }))
+        exclude.add(it.path)
+      }
+    }
     // names in a legacy code page (Shift_JIS in an old tar / lzh / rar): this build of 7-Zip reads them as UTF-8 and
     // what comes out cannot be turned back (-mcp has no effect). Say so rather than leave odd names unexplained
     // eslint-disable-next-line no-misleading-character-class
@@ -281,13 +324,15 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
     track(extract)
     const r = await extract.result
     // what it was writing when it stopped is incomplete (cancelled, or failed half-way)
+    const partial = new Set((r.partial ?? []).map((p) => p.toLowerCase()))
     for (const p of r.partial ?? []) await fs.rm(p, { force: true }).catch(() => undefined)
-    const done = Math.min(r.done ?? 0, total)
-    if (r.cancelled || cancelled) return { done, cancelled: true }
+    // everything it did write carries the mark, also when it stopped half-way
     await markFromInternet(
       zone,
-      (r.extracted ?? []).map((p) => landing(req.destDir, p))
+      (r.extracted ?? []).map((p) => landing(req.destDir, p)).filter((p) => !partial.has(p.toLowerCase()))
     )
+    const done = Math.min(r.done ?? 0, total)
+    if (r.cancelled || cancelled) return { done, cancelled: true }
     // "ERROR: CRC Failed : photos/a.jpg": 7-Zip keeps the damaged file — say which ones they are
     const named = new Set<string>()
     for (const l of r.err.map(clean)) {

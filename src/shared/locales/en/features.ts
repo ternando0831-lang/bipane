@@ -193,5 +193,95 @@ export const features: Record<string, Phrase> = {
   カーネル: 'Kernel',
   セル: 'Cells',
   '（文字がありません）': '(no text)',
-  '… 先頭 1 MB のみ表示': '… only the first 1 MB is shown'
+  '… 先頭 1 MB のみ表示': '… only the first 1 MB is shown',
+
+  // archives: names Windows cannot keep apart
+  '{name}: 「{first}」と同じ名前になるため展開しません（Windows では大文字と小文字を区別しません）': (v) =>
+    `${v['name']}: not extracted — it would get the same name as “${v['first']}” (Windows does not tell upper and lower case apart)`,
+
+  // file operations: in use, closing mid-way, the conflict dialog, progress
+  '（{apps} が使用中）': (v) => ` (in use by ${v['apps']})`,
+  '、': ', ',
+  ファイルの操作が終わっていません: 'File operations are still running',
+  '今閉じると、コピー中・展開中のファイルが途中のまま残ります。操作を中止して閉じますか？':
+    'Closing now would leave the files being copied or extracted half-written. Stop the operations and close?',
+  終わるまで待つ: 'Wait until they finish',
+  中止して閉じる: 'Stop and close',
+  新しい: 'Newer',
+  入ってくる項目: 'Incoming',
+  既にある項目: 'Already there',
+  フォルダーの中身を統合します: 'The folders’ contents are merged',
+  新しい方だけ上書き: 'Replace older only',
+  '約 {n} 秒': (v) => `about ${plural(v['n'] ?? '', 'second')}`,
+  '{m} 分 {s} 秒': (v) => `${v['m']} min ${v['s']} s`,
+  '{h} 時間 {m} 分': (v) => `${v['h']} h ${v['m']} min`,
+  '残り {time}': (v) => `${v['time']} left`,
+  クリップボードを読めませんでした: 'Could not read the clipboard',
+  'SHA-256 を計算: {name}': (v) => `SHA-256: ${v['name']}`,
+  'ハッシュ (SHA-256) を計算': 'Compute hash (SHA-256)',
+  'ハッシュを計算するにはダウンロードが必要です。続けますか？': 'The file has to be downloaded to compute its hash. Continue?',
+  続ける: 'Continue',
+
+  // undo of a delete (out of the recycle bin), and of other steps
+  '補助プロセスが動いていないため、ごみ箱から戻せません': 'Items cannot be restored from the Recycle Bin because the helper process is not running',
+  '削除: {name}': (v) => `Delete: ${v['name']}`,
+  '削除 {n} 件': (v) => `Delete ${plural(v['n'] ?? '', 'item')}`,
+  'ごみ箱に見つからないため {n} 件は戻せません': (v) => `${plural(v['n'] ?? '', 'item')} could not be found in the Recycle Bin`,
+  'ごみ箱から戻せなかった項目が {n} 件あります': (v) => `${plural(v['n'] ?? '', 'item')} could not be restored from the Recycle Bin`,
+  ごみ箱に見つかりません: 'Not found in the Recycle Bin',
+  ファイルは作成後に変更されています: 'The file has changed since it was created',
+  '{name} をごみ箱に移動しますか？': (v) => `Move ${v['name']} to the Recycle Bin?`,
+  名前を変更した項目が見つかりません: 'The renamed item cannot be found',
+  '「{name}」という名前は別の項目が使っています': (v) => `Another item is named “${v['name']}” now`,
+  やり直しました: 'Redone',
+  '同じ名前の項目が既にあるため {n} 件はやり直していません': (v) => `${plural(v['n'] ?? '', 'item')} not redone: an item of the same name is there now`,
+
+  // new items (Windows' own kinds)
+  '新規 {name}': (v) => `New ${v['name']}`,
+  'その他の新規作成…': 'More new items…',
+
+  // grouping, 撮影日時
+  撮影日時: 'Date taken',
+  撮影日時なし: 'No date taken',
+  グループなし: 'No grouping',
+  グループ: 'Group',
+  'グループ: {name}': (v) => `Group by: ${v['name']}`,
+  日付なし: 'No date',
+  今日: 'Today',
+  昨日: 'Yesterday',
+  今週の前半: 'Earlier this week',
+  先週: 'Last week',
+  今月の前半: 'Earlier this month',
+  先月: 'Last month',
+  今年の前半: 'Earlier this year',
+  '{y} 年': (v) => String(v['y']),
+  空: 'Empty',
+  '極小 (16 KB 未満)': 'Tiny (under 16 KB)',
+  '小 (16 KB - 1 MB)': 'Small (16 KB - 1 MB)',
+  '中 (1 - 128 MB)': 'Medium (1 - 128 MB)',
+  '大 (128 MB - 1 GB)': 'Large (128 MB - 1 GB)',
+  '特大 (1 - 4 GB)': 'Huge (1 - 4 GB)',
+  '巨大 (4 GB 超)': 'Gigantic (over 4 GB)',
+
+  // the filter box, the path's separators, previews
+  '名前の一部のほか、*.jpg　ext:png　kind:画像　size:>10MB　date:今日 のように書けます':
+    'Part of a name, or: *.jpg   ext:png   kind:picture   size:>10MB   date:today',
+  フォルダーを開けませんでした: 'Could not open the folder',
+  '（フォルダーはありません）': '(no folders)',
+  この中のフォルダー: 'Folders in here',
+  '（クラウドにのみある画像: {name}）': (v) => `(picture only in the cloud: ${v['name']})`,
+  '確認していません（ネットワーク上の大きなファイル）': 'Not checked (a large file on the network)',
+  '確認していません（大きなファイル）': 'Not checked (a large file)',
+
+  // limits
+  '空き {free} / {total}': (v) => `${v['free']} free of ${v['total']}`,
+  仮置きがいっぱいです: 'The tray is full',
+  '仮置きに入れられるのは {n} 件までです。': (v) => `The tray holds up to ${plural(v['n'] ?? '', 'item')}.`,
+  これ以上ピン留めできません: 'Cannot pin any more folders',
+  'ピン留めできるのは {n} 件までです。使わなくなったものを外してから追加してください。': (v) =>
+    `Up to ${plural(v['n'] ?? '', 'folder')} can be pinned. Unpin ones you no longer use first.`,
+  設定を保存しきれませんでした: 'Not everything could be saved',
+  '保存できる量を超えたため、古いカラーラベルとフォルダーごとの表示方法の一部を保存していません。':
+    'The storage is full: some of the oldest color labels and per-folder views were not saved.',
+  '保存できる量を超えたため、設定を保存できませんでした。': 'The storage is full: the settings could not be saved.'
 }
