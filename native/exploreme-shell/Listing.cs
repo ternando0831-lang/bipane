@@ -237,5 +237,17 @@ namespace ShellHost {
       }
       return J.Arr(items);
     }
+
+    /// <summary>The file system of the volume <paramref name="path"/> is on ("NTFS", "FAT32", "exFAT"…; "" when it
+    /// cannot be told). A mounted folder or a share is asked about itself, not about the drive it sits under.</summary>
+    public static string VolumeFs(string path) {
+      var root = new StringBuilder(1024);
+      if (!Win.GetVolumePathNameW(path, root, (uint)root.Capacity)) return J.Q("");
+      var nb = new StringBuilder(261);
+      var fb = new StringBuilder(261);
+      uint serial, maxc, flags;
+      if (!Win.GetVolumeInformationW(root.ToString(), nb, nb.Capacity, out serial, out maxc, out flags, fb, fb.Capacity)) return J.Q("");
+      return J.Q(fb.ToString());
+    }
   }
 }

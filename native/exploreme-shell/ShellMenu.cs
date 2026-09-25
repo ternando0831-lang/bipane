@@ -1,6 +1,7 @@
 // The real shell context menu (IContextMenu) for items or a folder background, shown from our own
 // hidden window. Verbs the app implements itself (open a folder, rename, delete, paste, new folder)
 // are handed back instead of being invoked, so they go through the app's undo / refresh / in-place editor.
+// One verb can also be run without showing the menu (invokeVerb; a drive's eject: driveEject).
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -196,6 +197,77 @@ namespace ShellHost {
         if (cm != null) Marshal.ReleaseComObject(cm);
         foreach (var p in toFree) Win.CoTaskMemFree(p);
       }
+    }
+
+    /// <summary>
+    /// 「取り出す」 for a drive, the way Explorer's own menu item does it: the drive's "eject" verb (a USB stick is made
+    /// safe to remove, a disc tray opens, a mounted image is dismounted; Windows itself says when the device can be
+    /// unplugged, or that it is in use). `path` must be a drive root ("E:\"). `probe`: only say whether the drive
+    /// offers it, {eject: bool} (whether to show the button), running nothing. Otherwise null once the verb has run
+    /// (runs on a thread of its own: NOASYNC waits for the device, and Windows may ask the user something);
+    /// ENOTSUP when the drive has no such verb.
+    /// </summary>
+    public static string EjectDrive(string path, bool probe, IntPtr owner) {
+      string root = DriveRoot(path);
+      if (root == null) throw new HostError("EINVAL", "not a drive root: " + path);
+      if ((Win.GetLogicalDrives() & (1u << (root[0] - 'A'))) == 0) throw new HostError("ENOENT", "no such drive: " + root);
+      // the drive Windows runs from, whatever its menu offers (Windows To Go)
+      if (string.Equals(root, System.IO.Path.GetPathRoot(Environment.SystemDirectory), StringComparison.OrdinalIgnoreCase)) {
+        if (probe) return J.Obj("eject", "false");
+        throw new HostError("EPERM", "the Windows drive: " + root);
+      }
+      var toFree = new List<IntPtr>();
+      IContextMenu cm = null;
+      IntPtr menu = IntPtr.Zero;
+      try {
+        cm = ItemsMenu(owner, new List<string> { root }, toFree);
+        menu = Win.CreatePopupMenu();
+        cm.QueryContextMenu(menu, 0, FIRST, LAST, CMF_NORMAL);
+        // looked up in the menu rather than invoked by name: a drive without the verb must not get as far as a call
+        uint cmd = FindVerb(cm, menu, "eject");
+        if (probe) return J.Obj("eject", J.B(cmd != 0));
+        if (cmd == 0) throw new HostError("ENOTSUP", "no eject for " + root);
+        var ci = new CMINVOKECOMMANDINFOEX();
+        ci.cbSize = Marshal.SizeOf(typeof(CMINVOKECOMMANDINFOEX));
+        ci.fMask = 0x4000 /*UNICODE*/ | 0x100 /*NOASYNC*/;
+        ci.hwnd = owner; // "in use" and the like come up in front of the app
+        ci.lpVerb = new IntPtr(cmd - FIRST);
+        ci.lpVerbW = new IntPtr(cmd - FIRST);
+        ci.nShow = 1;
+        int hr = cm.InvokeCommand(ref ci);
+        if (hr != 0 && hr != unchecked((int)0x800704C7) /*cancelled*/) throw new HostError("EFAIL", "eject failed 0x" + hr.ToString("x8"));
+        return "null";
+      } finally {
+        if (menu != IntPtr.Zero) Win.DestroyMenu(menu);
+        if (cm != null) Marshal.ReleaseComObject(cm);
+        foreach (var p in toFree) Win.CoTaskMemFree(p);
+      }
+    }
+
+    /// <summary>"E:", "E:\" or "E:/" → "E:\"; null for anything else (a folder, a share, a volume GUID path).</summary>
+    static string DriveRoot(string p) {
+      if (p == null || p.Length < 2 || p.Length > 3 || p[1] != ':') return null;
+      char c = char.ToUpperInvariant(p[0]);
+      if (c < 'A' || c > 'Z' || (p.Length == 3 && p[2] != '\\' && p[2] != '/')) return null;
+      return c + ":\\";
+    }
+
+    /// <summary>The command id of the item with this canonical verb in a filled menu (0: none).</summary>
+    static uint FindVerb(IContextMenu cm, IntPtr menu, string verb) {
+      int n = Win.GetMenuItemCount(menu);
+      for (int i = 0; i < n; i++) {
+        var mii = new MENUITEMINFO();
+        mii.cbSize = Marshal.SizeOf(typeof(MENUITEMINFO));
+        mii.fMask = 0x2 /*MIIM_ID*/ | 0x4 /*MIIM_SUBMENU*/;
+        if (!Win.GetMenuItemInfoW(menu, (uint)i, true, ref mii)) continue;
+        if (mii.hSubMenu != IntPtr.Zero) {
+          uint inner = FindVerb(cm, mii.hSubMenu, verb);
+          if (inner != 0) return inner;
+        } else if (mii.wID >= FIRST && mii.wID <= LAST && string.Equals(Verb(cm, mii.wID), verb, StringComparison.OrdinalIgnoreCase)) {
+          return mii.wID;
+        }
+      }
+      return 0;
     }
 
     /// <summary>

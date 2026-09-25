@@ -1,6 +1,7 @@
 // Explorer's 「新規作成」 file types: HKCR\.ext\ShellNew or HKCR\.ext\<ProgID>\ShellNew with NullFile (an empty
-// file), Data (these bytes) or FileName (a copy of a template). Types that only run a Command (Briefcase, the web
-// documents of some cloud apps) and the ones the app offers itself (folder, shortcut) are left out.
+// file), FileName (a copy of a template) or Data (these bytes), the first of these that is there. Types that only run
+// a Command (Briefcase, the web documents of some cloud apps) and the ones the app offers itself (folder, shortcut) are
+// left out.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -82,18 +83,21 @@ namespace ShellHost {
               if (s == null) continue;
               var t = new Template { Ext = ext, ItemName = s.GetValue("ItemName") as string, MenuText = s.GetValue("MenuText") as string };
               var valueNames = new HashSet<string>(s.GetValueNames(), StringComparer.OrdinalIgnoreCase);
+              // one key can carry several: the order Microsoft documents ("Extending the New Submenu": NullFile makes
+              // Data and FileName ignored, and Data is ignored when FileName is there). An empty FileName names no
+              // template: Data then, when there is one.
+              string fileName = valueNames.Contains("FileName") ? s.GetValue("FileName") as string : null; // REG_EXPAND_SZ comes back expanded
               if (valueNames.Contains("NullFile")) t.Kind = "null";
-              else if (valueNames.Contains("Data")) {
+              else if (!string.IsNullOrEmpty(fileName)) {
+                t.FileName = fileName;
+                t.Kind = "file";
+              } else if (valueNames.Contains("Data")) {
                 object v = s.GetValue("Data");
                 if (v is byte[]) t.Data = (byte[])v;
                 // a text value is written as text in the system's ANSI code page, without its terminating zero
                 else if (v is string) t.Data = Encoding.Default.GetBytes((string)v);
                 if (t.Data == null) continue;
                 t.Kind = "data";
-              } else if (valueNames.Contains("FileName")) {
-                t.FileName = s.GetValue("FileName") as string; // REG_EXPAND_SZ comes back expanded
-                if (string.IsNullOrEmpty(t.FileName)) continue;
-                t.Kind = "file";
               } else continue; // Command / Handler only
               return t;
             }

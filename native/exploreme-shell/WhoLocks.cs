@@ -69,8 +69,11 @@ namespace ShellHost {
         for (int i = 0; i < count && items.Count < Max; i++) {
           int pid = info[i].Process.dwProcessId;
           if (!seen.Add(pid)) continue;
+          // the name is the program's file description, and a program built without one has " " there (csc writes a
+          // blank FileDescription when no AssemblyTitle is set): the exe's own name then says more
           string app = info[i].strAppName;
-          if (string.IsNullOrEmpty(app)) app = ExeName(pid);
+          if (string.IsNullOrWhiteSpace(app)) app = ExeName(pid);
+          else app = app.Trim();
           items.Add(J.Obj("app", J.Q(app ?? ""), "pid", pid.ToString()));
         }
       } catch (Exception e) {

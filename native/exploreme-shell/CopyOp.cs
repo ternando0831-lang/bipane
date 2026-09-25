@@ -57,10 +57,25 @@ namespace ShellHost {
     public static void Cancel(long target) {
       lock (jobs) {
         Job j;
-        if (!jobs.TryGetValue(target, out j)) return;
-        j.Cancel = true;
-        if (j.CancelFlag != IntPtr.Zero) Marshal.WriteInt32(j.CancelFlag, 1);
+        if (jobs.TryGetValue(target, out j)) Stop(j);
       }
+    }
+
+    /// <summary>
+    /// The app went away (stdin closed): stop every copy. Nobody is left to take the file over (rename a `.part` into
+    /// place, finish a move), and a copy left to run holds both files open until it is done; each one removes what it
+    /// wrote, as a cancel does.
+    /// </summary>
+    public static void CancelAll() {
+      lock (jobs) {
+        foreach (var j in jobs.Values) Stop(j);
+      }
+    }
+
+    /// <summary>Under the jobs lock (the copy's thread frees the flag under it).</summary>
+    static void Stop(Job j) {
+      j.Cancel = true;
+      if (j.CancelFlag != IntPtr.Zero) Marshal.WriteInt32(j.CancelFlag, 1);
     }
 
     static string Long(string p) { return Listing.LongPath(p.Replace('/', '\\')); }
@@ -70,6 +85,8 @@ namespace ShellHost {
     }
 
     static string Copy(long id, string src, string dst, bool overwrite, Job job) {
+      // stopped before it began (the app went away right after asking): nothing touched yet
+      if (job.Cancel) throw new HostError("ECANCELED", "cancelled: " + dst);
       string s = Long(src), d = Long(dst);
       if (string.Equals(s, d, StringComparison.OrdinalIgnoreCase)) throw new HostError("EINVAL", "copy onto itself: " + src);
       uint sa = Win.GetFileAttributesW(s);

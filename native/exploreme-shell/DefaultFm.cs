@@ -58,7 +58,7 @@ namespace ShellHost {
     }
 
     /// <summary>the program of a command line: the quoted first token, or everything up to the first space</summary>
-    static string ExeOf(string command) {
+    internal static string ExeOf(string command) {
       if (string.IsNullOrEmpty(command)) return null;
       command = command.TrimStart();
       if (command.StartsWith("\"")) {

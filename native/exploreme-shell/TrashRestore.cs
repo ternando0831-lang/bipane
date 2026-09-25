@@ -11,7 +11,8 @@ using System.Threading;
 
 namespace ShellHost {
   static class TrashRestore {
-    sealed class Want { public string Path; public double Since; public Record Match; }
+    /// <summary>Until: when the delete finished (NaN: not known)</summary>
+    sealed class Want { public string Path; public double Since, Until; public Record Match; }
     sealed class Record { public string RPath; public string Original; public double Deleted; public IntPtr Pidl; public bool Used; }
 
     static readonly Guid IID_IShellFolder = new Guid("000214E6-0000-0000-C000-000000000046");
@@ -19,19 +20,22 @@ namespace ShellHost {
     const int CSIDL_BITBUCKET = 0x000a;
     const int SHCONTF_FOLDERS = 0x20, SHCONTF_NONFOLDERS = 0x40, SHCONTF_INCLUDEHIDDEN = 0x80, SHCONTF_INCLUDESUPERHIDDEN = 0x10000;
     const uint SHGDN_FORPARSING = 0x8000;
-    /// <summary>a bin item deleted this long before `since` still counts (clocks, the time the delete took)</summary>
+    /// <summary>a bin item deleted this long before `since` (or after `until`) still counts (clocks, rounding)</summary>
     const double Slack = 5000;
 
     [DllImport("shell32.dll")] static extern int SHGetSpecialFolderLocation(IntPtr hwnd, int csidl, out IntPtr pidl);
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] static extern int StrRetToBufW(IntPtr strret, IntPtr pidl, StringBuilder buf, int cch);
 
-    /// <summary>items: [{path, since}] → {restored, missing, blocked, failed} (paths as asked).</summary>
+    /// <summary>
+    /// items: [{path, since, until?}] (ms since 1970: when the delete started, and when it finished) →
+    /// {restored, missing, blocked, failed} (paths as asked).
+    /// </summary>
     public static string Restore(List<Args> items, IntPtr owner) {
       var wants = new List<Want>();
       var asked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
       foreach (var a in items) {
         string p = a.Str("path");
-        if (asked.Add(Norm(p))) wants.Add(new Want { Path = p, Since = a.Num("since", 0) });
+        if (asked.Add(Norm(p))) wants.Add(new Want { Path = p, Since = a.Num("since", 0), Until = a.Num("until", double.NaN) });
       }
       var restored = new List<string>();
       var missing = new List<string>();
@@ -48,8 +52,9 @@ namespace ShellHost {
           Record best = null;
           string key = Norm(w.Path);
           foreach (var r in records) {
-            if (r.Used || r.Deleted < w.Since - Slack || !string.Equals(Norm(r.Original), key, StringComparison.OrdinalIgnoreCase)) continue;
-            if (best == null || r.Deleted > best.Deleted) best = r;
+            if (r.Used || r.Deleted < w.Since - Slack || r.Deleted > w.Until + Slack) continue; // (NaN: no upper bound)
+            if (!string.Equals(Norm(r.Original), key, StringComparison.OrdinalIgnoreCase)) continue;
+            if (best == null || Closer(r, best, w.Since)) best = r;
           }
           if (best == null) { missing.Add(w.Path); continue; }
           // never over something already there (Windows would ask to replace it)
@@ -78,6 +83,19 @@ namespace ShellHost {
         if (bin != null) Marshal.ReleaseComObject(bin);
       }
       return Result(restored, missing, blocked, failed);
+    }
+
+    /// <summary>
+    /// Whether `r` matches a delete that started at `since` better than `best`: the one closest to it from above. The
+    /// same path can go to the bin again later (the undo of a copy puts a same-named file there), and that later item
+    /// is not the one being put back. One from the slack before `since` only when none is at or after it: the delete
+    /// cannot have happened before it started (the slack is for clocks), and a file an overwrite replaced a moment
+    /// earlier went to the bin under the same path.
+    /// </summary>
+    static bool Closer(Record r, Record best, double since) {
+      bool after = r.Deleted >= since, bestAfter = best.Deleted >= since;
+      if (after != bestAfter) return after;
+      return after ? r.Deleted < best.Deleted : r.Deleted > best.Deleted;
     }
 
     static bool Back(Want w) {

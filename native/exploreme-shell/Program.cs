@@ -2,8 +2,9 @@
 // Protocol: one JSON request per stdin line {"id":n,"op":"...",...}; one JSON reply per stdout line
 // {"id":n,"ok":true,"r":<result>} or {"id":n,"ok":false,"e":"message","code":"ENOENT"}. A long operation may send
 // progress lines {"id":n,"ev":<json>} (no "ok": not finished yet) before its reply.
-// When stdin closes (the Electron main process went away) the process exits once nothing it started is still running:
-// no operation in flight and none of its own windows (a property sheet, Open with) on screen.
+// When stdin closes (the Electron main process went away) copies are cancelled, and the process exits once nothing
+// else it started is still running: no operation in flight and none of its own windows (a property sheet, Open with)
+// on screen.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -197,9 +198,11 @@ namespace ShellHost {
           else Log("bad request: " + e.Message);
         }
       }
-      // parent is gone. Hand over what a shell menu put on the clipboard first (it lives in this process)
+      // parent is gone. A copy stops here (with nobody to take its file over it would only hold both files open and
+      // leave a finished `.part` behind); what a shell menu put on the clipboard is handed over (it lives in this process)
+      CopyOp.CancelAll();
       FlushClipboardNow();
-      // then let what the user started here finish: a property sheet, the recycle bin, Open with, a verb, a copy
+      // then let what the user started here finish: a property sheet, the recycle bin, Open with, a verb
       var until = DateTime.UtcNow.AddHours(1);
       bool said = false;
       while (DateTime.UtcNow < until) {
@@ -258,22 +261,24 @@ namespace ShellHost {
         case "attrs": OnPool(id, delegate { return Listing.Attrs(a.Strs("paths")); }); break;
         case "typeNames": OnPool(id, delegate { return Listing.TypeNames(a.Strs("exts")); }); break;
         case "drives": OnPool(id, delegate { return Drives.List(); }); break;
+        case "volumeFs": OnPool(id, delegate { return Drives.VolumeFs(a.Str("path")); }); break;
         case "icon": Thumbs.Icon(id, a); break;
         case "thumb": Thumbs.Enqueue(id, a, "thumb"); break;
         case "image": Thumbs.Enqueue(id, a, "image"); break;
         case "details": Thumbs.Enqueue(id, a, "details"); break;
         case "imageExts": OnPool(id, delegate { return WicImage.Extensions(); }); break;
-        case "fileInfo": OnPool(id, delegate { return FileInfoOp.Exe(a.Str("path")); }); break;
-        case "certs": OnPool(id, delegate { return FileInfoOp.Certs(a.Str("path")); }); break;
+        case "fileInfo": Thumbs.Enqueue(id, a, "fileInfo"); break;
+        case "certs": Thumbs.Enqueue(id, a, "certs"); break;
         case "thumbCancel": Thumbs.Cancel(a.Strs("keys")); Reply(id, "null"); break;
         case "menu": OnUi(id, delegate { return ShellMenu.Show(a); }); break;
         case "invokeVerb": OnUi(id, delegate { return ShellMenu.InvokeVerb(a); }); break;
+        case "driveEject": OnOwnSta(id, delegate { return ShellMenu.EjectDrive(a.Str("path"), a.Bool("probe"), Hwnd(a)); }); break;
         case "share": ShareSheet.Start(id, a.Strs("paths"), Hwnd(a)); break;
         case "props": OnUi(id, delegate { return ShellOps.Properties(a.Strs("paths")); }); break;
         case "clipWrite": OnUi(id, delegate { return ShellOps.ClipWrite(a.Strs("paths"), a.Bool("cut")); }); break;
         case "clipRead": OnUi(id, delegate { return ShellOps.ClipRead(); }); break;
         case "openWith": OnOwnSta(id, delegate { return ShellOps.OpenWith(a.Str("path"), Hwnd(a)); }); break;
-        case "trash": OnOwnSta(id, delegate { return ShellOps.Trash(a.Strs("paths"), Hwnd(a)); }); break;
+        case "trash": OnOwnSta(id, delegate { return ShellOps.Trash(a.Strs("paths"), Hwnd(a), a.Bool("silent")); }); break;
         case "theme": OnUi(id, delegate { ShellMenu.SetDark(a.Bool("dark")); return "null"; }); break;
         case "mica": OnPool(id, delegate { return ShellOps.ExtendFrame(new IntPtr(Convert.ToInt64(a.StrOr("hwnd", "0")))); }); break;
         case "indexCovered": OnPool(id, delegate { return IndexSearch.Covered(a.Str("path")); }); break;
@@ -283,13 +288,17 @@ namespace ShellHost {
         case "everythingStatus": OnPool(id, delegate { return Everything.Status(); }); break;
         case "everythingSearch": OnPool(id, delegate { return Everything.Search(a.Str("path"), a.Str("query"), a.Int("max", 5000), a.Bool("includeHidden"), a.Strs("skip").ToArray()); }); break;
         case "defaultFmRepair":OnPool(id, delegate { return DefaultFm.Repair(a.Str("command"), a.Str("label"), a.Str("icon")); }); break;
+        case "winEGet": OnPool(id, delegate { return WinE.Get(a.Str("command")); }); break;
+        case "winESet": OnPool(id, delegate { return WinE.Set(a.Bool("on"), a.Str("command")); }); break;
+        case "winERepair": OnPool(id, delegate { return WinE.Repair(a.Str("command")); }); break;
         case "copyFile": CopyOp.Start(id, a.Str("src"), a.Str("dst"), a.Bool("overwrite")); break;
         case "copyCancel": CopyOp.Cancel(a.Long("target")); Reply(id, "null"); break;
         case "restoreTrash": OnOwnSta(id, delegate { return TrashRestore.Restore(a.Objs("items"), Hwnd(a)); }); break;
         case "whoLocks": OnPool(id, delegate { return WhoLocks.Find(a.Strs("paths")); }); break;
         case "shellNewList": OnPool(id, delegate { return ShellNew.List(); }); break;
         case "shellNewCreate": OnPool(id, delegate { return ShellNew.Create(a.Str("ext"), a.Str("path")); }); break;
-        case "photoDates": PhotoDates.Enqueue(id, a.Strs("paths")); break;
+        case "photoDates": PhotoDates.Enqueue(id, a.Strs("paths"), a.StrOr("key", "")); break;
+        case "photoDatesCancel": PhotoDates.Cancel(a.Strs("keys")); Reply(id, "null"); break;
         default: Fail(id, new HostError("EINVAL", "unknown op " + op)); break;
       }
     }

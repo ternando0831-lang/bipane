@@ -197,9 +197,12 @@ namespace ShellHost {
     // ---------- recycle bin ----------
     /// <summary>
     /// One SHFileOperation for the whole selection (per-item IFileOperation calls are slow for many files).
-    /// No confirmation (the app already asked) but a warning if something is too big for the bin.
+    /// No confirmation (the app already asked) but a warning if something is too big for the bin. `silent`: nothing
+    /// is ever shown, not that warning either (no owner window, no FOF_WANTNUKEWARNING), so an item too big for the bin
+    /// is deleted outright — for the file an overwrite replaces: the user asked for it to be replaced, and a question
+    /// about the recycle bin would come out of nowhere.
     /// </summary>
-    public static string Trash(List<string> paths, IntPtr owner) {
+    public static string Trash(List<string> paths, IntPtr owner, bool silent) {
       if (paths.Count == 0) return "null";
       var sb = new StringBuilder();
       foreach (var p in paths) {
@@ -210,11 +213,11 @@ namespace ShellHost {
       IntPtr from = Marshal.StringToHGlobalUni(sb.ToString());
       try {
         var op = new SHFILEOPSTRUCT();
-        op.hwnd = owner; // "too big for the recycle bin" asks in front of the app, not behind it
+        op.hwnd = silent ? IntPtr.Zero : owner; // "too big for the recycle bin" asks in front of the app, not behind it
         op.wFunc = 3; // FO_DELETE
         op.pFrom = from;
-        // ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI | WANTNUKEWARNING
-        op.fFlags = (ushort)(0x40 | 0x10 | 0x4 | 0x400 | 0x4000);
+        // ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI | WANTNUKEWARNING (not when silent)
+        op.fFlags = (ushort)(0x40 | 0x10 | 0x4 | 0x400 | (silent ? 0 : 0x4000));
         int rc = Win.SHFileOperationW(ref op);
         if (op.fAnyOperationsAborted) return "{\"aborted\":true}";
         // mostly Win32 codes (in use, access denied, …); 0x71+ are the legacy DE_* codes

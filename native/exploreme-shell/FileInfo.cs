@@ -1,6 +1,7 @@
 // What the preview shows for programs and certificates: version resource, CPU, .NET, and whose signature it carries
 // (embedded Authenticode, else the Windows catalogs — most of System32 is signed that way); the certificates in a
-// .cer / .crt / .pem / .p7b. Nothing here runs or loads the file as code.
+// .cer / .crt / .pem / .p7b. Nothing here runs or loads the file as code. Requests take turns on a worker of their
+// own (Thumbs, Kind.Inspect: newest first, dropped by key once the preview has moved on).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;

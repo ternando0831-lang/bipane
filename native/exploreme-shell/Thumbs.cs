@@ -1,4 +1,5 @@
-// Shell icons (system image list, per extension) and thumbnails (IShellItemImageFactory) as data URLs.
+// Shell icons (system image list, per extension) and thumbnails (IShellItemImageFactory) as data URLs, and the
+// preview's other per-file requests (decoded pictures, details, programs' signatures) in queues it can cancel by key.
 // Icons have their own STA thread so a slow thumbnail provider can never hold up the list's icons.
 using System;
 using System.Collections.Generic;
@@ -11,7 +12,8 @@ using System.Threading;
 
 namespace ShellHost {
   static class Thumbs {
-    /// <summary>Op: "thumb" (shell thumbnail), "image" (WicImage), "details" (Props) — icons use Mode instead.</summary>
+    /// <summary>Op: "thumb" (shell thumbnail), "image" (WicImage), "details" (Props), "fileInfo" / "certs" (FileInfoOp)
+    /// — icons use Mode instead.</summary>
     class Job { public long Id; public string Key; public string Path; public int Px; public bool CacheOnly; public bool IsIcon; public string Mode; public string Op; public DateTime Queued; }
 
     static readonly object gate = new object();
@@ -20,15 +22,19 @@ namespace ShellHost {
     /// <summary>the preview's details (property handlers): their own worker so they never wait behind a screen of
     /// thumbnails, and a stuck handler is replaced by the watchdog like any other</summary>
     static readonly List<Job> infoQueue = new List<Job>();
+    /// <summary>programs' version and signature, certificate files: a signature check reads (hashes) a whole installer,
+    /// so these take turns on one worker of their own, newest first, and ones the preview has left are dropped by key
+    /// — on the pool every selected installer was hashed at once, to the end</summary>
+    static readonly List<Job> inspectQueue = new List<Job>();
     /// <summary>type icons (by extension, no disk access): always quick</summary>
     static readonly List<Job> iconQueue = new List<Job>();
     /// <summary>an item's own icon (drives, shortcuts, customised folders) reads the item: a disconnected network drive
     /// can hold it for many seconds, so these wait in their own line and never hold up the list's type icons</summary>
     static readonly List<Job> fileIconQueue = new List<Job>();
-    enum Kind { Thumb, Icon, FileIcon, Info }
+    enum Kind { Thumb, Icon, FileIcon, Info, Inspect }
     /// <summary>keys cancelled while their job was running: that job answers {cancelled} instead of its (large) result</summary>
     static readonly HashSet<string> cancelled = new HashSet<string>();
-    /// <summary>keys of the thumbnail / image / details jobs being worked on now, with how many</summary>
+    /// <summary>keys of the thumbnail / image / details / fileInfo / certs jobs being worked on now, with how many</summary>
     static readonly Dictionary<string, int> runningKeys = new Dictionary<string, int>();
     /// <summary>icon PNGs by system image list index and size; the oldest go first past the cap</summary>
     static readonly Dictionary<string, string> iconPngByIndex = new Dictionary<string, string>();
@@ -44,6 +50,7 @@ namespace ShellHost {
       StartWorker(Kind.Icon);
       StartWorker(Kind.FileIcon);
       StartWorker(Kind.Info);
+      StartWorker(Kind.Inspect);
       var dog = new Thread(Watchdog);
       dog.IsBackground = true;
       dog.Start();
@@ -78,12 +85,15 @@ namespace ShellHost {
       lock (gate) { (j.Mode == "file" ? fileIconQueue : iconQueue).Add(j); Monitor.PulseAll(gate); }
     }
 
-    /// <summary>`op`: "thumb" / "image" go to the thumbnail workers, "details" to the info worker.</summary>
+    /// <summary>
+    /// `op`: "thumb" / "image" go to the thumbnail workers, "details" to the info worker, "fileInfo" / "certs" to the
+    /// inspect worker. `key` (optional) is what thumbCancel names to drop the request.
+    /// </summary>
     public static void Enqueue(long id, Args a, string op) {
       var j = new Job { Id = id, Key = a.StrOr("key", ""), Path = a.Str("path"), Px = a.Int("px", 96), CacheOnly = a.Bool("cacheOnly"), Op = op, Queued = DateTime.UtcNow };
       lock (gate) {
         cancelled.Remove(j.Key);
-        (op == "details" ? infoQueue : thumbQueue).Add(j);
+        (op == "details" ? infoQueue : op == "fileInfo" || op == "certs" ? inspectQueue : thumbQueue).Add(j);
         Monitor.PulseAll(gate);
       }
     }
@@ -97,7 +107,7 @@ namespace ShellHost {
       lock (gate) {
         var want = new HashSet<string>(keys);
         // answer queued ones right away so the main process does not keep them pending
-        foreach (var q in new[] { thumbQueue, infoQueue }) {
+        foreach (var q in new[] { thumbQueue, infoQueue, inspectQueue }) {
           for (int i = q.Count - 1; i >= 0; i--) {
             if (want.Contains(q[i].Key)) {
               Program.Reply(q[i].Id, "{\"cancelled\":true}");
@@ -114,7 +124,8 @@ namespace ShellHost {
       while (true) {
         Job j;
         lock (gate) {
-          var q = kind == Kind.Thumb ? thumbQueue : kind == Kind.Info ? infoQueue : kind == Kind.Icon ? iconQueue : fileIconQueue;
+          var q = kind == Kind.Thumb ? thumbQueue : kind == Kind.Info ? infoQueue : kind == Kind.Inspect ? inspectQueue :
+            kind == Kind.Icon ? iconQueue : fileIconQueue;
           while (q.Count == 0) Monitor.Wait(gate);
           // newest first: while scrolling, the rows on screen are the ones asked for last
           int idx = icons ? 0 : q.Count - 1;
@@ -130,7 +141,8 @@ namespace ShellHost {
         string result = null;
         Exception error = null;
         try {
-          result = icons ? IconJson(j) : j.Op == "image" ? WicImage.Render(j.Path, j.Px) : j.Op == "details" ? Props.Get(j.Path) : ThumbJson(j);
+          result = icons ? IconJson(j) : j.Op == "image" ? WicImage.Render(j.Path, j.Px) : j.Op == "details" ? Props.Get(j.Path) :
+            j.Op == "fileInfo" ? FileInfoOp.Exe(j.Path) : j.Op == "certs" ? FileInfoOp.Certs(j.Path) : ThumbJson(j);
         } catch (Exception e) {
           error = e;
         }
