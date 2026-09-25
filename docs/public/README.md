@@ -139,7 +139,7 @@ Windows and Visual Studio Code are trademarks of the Microsoft group of companie
 
 ## Feedback
 
-Send bug reports and requests by email from Settings → Feedback in the app.
+Ask questions, share ideas or report bugs in [Discussions](../../discussions). You can also send them privately by email from Settings → Feedback in the app.
 
 ## Known limitations
 
@@ -289,7 +289,7 @@ Windows・Visual Studio Code は Microsoft グループの商標です。その�
 
 ## フィードバック
 
-不具合の報告や要望は、アプリの「設定 → フィードバック」からメールで送れます。
+質問・要望・不具合の報告は [Discussions](../../discussions) へどうぞ。アプリの「設定 → フィードバック」から、メールで非公開に送ることもできます。
 
 ## 既知の制限
 
