@@ -3285,8 +3285,11 @@ export class PaneView {
     for (const [id, el] of this.tabEls) {
       if (live.has(id)) continue
       this.tabEls.delete(id)
-      // a closed tab narrows away (styles.css `tab-out`), then goes; it no longer counts for the order below
+      // a closed tab narrows away (styles.css `tab-out`), then goes; it no longer counts for the order below. It is not
+      // the current one any more: two tabs looked selected while it narrowed
       el.classList.add('tab-leaving')
+      el.classList.remove('current')
+      el.setAttribute('aria-selected', 'false')
       setTimeout(() => {
         el.remove()
         this.updateTabOverflow()

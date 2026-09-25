@@ -150,8 +150,10 @@ export class QuickLook {
     const i = Math.max(0, Math.min(items.length - 1, this.index + d))
     if (i === this.index) return
     this.index = i
-    this.host?.moveTo(i)
+    // the item on show first, then the pane's cursor: moving the cursor calls sync(), which follows the item on show by
+    // its path — with the old one still on show it put the viewer back there (→ moved the list and nothing else)
     this.show()
+    this.host?.moveTo(i)
   }
 
   private openCurrent(): void {

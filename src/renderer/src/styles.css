@@ -647,6 +647,9 @@ body.resizing * {
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
+  /* no scroll anchoring: while a tab narrows away past the edge, the browser shifted the others back and forth to keep
+     an anchor in place (measured: left 3 px, then 26 px back) */
+  overflow-anchor: none;
 }
 .tabstrip::-webkit-scrollbar {
   display: none;
@@ -683,6 +686,10 @@ body.resizing * {
      at the far end. When the strip runs out of room they shrink together, down to 100 (Explorer, measured with 21
      tabs: 125px at 125%) — then the strip scrolls */
   flex: 0 1 240px;
+  /* the strip sizes itself by its tabs' own widths (it is a scroll box that grows with them): without a width, that
+     was the width of their names, so three tabs stayed about 120 px with the room for 240 each, and a new tab jumped
+     to its size in one frame instead of widening */
+  width: 240px;
   min-width: 100px;
   max-width: 240px;
   height: 32px;
@@ -3431,9 +3438,13 @@ body.resizing * {
 #preview.sliding > * {
   min-width: calc(var(--pv-w) - 1px);
 }
-/* tabs: a new one widens from nothing, a closed one narrows away (pane.ts renderTabs) */
+/* tabs: a new one widens from nothing, a closed one narrows away (pane.ts renderTabs). The flex basis and the width move
+   too: when the tabs share a full strip, a tab's width is its share of it, which only a growing basis widens step by
+   step — by the maximum width alone a new tab reached its share within two frames and then only faded in */
 @keyframes tab-in {
   from {
+    flex-basis: 0;
+    width: 0;
     max-width: 0;
     min-width: 0;
     padding-left: 0;
@@ -3443,6 +3454,8 @@ body.resizing * {
 }
 @keyframes tab-out {
   to {
+    flex-basis: 0;
+    width: 0;
     max-width: 0;
     min-width: 0;
     padding-left: 0;
