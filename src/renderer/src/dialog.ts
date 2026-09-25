@@ -223,7 +223,7 @@ export async function conflict(items: Array<string | ConflictInfo>, destDir: str
 export function infoToast(message: string, ms = 1800): void {
   const root = el('div', 'toast acrylic info')
   root.append(el('div', 'toast-label', message))
-  document.getElementById('toasts')!.append(root)
+  document.getElementById('toasts')!.prepend(root) // (the stack is column-reverse: first = drawn last, at the bottom)
   setTimeout(() => root.remove(), ms)
 }
 
@@ -241,10 +241,44 @@ export function actionToast(message: string, actionLabel: string, onAction: () =
   const actions = el('div', 'toast-actions')
   actions.append(act, later)
   root.append(el('div', 'toast-msg', message), actions)
-  document.getElementById('toasts')!.append(root)
+  document.getElementById('toasts')!.prepend(root)
 }
 
-/** Non-modal progress toast bound to an operation id. */
+/**
+ * 元に戻す offered for a moment right after an operation. One at a time: a newer step takes its place (only the latest
+ * can be undone from here). It takes the place of the finished progress toast too, which said the same. It stays
+ * while the pointer is on it — reaching for the button must not race the timer.
+ */
+let undoOffer: { root: HTMLElement; timer: number } | null = null
+export function undoToast(message: string, onUndo: () => void, ms = 8000): void {
+  dismissUndoToast()
+  for (const done of document.querySelectorAll('#toasts > .toast.done')) done.remove()
+  const root = el('div', 'toast acrylic undo')
+  const act = el('button', 'toast-cancel', t('元に戻す'))
+  act.addEventListener('click', () => {
+    dismissUndoToast()
+    onUndo()
+  })
+  const msg = el('div', 'toast-label', message)
+  msg.title = message
+  root.append(msg, act)
+  document.getElementById('toasts')!.prepend(root)
+  const offer = { root, timer: window.setTimeout(dismissUndoToast, ms) }
+  root.addEventListener('mouseenter', () => clearTimeout(offer.timer))
+  root.addEventListener('mouseleave', () => {
+    clearTimeout(offer.timer)
+    offer.timer = window.setTimeout(dismissUndoToast, 3000)
+  })
+  undoOffer = offer
+}
+/** The step it offered is gone (undone with Ctrl+Z, or another came after it). */
+export function dismissUndoToast(): void {
+  if (!undoOffer) return
+  clearTimeout(undoOffer.timer)
+  undoOffer.root.remove()
+  undoOffer = null
+}
+
 /** "約 5 秒" / "2 分 10 秒" / "1 時間 5 分" */
 function formatDuration(sec: number): string {
   const s = Math.max(1, Math.round(sec))
@@ -253,6 +287,7 @@ function formatDuration(sec: number): string {
   return t('{h} 時間 {m} 分', { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) })
 }
 
+/** Non-modal progress toast bound to an operation id. */
 export class ProgressToast {
   private root = el('div', 'toast acrylic')
   private bar = el('div', 'toast-bar')
@@ -267,7 +302,7 @@ export class ProgressToast {
     const track = el('div', 'toast-track')
     track.append(this.bar)
     this.root.append(head, this.label, track, this.sub)
-    document.getElementById('toasts')!.append(this.root)
+    document.getElementById('toasts')!.prepend(this.root)
   }
   private started = performance.now()
   /** [time, bytes] of the last few seconds: the speed is what they span */

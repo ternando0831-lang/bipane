@@ -1,6 +1,8 @@
 import type { DriveInfo, QuickPlace, RecentFile } from '@shared/types'
 import { t } from '@shared/i18n'
 import { api } from './api'
+import { ejectable, ejectDrive } from './eject'
+import { existsCached } from './exists'
 import { baseName, formatDate, formatSize, parentOf, stubEntry } from './format'
 import { iconEl } from './icons'
 import { showMenu, type MenuItem } from './menu'
@@ -102,7 +104,7 @@ export class HomeView {
       items.push({ separator: true }, { label: t('プロパティ'), action: () => void api.shell.properties([opts.path]) })
       showMenu(e.clientX, e.clientY, items)
     })
-    void api.fs.exists(opts.path).then((ok) => c.classList.toggle('missing', !ok))
+    void existsCached(opts.path).then((ok) => c.classList.toggle('missing', !ok))
     return c
   }
 
@@ -159,7 +161,8 @@ export class HomeView {
         path: d.path,
         isDir: true,
         icon: iconEl(stubEntry(d.path, true, 0, true), 32),
-        fill: d.total ? (d.total - d.free) / d.total : undefined
+        fill: d.total ? (d.total - d.free) / d.total : undefined,
+        ...(ejectable(d) ? { menu: [{ label: t('取り出す'), action: () => void ejectDrive(d.path) }] } : {})
       })
     )
     const fileCards = files.map((f) => {

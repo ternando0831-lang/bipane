@@ -14,6 +14,8 @@ const pending = new Map<string, Promise<string>>()
  * Documents, customised folders); drive roots have theirs too. Everything else shares one folder icon.
  */
 function modeFor(e: Entry): IconMode {
+  // inside an archive there is no file to ask: an .exe gets the icon of its kind
+  if (e.virt) return e.isDir ? 'dir' : 'ext'
   if (e.isDir) return /^[A-Za-z]:\\?$/.test(e.path) || e.attr & (A_READONLY | A_SYSTEM) ? 'file' : 'dir'
   return PER_FILE.has(e.ext) ? 'file' : 'ext'
 }

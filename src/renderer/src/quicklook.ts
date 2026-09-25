@@ -40,6 +40,8 @@ export class QuickLook {
   private preview = new Preview(this.stageRoot)
   private host: QuickLookHost | null = null
   private index = -1
+  /** the item on show (lower-cased path): what sync() follows */
+  private shownPath: string | null = null
 
   constructor() {
     const btn = (label: string, title: string, fn: () => void): HTMLButtonElement => {
@@ -64,6 +66,14 @@ export class QuickLook {
       if (e.target === this.overlay) this.close()
     })
     this.overlay.addEventListener('keydown', (e) => this.onKey(e))
+    // the element with the focus went away with the item (a video's controls, a link in a document, when → shows the
+    // next one): the focus fell to the page, and the keys — ← →, Esc — no longer reached the viewer
+    this.overlay.addEventListener('focusout', (e) => {
+      if (e.relatedTarget) return
+      requestAnimationFrame(() => {
+        if (this.isOpen && !this.overlay.contains(document.activeElement)) this.overlay.focus({ preventScroll: true })
+      })
+    })
     this.preview.onReveal = (p) => {
       const h = this.host // close() lets go of the host
       this.close()
@@ -88,7 +98,8 @@ export class QuickLook {
     this.index = i
     closeMenu() // a menu left open would take the arrows meant for this viewer
     document.body.append(this.overlay)
-    this.preview.setVisible(true, false) // the viewer has its own entrance; no sliding width inside it
+    // the viewer has its own entrance (no sliding width inside it); what it shows is this item, not last time's
+    this.preview.setVisible(true, false, false)
     this.overlay.focus({ preventScroll: true })
     this.show()
   }
@@ -102,15 +113,19 @@ export class QuickLook {
     h?.closed()
   }
 
-  /** The list changed under the viewer (refresh, delete): follow the item by path, or close when it is gone. */
+  /**
+   * The list changed under the viewer (refresh, delete): follow the item on show by its path — only its place in the
+   * list changes (items added before it); close when it is gone. By index, a deleted file stayed on show while Enter
+   * opened its neighbour, and an item added above restarted a playing video.
+   */
   sync(): void {
     if (!this.isOpen || !this.host) return
     const items = this.host.items()
-    const cur = this.host.cursor()
-    if (!items[cur]) return this.close()
-    if (cur !== this.index) {
-      this.index = cur
-      this.show()
+    const i = this.shownPath === null ? -1 : items.findIndex((x) => x.path.toLowerCase() === this.shownPath)
+    if (i < 0) return this.close()
+    if (i !== this.index) {
+      this.index = i
+      this.counter.textContent = `${i + 1} / ${items.length}`
     }
   }
 
@@ -122,6 +137,7 @@ export class QuickLook {
     const e = this.current
     const items = this.host?.items() ?? []
     if (!e) return
+    this.shownPath = e.path.toLowerCase()
     this.title.replaceChildren(el('span', 'ql-name', e.name))
     if (!e.isDir) this.title.append(el('span', 'ql-size', formatSize(e.size)))
     this.counter.textContent = `${this.index + 1} / ${items.length}`

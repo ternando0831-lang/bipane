@@ -168,7 +168,7 @@ const sections: Section[] = [
       into.append(
         card({
           title: t('テーマ'),
-          desc: t('Windows の設定に合わせるか、ライト／ダークに固定します（Ctrl+Shift+L でも切り替え）'),
+          desc: t('Windows の設定に合わせるか、ライト／ダークに固定します'),
           keywords: 'theme dark light',
           control: select(
             [
@@ -195,7 +195,8 @@ const sections: Section[] = [
           )
         }),
         group(t('既定のアプリ')),
-        defaultFmCard()
+        defaultFmCard(),
+        winECard()
       )
     }
   },
@@ -256,7 +257,7 @@ const sections: Section[] = [
         }),
         card({
           title: t('起動時の画面'),
-          desc: t('2 画面で始めるか 1 画面で始めるか（Ctrl+Shift+D でいつでも切り替え）'),
+          desc: t('2 画面で始めるか 1 画面で始めるか（あとでいつでも切り替えられます）'),
           keywords: 'layout single dual pane',
           control: select(
             [
@@ -270,7 +271,7 @@ const sections: Section[] = [
         }),
         card({
           title: t('新しいタブを開く位置'),
-          desc: t('Ctrl+T・中クリック・「新しいタブで開く」で開くタブ'),
+          desc: t('新しいタブ（＋）・中クリック・「新しいタブで開く」で開くタブ'),
           keywords: 'tab',
           control: select(
             [
@@ -292,7 +293,7 @@ const sections: Section[] = [
       into.append(
         card({
           title: t('隠しファイルを表示する'),
-          desc: t('Ctrl+H でも切り替えられます。Windows の保護されたファイルは表示しません'),
+          desc: t('Windows の保護されたファイルは表示しません'),
           keywords: 'hidden',
           control: toggle(
             (p) => p.showHidden,
@@ -389,6 +390,15 @@ const sections: Section[] = [
           )
         }),
         card({
+          title: t('上書きしたファイルをごみ箱に移す'),
+          desc: t('コピーや移動で置き換えた元のファイルを、ごみ箱から戻せるようにします（「元に戻す」でも戻ります）。USB メモリやネットワーク上のフォルダーにはごみ箱がないため対象外です'),
+          keywords: 'overwrite replace recycle bin undo',
+          control: toggle(
+            (p) => p.binReplaced,
+            (on) => update({ binReplaced: on })
+          )
+        }),
+        card({
           title: t('シングルクリックで開く'),
           desc: t('クリックでフォルダーやファイルを開きます。選ぶときは Ctrl か Shift を押しながらクリック'),
           keywords: 'single click open',
@@ -443,11 +453,11 @@ const sections: Section[] = [
       into.append(el('p', 's-lead', t('使わない機能はオフにすると、キー・メニュー・コマンドパレット・ナビゲーションから消えます。')))
       const FEATURES: Record<FeatureKey, [string, string]> = {
         quickLook: [t('クイックルック'), t('Space で大きなプレビュー。オフにすると Space は項目の選択になります')],
-        palette: [t('コマンドパレット'), t('Ctrl+K で操作・タブ・フォルダーを名前で探して実行')],
+        palette: [t('コマンドパレット'), t('操作・タブ・フォルダーを名前で探して実行')],
         labels: [t('カラーラベル'), t('項目に色を付けて、ナビゲーションから色ごとに一覧できます')],
         workspaces: [t('ワークスペース'), t('開いているタブ一式に名前を付けて保存し、あとで丸ごと開き直せます')],
-        tray: [t('仮置き'), t('Ctrl+S で項目を集めておき、あとでまとめて移動・コピーできます')],
-        syncNav: [t('同期ナビゲーション'), t('2 画面で、片方のフォルダー移動に反対側を追従させます（Ctrl+Shift+S）')],
+        tray: [t('仮置き'), t('項目を集めておき、あとでまとめて移動・コピーできます')],
+        syncNav: [t('同期ナビゲーション'), t('2 画面で、片方のフォルダー移動に反対側を追従させます')],
         usage: [t('容量の内訳'), t('フォルダーの中身を、占めている容量の大きい順に並べます')],
         flat: [t('フラット表示'), t('サブフォルダーの中のファイルも 1 つの一覧にまとめて表示します')],
         everything: [
@@ -578,6 +588,50 @@ function defaultFmCard(): HTMLElement {
   return c
 }
 
+// ---------------------------------------------------------------- Win+E (the registry too)
+function winECard(): HTMLElement {
+  const wrap = el('label', 's-toggle')
+  const text = el('span', 's-toggle-text')
+  const input = el('input')
+  input.type = 'checkbox'
+  input.setAttribute('role', 'switch')
+  const track = el('span', 's-toggle-track')
+  wrap.append(text, input, track)
+  const note = el('div', 's-card-note')
+  const show = (on: boolean): void => {
+    input.checked = on
+    text.textContent = on ? t('オン') : t('オフ')
+  }
+  void api.app.isWinE().then(show)
+  input.addEventListener('change', () => {
+    const on = input.checked
+    input.disabled = true
+    note.textContent = ''
+    void api.app
+      .setWinE(on)
+      .then(() => {
+        show(on)
+        // (the Explorer that answers Win+E reads the setting when it starts: until then it goes on as it was)
+        note.textContent = on
+          ? t('Win+E で Explore Me が開くようにしました。サインインし直すか PC を再起動すると反映されます')
+          : t('Win+E でエクスプローラーが開くように戻しました。サインインし直すか PC を再起動すると反映されます')
+      })
+      .catch((err: Error) => {
+        void api.app.isWinE().then(show)
+        note.textContent = `${t('Win+E の設定を変更できませんでした')}: ${err.message}`
+      })
+      .finally(() => (input.disabled = false))
+  })
+  const c = card({
+    title: t('Win+E で Explore Me を開く'),
+    desc: t('Windows キー + E で、エクスプローラーの代わりに Explore Me が開きます（起動中なら新しいタブ）。切り替えは、サインインし直すか PC を再起動すると反映されます'),
+    keywords: 'win+e windows key shortcut explorer',
+    control: wrap
+  })
+  c.append(note)
+  return c
+}
+
 // ---------------------------------------------------------------- ショートカット
 /** The command list with no window behind it: only ids, labels and default keys are read here. */
 function commands(): Command[] {
@@ -585,6 +639,32 @@ function commands(): Command[] {
   return commandList(noop)
 }
 const effectiveKey = (cmd: Command, p: Prefs): string => (cmd.id in p.keymap ? p.keymap[cmd.id] : (cmd.shortcut ?? ''))
+
+/** Keys the app handles itself that are not commands in the list (main.ts and the list's own keys): a command given one
+ *  of them takes it over. Named for the question asked then. */
+const BUILTIN_KEYS: Array<[string, () => string]> = [
+  ['Ctrl+K', () => t('コマンドパレット')],
+  ['Ctrl+Shift+P', () => t('コマンドパレット')],
+  ['Ctrl+Tab', () => t('次のタブ')],
+  ['Ctrl+Shift+Tab', () => t('前のタブ')],
+  ['Ctrl+PageDown', () => t('次のタブ')],
+  ['Ctrl+PageUp', () => t('前のタブ')],
+  ...Array.from({ length: 9 }, (_, i): [string, () => string] => [`Ctrl+${i + 1}`, () => t('タブへ移動')]),
+  ['Tab', () => t('もう一方のペインへ')],
+  ['Alt+1', () => t('左のペインへ')],
+  ['Alt+2', () => t('右のペインへ')],
+  ['Ctrl+L', () => t('アドレスバー')],
+  ['F4', () => t('アドレスバー')],
+  ['Ctrl+F', () => t('検索')],
+  ['F3', () => t('検索')],
+  ['Enter', () => t('開く')],
+  ['Backspace', () => t('戻る')],
+  ['Escape', () => t('取り消し')],
+  ['Home', () => t('先頭の項目へ')],
+  ['End', () => t('最後の項目へ')],
+  ['PageUp', () => t('前のページへ')],
+  ['PageDown', () => t('次のページへ')]
+]
 
 /** Whether Everything is there: asked when the page is built and whenever this window comes back to the front (it
  *  may have been started meanwhile). */
@@ -697,7 +777,7 @@ function buildShortcuts(into: HTMLElement): void {
   }
   into.append(table)
 
-  /** Give `cmd` the key; a command that has it now loses it (after asking). */
+  /** Give `cmd` the key; a command that has it now loses it (after asking), and so does one of the app's own keys. */
   async function assign(cmd: Command, combo: string): Promise<void> {
     const p = prefs!
     const other = cmds.find((c) => c.id !== cmd.id && sameCombo(effectiveKey(c, p), combo))
@@ -710,6 +790,22 @@ function buildShortcuts(into: HTMLElement): void {
       )
       if (!ok) return
       next[other.id] = ''
+    } else {
+      // a key the app handles itself (not a command above): the assignment runs first and the key stops doing that —
+      // Ctrl+K and Ctrl+Shift+P both taken left no way back to the palette
+      const own = BUILTIN_KEYS.find(([k]) => sameCombo(k, combo))
+      if (own) {
+        const ok = await confirm(
+          t('キーが重なっています'),
+          t('{key} はアプリの「{name}」に使われています。「{target}」に割り当てると、{key} ではその操作ができなくなります。割り当てますか？', {
+            key: combo,
+            name: own[1](),
+            target: cmd.label ?? t(cmd.key)
+          }),
+          t('割り当てる')
+        )
+        if (!ok) return
+      }
     }
     // the default key again: no entry needed
     if (sameCombo(combo, cmd.shortcut ?? '') && !other) delete next[cmd.id]

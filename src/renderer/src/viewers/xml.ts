@@ -68,27 +68,40 @@ export function unescapeXml(s: string): string {
  * Each closing tag is found with indexOf, and an element that never closes ends the scan (nothing after it can be
  * closed either): a `<x>[\s\S]*?</x>` regex looks from every opening tag to the end of the text, and a few KB of
  * unclosed tags in a crafted document froze the preview for minutes. A self-closing `<name …/>` comes with an empty
- * body. The same name nested in itself is not handled (none of the parts read this way nest).
+ * body. The same name nested in itself is not handled (none of the parts read this way nest). A start tag's
+ * attributes stop at the next "<" as well as at ">": `[^>]*` ran from every unfinished `<si ` to the end of the text.
  */
-export function* elements(xml: string, name: string): Generator<{ tag: string; attrs: string; body: string; whole: string }> {
-  const open = new RegExp(`<(${name.includes(':') ? name : `(?:[\\w.-]+:)?${name}`})(?=[\\s/>])([^>]*?)(/?)>`, 'g')
+export function* elements(xml: string, name: string): Generator<{ tag: string; attrs: string; body: string; whole: string; start: number }> {
+  const open = new RegExp(`<(${name.includes(':') ? name : `(?:[\\w.-]+:)?${name}`})(?=[\\s/>])([^<>]*?)(/?)>`, 'g')
   for (let m = open.exec(xml); m; m = open.exec(xml)) {
     if (m[3]) {
-      yield { tag: m[1], attrs: m[2], body: '', whole: m[0] }
+      yield { tag: m[1], attrs: m[2], body: '', whole: m[0], start: m.index }
       continue
     }
     const close = `</${m[1]}>`
     const end = xml.indexOf(close, open.lastIndex)
     if (end < 0) return
-    yield { tag: m[1], attrs: m[2], body: xml.slice(open.lastIndex, end), whole: xml.slice(m.index, end + close.length) }
+    yield { tag: m[1], attrs: m[2], body: xml.slice(open.lastIndex, end), whole: xml.slice(m.index, end + close.length), start: m.index }
     open.lastIndex = end + close.length
   }
+}
+
+/** `xml` without the elements named `name` (found as `elements` finds them; one that never closes stays). */
+export function withoutElements(xml: string, name: string): string {
+  let out = ''
+  let from = 0
+  for (const m of elements(xml, name)) {
+    out += xml.slice(from, m.start)
+    from = m.start + m.whole.length
+  }
+  return from ? out + xml.slice(from) : xml
 }
 
 export function tagAttrs(tag: string): Record<string, string> {
   const out: Record<string, string> = {}
   const own = new Set<string>()
-  for (const m of tag.matchAll(/([\w.-]+:)?([\w.-]+)\s*=\s*("([^"]*)"|'([^']*)')/g)) {
+  // names are bounded: an unbounded `[\w.-]+` gave back one character at a time along an 80 KB word (quadratic)
+  for (const m of tag.matchAll(/([\w.-]{1,64}:)?([\w.-]{1,64})\s*=\s*("([^"]*)"|'([^']*)')/g)) {
     const v = unescapeXml(m[4] ?? m[5] ?? '')
     if (m[1]) {
       out[m[1] + m[2]] = v
@@ -129,7 +142,7 @@ export function resolvePart(base: string, rel: string): string {
 export function relationships(text: string | undefined, owner: string): Map<string, string> {
   const map = new Map<string, string>()
   if (!text) return map
-  for (const m of text.matchAll(/<Relationship\b[^>]*>/g)) {
+  for (const m of text.matchAll(/<Relationship\b[^<>]*>/g)) {
     const a = tagAttrs(m[0])
     if (!a['Id'] || !a['Target'] || a['TargetMode'] === 'External') continue
     map.set(a['Id'], resolvePart(owner, a['Target']))

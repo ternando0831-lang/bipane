@@ -20,19 +20,21 @@ interface Slot {
 }
 
 const collator = new Intl.Collator(['ja', 'en'], { numeric: true, sensitivity: 'base' })
-const DAY = 86_400_000
 
-/** Explorer's date groups, from the start of today (local time); the week starts on Sunday, as Japanese Windows'. */
+/**
+ * Explorer's date groups, from the start of today (local time); the week starts on Sunday, as Japanese Windows'.
+ * Days are counted on the calendar: 24-hour steps put every boundary an hour off after the clocks change.
+ */
 export function dateSlot(ms: number, now: number): Slot {
   if (!ms || ms <= 0) return { rank: 1e9, label: t('日付なし') }
   const today = new Date(now)
-  today.setHours(0, 0, 0, 0)
-  const d0 = today.getTime()
+  const day = (offset: number): number => new Date(today.getFullYear(), today.getMonth(), today.getDate() + offset).getTime()
+  const d0 = day(0)
   if (ms >= d0) return { rank: 0, label: t('今日') } // (a date in the future too)
-  if (ms >= d0 - DAY) return { rank: 1, label: t('昨日') }
-  const weekStart = d0 - today.getDay() * DAY
-  if (ms >= weekStart) return { rank: 2, label: t('今週の前半') }
-  if (ms >= weekStart - 7 * DAY) return { rank: 3, label: t('先週') }
+  if (ms >= day(-1)) return { rank: 1, label: t('昨日') }
+  const dow = today.getDay()
+  if (ms >= day(-dow)) return { rank: 2, label: t('今週の前半') }
+  if (ms >= day(-dow - 7)) return { rank: 3, label: t('先週') }
   const monthStart = new Date(today.getFullYear(), today.getMonth(), 1).getTime()
   if (ms >= monthStart) return { rank: 4, label: t('今月の前半') }
   const lastMonthStart = new Date(today.getFullYear(), today.getMonth() - 1, 1).getTime()
@@ -56,12 +58,41 @@ export function sizeSlot(e: Entry): Slot {
   return { rank: 6, label: t('巨大 (4 GB 超)') }
 }
 
-/** The first letter, as a group: A–Z upper-cased, digits together; anything else is its own. */
+/** kana by the row of the syllabary they belong to (hiragana, after the voicing marks are taken apart) */
+const KANA_ROWS: Array<[string, string]> = [
+  ['あ', 'ぁあぃいぅうぇえぉおゔ'],
+  ['か', 'かきくけこゕゖ'],
+  ['さ', 'さしすせそ'],
+  ['た', 'たちっつてと'],
+  ['な', 'なにぬねの'],
+  ['は', 'はひふへほ'],
+  ['ま', 'まみむめも'],
+  ['や', 'ゃやゅゆょよ'],
+  ['ら', 'らりるれろ'],
+  ['わ', 'ゎわゐゑをん']
+]
+
+/** The row (あ, か, さ…) of a kana: hiragana or katakana, full or half width, voiced or small; null for anything else. */
+function kanaRow(c: string): string | null {
+  // NFKC: half-width katakana → full width; NFD: が → か + the voicing mark
+  let code = c.normalize('NFKC').normalize('NFD').charCodeAt(0)
+  if (code >= 0x30a1 && code <= 0x30f6) code -= 0x60 // katakana → hiragana
+  const h = String.fromCharCode(code)
+  return KANA_ROWS.find(([, members]) => members.includes(h))?.[0] ?? null
+}
+
+/**
+ * The first letter, as a group: digits together, A–Z upper-cased (full-width letters too), kana by their row (あ／ア／ｱ
+ * are one group, が goes with か), kanji together (their reading is not known here), anything else together.
+ */
 export function nameSlot(e: Entry): Slot {
-  const c = [...e.name][0] ?? ''
-  if (/\d/.test(c)) return { rank: 0, label: '0 - 9' }
-  if (/[a-z]/i.test(c)) return { rank: 1, label: c.toUpperCase() }
-  return { rank: 2, label: c.toUpperCase() }
+  const c = ([...e.name][0] ?? '').normalize('NFKC')
+  if (/^\d/.test(c)) return { rank: 0, label: '0 - 9' }
+  if (/^[a-z]/i.test(c)) return { rank: 1, label: c[0].toUpperCase() }
+  const row = kanaRow(c)
+  if (row) return { rank: 2, label: row }
+  if (/^\p{Script=Han}/u.test(c)) return { rank: 3, label: t('漢字') }
+  return { rank: 4, label: t('その他の文字') } // (not 「その他」: that one is the command bar's …, "More")
 }
 
 function slotOf(e: Entry, by: GroupBy, now: number): Slot {
@@ -83,7 +114,10 @@ function slotOf(e: Entry, by: GroupBy, now: number): Slot {
 /** `sorted` put in group order (stable: the sort stays within each group), and the groups. */
 export function groupEntries(sorted: Entry[], by: GroupBy, now = Date.now()): { list: Entry[]; groups: Group[] } {
   const keyed = sorted.map((e, i) => ({ e, i, s: slotOf(e, by, now) }))
-  keyed.sort((a, b) => a.s.rank - b.s.rank || (a.s.label === b.s.label ? a.i - b.i : collator.compare(a.s.label, b.s.label) || a.i - b.i))
+  // labels the collator calls equal but that differ (two type names that differ only in width or case) still keep
+  // their groups whole: falling back to the list order there interleaved them and split each group into several
+  const byCode = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
+  keyed.sort((a, b) => a.s.rank - b.s.rank || (a.s.label === b.s.label ? a.i - b.i : collator.compare(a.s.label, b.s.label) || byCode(a.s.label, b.s.label)))
   const list: Entry[] = new Array(keyed.length)
   const groups: Group[] = []
   keyed.forEach((k, i) => {

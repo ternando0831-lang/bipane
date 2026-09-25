@@ -19,6 +19,14 @@ test('markdown: headings, closing #s only after a space', () => {
   assert.equal(p.tag, 'p', 'seven #s is not a heading')
 })
 
+test('markdown: a table line followed by a long run of spaces is not read as a separator the slow way', () => {
+  // the separator's pattern let two runs of spaces split the line in every way: 36 s for 256 KB of spaces
+  const t0 = performance.now()
+  renderMarkdown('| a |\n' + ' '.repeat(100_000), o)
+  const ms = performance.now() - t0
+  assert.ok(ms < 1500, `${ms.toFixed(0)} ms`)
+})
+
 test('markdown: crafted files stay fast (they froze the window for seconds before)', () => {
   const cases = ['# a' + ' '.repeat(200_000) + 'b', '*a '.repeat(80_000), '[a '.repeat(80_000), '>'.repeat(200_000), '`a '.repeat(80_000)]
   for (const text of cases) {

@@ -2,8 +2,8 @@
 // WebAssembly (7z-wasm, LGPL + unRAR restriction). zip stays on yauzl (archive.ts): its code-page guessing for names
 // written by Japanese Windows is ours. 7zz.umd.js / 7zz.wasm ship as separate files in resources\7z (the LGPL lets
 // the user replace them), and run in a worker per job (sevenzip-worker.ts, which also guards the destination).
+import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { app, WebContents } from 'electron'
@@ -11,7 +11,8 @@ import type { ArchiveEntry, ArchiveListing, OpProgress } from '@shared/types'
 import { t } from '@shared/i18n'
 import { safeName, STREAM_EXTS } from '@shared/archives'
 import { describeError } from './listing'
-import { registerJob } from './fsops'
+import { registerJob, replaceFile } from './fsops'
+import { system32 } from './winpaths'
 import { markFromInternet, zoneOf } from './zone'
 import workerPath from './sevenzip-worker?modulePath'
 
@@ -29,6 +30,8 @@ interface Result {
   partial?: string[]
   /** the items it wrote, as the archive names them */
   extracted?: string[]
+  /** the real paths of every file it opened for writing (under the destination) */
+  written?: string[]
   /** a listing with `maxItems`: every item counted, only the first ones in `out` */
   summary?: { count: number; size: number; tops: string[] }
 }
@@ -79,7 +82,7 @@ function run(job: Record<string, unknown>, onProgress?: (done: number, current: 
   }
 }
 
-interface Item {
+export interface Item {
   path: string
   isDir: boolean
   size: number
@@ -200,6 +203,61 @@ export async function entries7z(archive: string, max: number, track?: (r: Run) =
   return { entries, count, totalSize: r.summary?.size ?? 0, truncated: count > entries.length }
 }
 
+// ---- 書庫をフォルダーのように (archivefs.ts) ----
+
+/** The items of an archive, the first `max` of them, and how many there are in all; null when cancelled. */
+export async function list7zItems(archive: string, max: number, track?: (r: Run) => void): Promise<{ items: Item[]; count: number } | null> {
+  const r = await listRun(archive, max, track)
+  if (!r) return null
+  const items = parseList(r.out).slice(0, max)
+  return { items, count: r.summary?.count ?? items.length }
+}
+
+/** A compressed tarball's outer layer taken off (x.tar.gz → `into`\x.tar): the .tar's path, or null when cancelled.
+ *  `inner` is the one item the outer layer lists. */
+export async function unwrapStream(archive: string, inner: string, into: string, track?: (r: Run) => void): Promise<string | null> {
+  const r1 = run({ op: 'extract', archive, dest: into, overwrite: true })
+  track?.(r1)
+  const r = await r1.result
+  if (r.cancelled) return null
+  if (r.rc !== 0) throw new ArchiveError(failure(r), notAnArchive(r))
+  return landing(into, inner)
+}
+
+/** Whether 7-Zip could not read the file as an archive of any kind it knows (rather than a damaged one). */
+export function isNotArchive(err: unknown): boolean {
+  return err instanceof ArchiveError && err.notArchive
+}
+
+/**
+ * Take the items named in `include` (archive paths as the listing printed them) out of `archive` into `dest`, a folder
+ * of its own. The real paths of the files finished (Windows-safe names, as the worker wrote them) and the per-item
+ * errors; null when cancelled. Throws when 7-Zip failed as a whole.
+ */
+export async function extract7zItems(
+  archive: string,
+  dest: string,
+  include: string[],
+  onProgress: (done: number, current: string) => void,
+  track?: (r: Run) => void,
+  exclude: string[] = []
+): Promise<{ written: string[]; errors: string[] } | null> {
+  // (the exclusion list takes wildcards: a name with * or ? would match others too — left to the worker's guard)
+  const r1 = run({ op: 'extract', archive, dest, overwrite: false, include, exclude: exclude.filter((p) => !/[*?]/.test(p)) }, onProgress)
+  track?.(r1)
+  const r = await r1.result
+  const partial = new Set((r.partial ?? []).map((p) => p.toLowerCase()))
+  for (const p of r.partial ?? []) await fs.rm(p, { force: true }).catch(() => undefined)
+  if (r.cancelled) return null
+  const written = (r.written ?? []).filter((p) => !partial.has(p.toLowerCase()))
+  const errors = r.err
+    .map(clean)
+    .filter((l) => /^ERROR:\s*\S/.test(l) && !/^ERROR: Cannot create symbolic link\b/.test(l))
+    .map((l) => l.replace(/^ERROR:\s*/, ''))
+  if (r.rc !== 0 && r.rc !== 1 && (errors.length || !r.err.length)) throw new Error(failure(r))
+  return { written, errors }
+}
+
 type Send = (p: Partial<OpProgress>) => void
 function sender(id: string, wc: WebContents): Send {
   return (p) => {
@@ -207,10 +265,49 @@ function sender(id: string, wc: WebContents): Send {
   }
 }
 
-/** A folder for the unwrapped .tar: the system's temporary folder when it is on the same drive, else the destination. */
+/**
+ * The finished files of an extraction staged in `staging`, put in their places under `dest`: a file already there is
+ * replaced only now (replaceFile), a folder of that name is left alone. Folders of the archive that hold nothing come
+ * along too.
+ */
+async function moveInto(staging: string, dest: string, files: string[], notes: string[]): Promise<void> {
+  for (const f of files) {
+    const rel = path.relative(staging, f)
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue
+    const target = path.join(dest, rel)
+    try {
+      await fs.mkdir(path.dirname(target), { recursive: true })
+      const there = await fs.lstat(target).catch(() => null)
+      if (there?.isDirectory()) {
+        notes.push(t('{name}: 同じ名前のフォルダーがあるため展開しません', { name: rel }))
+        continue
+      }
+      if (there) await replaceFile(f, target)
+      else await fs.rename(f, target)
+    } catch (err) {
+      notes.push(`${rel}: ${describeError(err)}`)
+    }
+  }
+  const dirs = async (d: string): Promise<void> => {
+    for (const k of await fs.readdir(d, { withFileTypes: true }).catch(() => [])) {
+      if (!k.isDirectory()) continue
+      const abs = path.join(d, k.name)
+      await fs.mkdir(path.join(dest, path.relative(staging, abs)), { recursive: true }).catch(() => undefined)
+      await dirs(abs)
+    }
+  }
+  await dirs(staging)
+}
+
+/**
+ * A folder for the unwrapped .tar and for staging, inside the destination (hidden): what is moved on from it is a
+ * rename, and it has the destination's permissions already — moved in from %TEMP% a file keeps %TEMP%'s (only its
+ * owner may read it), which in a shared folder locks the others out.
+ */
 async function tempFolder(destDir: string): Promise<string> {
-  const same = path.parse(path.resolve(destDir)).root.toLowerCase() === path.parse(os.tmpdir()).root.toLowerCase()
-  return fs.mkdtemp(path.join(same ? os.tmpdir() : destDir, 'exploreme-'))
+  const dir = await fs.mkdtemp(path.join(destDir, '~exploreme-'))
+  await new Promise<void>((resolve) => execFile(system32('attrib.exe'), ['+h', dir], { windowsHide: true, timeout: 3000 }, () => resolve()))
+  return dir
 }
 
 /**
@@ -238,6 +335,7 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
   const notes: string[] = []
   let total = 0
   let tmp: string | null = null
+  let stagingDir: string | null = null
   const steps = async (): Promise<Partial<OpProgress>> => {
     send({ current: t('書庫を読んでいます…') })
     const zone = await zoneOf(req.zip)
@@ -289,6 +387,11 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
       }
       exclude.add(it.path)
     }
+    // an item pointing outside ("..") whose name the exclusion list cannot hold (a * or ?: it takes wildcards) would be
+    // written after all, under a name 7-Zip makes of it ("a*/../x.exe" → a_\x.exe): names like that are made to trick
+    // an extractor — the whole archive is refused
+    const loose = items.find((i) => unsafe(i.path) && /[*?]/.test(i.path))
+    if (loose) return { error: t('安全に展開できない名前の項目が含まれているため、展開しません: {name}', { name: loose.path }) }
     // "Foo.txt" and "foo.txt" (an archive made on Linux), or two names that become the same once made Windows-safe:
     // Windows can hold one of them. The first stays; the others are left out and named rather than silently lost
     // (or, extracting over what exists, silently written over the first)
@@ -315,10 +418,16 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
       return { error: items.some((i) => i.encrypted) ? t('パスワード付きの書庫は展開できません') : t('展開できる項目がありませんでした') }
     await fs.mkdir(req.destDir, { recursive: true })
     if (cancelled) return { cancelled: true }
+    // extracting over what is there: into a folder of its own first (on the same drive), then each finished file is
+    // swapped in (replaceFile). 7-Zip's own overwrite (-aoa) empties the old file before it writes the new one:
+    // stopped half-way (中止, a damaged archive, a full disk), neither the old nor the new one was left
+    const staging = req.overwrite ? await tempFolder(req.destDir) : null
+    stagingDir = staging
     // the exclusion list takes wildcards: a name with * or ? would match others too. Those are left to the worker's
     // guard (a link is never created, nothing lands outside the destination)
     const list = [...exclude].filter((p) => !/[*?]/.test(p))
-    const extract = run({ op: 'extract', archive, dest: req.destDir, overwrite: req.overwrite, exclude: list }, (done, name) =>
+    const into = staging ?? req.destDir
+    const extract = run({ op: 'extract', archive, dest: into, overwrite: req.overwrite, exclude: list }, (done, name) =>
       send({ done: Math.min(done, total), total, current: name })
     )
     track(extract)
@@ -326,11 +435,13 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
     // what it was writing when it stopped is incomplete (cancelled, or failed half-way)
     const partial = new Set((r.partial ?? []).map((p) => p.toLowerCase()))
     for (const p of r.partial ?? []) await fs.rm(p, { force: true }).catch(() => undefined)
-    // everything it did write carries the mark, also when it stopped half-way
-    await markFromInternet(
-      zone,
-      (r.extracted ?? []).map((p) => landing(req.destDir, p)).filter((p) => !partial.has(p.toLowerCase()))
-    )
+    const finished = (r.written ?? []).filter((p) => !partial.has(p.toLowerCase()))
+    // everything it did write carries the mark, also when it stopped half-way — the files it actually opened, not the
+    // names it printed (a name it rewrote on the way would be missed)
+    await markFromInternet(zone, finished)
+    // from the staging folder into place: what was finished, also after a stop (as a plain extraction keeps what it
+    // wrote); the file there is replaced only now
+    if (staging) await moveInto(staging, req.destDir, finished, notes)
     const done = Math.min(r.done ?? 0, total)
     if (r.cancelled || cancelled) return { done, cancelled: true }
     // "ERROR: CRC Failed : photos/a.jpg": 7-Zip keeps the damaged file — say which ones they are
@@ -356,8 +467,9 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
   } catch (err) {
     final = { error: err instanceof Error ? err.message : describeError(err) }
   }
-  // the temporary tar goes before the end is announced: the folder is re-listed then
+  // the temporary tar (and what was staged and not moved) goes before the end is announced: the folder is re-listed then
   if (tmp) await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined)
+  if (stagingDir) await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined)
   unregister()
   send({ total, ...final, finished: true, errors: notes.length ? notes : undefined })
 }

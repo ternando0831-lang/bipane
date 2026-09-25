@@ -44,6 +44,27 @@ export async function setDefaultFileManager(on: boolean): Promise<void> {
   await host.call('defaultFmSet', { on, ...verbArgs() })
 }
 
+// ---- Win+E (WinE.cs): its "open a new window" verb runs this app instead of Explorer's window ----
+
+/** What Win+E runs. It passes no folder: `--new-tab` asks a running copy for a new tab on the home page (Win+E opens a
+ *  new Explorer window); a first launch starts as usual. */
+function winECommand(): string {
+  const exe = `"${process.execPath}"`
+  const profile = app.commandLine.hasSwitch('user-data-dir') ? ` --user-data-dir="${app.getPath('userData')}"` : ''
+  return app.isPackaged ? `${exe}${profile} --new-tab` : `${exe} "${app.getAppPath()}"${profile} --new-tab`
+}
+
+export async function isWinE(): Promise<boolean> {
+  if (!host.available()) return false
+  return host.call<boolean>('winEGet', { command: winECommand() })
+}
+
+export async function setWinE(on: boolean): Promise<void> {
+  if (!host.available()) throw new Error(t('補助プロセスが動いていないため設定できません'))
+  if (on && !installed()) throw new Error(t('インストールした Explore Me でだけ設定できます'))
+  await host.call('winESet', { on, command: winECommand() })
+}
+
 /**
  * At start-up (once the page has said which language it uses: the verb's label is shown in Windows' own menus): a
  * registration whose exe is gone (installed again elsewhere) is pointed at this installed copy. Not from a copy
@@ -53,4 +74,7 @@ export async function repairDefaultFileManager(): Promise<void> {
   if (!app.isPackaged || !installed() || !host.available() || app.commandLine.hasSwitch('user-data-dir')) return
   const fixed = await host.call<boolean>('defaultFmRepair', verbArgs())
   if (fixed) console.log('[defaultfm] re-pointed the folder verb at', process.execPath)
+  // Win+E the same way (its command has no label: nothing waits for the language there, but it goes with this)
+  const fixedE = await host.call<boolean>('winERepair', { command: winECommand() })
+  if (fixedE) console.log('[winE] re-pointed Win+E at', process.execPath)
 }

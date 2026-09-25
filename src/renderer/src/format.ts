@@ -102,10 +102,15 @@ export function sortEntries(entries: Entry[], key: SortKey, asc: boolean, folder
       case 'attrs':
         r = collator.compare(a.attrs, b.attrs)
         break
-      case 'taken':
-        // not known yet, or none: after those that have one
-        r = (a.taken || Infinity) - (b.taken || Infinity) || 0
+      case 'taken': {
+        // not known yet, or none: after those that have one, whichever way the list runs (decided before the
+        // direction is applied — sorting newest first put them all at the top)
+        const at = a.taken || 0
+        const bt = b.taken || 0
+        if (!at !== !bt) return at ? -1 : 1
+        r = at - bt
         break
+      }
     }
     if (r === 0) r = collator.compare(a.name, b.name) * (key === 'name' ? 1 : dir)
     return r * dir
@@ -246,6 +251,10 @@ export function isSameFolderTransfer(paths: string[], dest: string): boolean {
  */
 export function transferProblem(paths: string[], dest: string): string | null {
   if (!paths.length) return t('項目がありません')
+  // a drive or a share dropped in (from Explorer's This PC): its name is empty, so it would land on the folder itself
+  // and "overwrite" would pour the whole drive into it
+  const root = paths.find((p) => /^[A-Za-z]:\\?$/.test(p) || /^\\\\[^\\]+(\\[^\\]+)?\\?$/.test(p))
+  if (root) return t('ドライブやネットワークの共有そのものはコピー・移動できません: {name}', { name: root })
   if (isSameFolderTransfer(paths, dest)) return t('同じフォルダーです')
   const self = paths.find((p) => isInsideOf(dest, p))
   if (self) return t('フォルダーを自分自身の中には入れられません: {name}', { name: baseName(self) })
@@ -276,11 +285,17 @@ export function fileUrl(p: string): string {
 /** What the page can draw / play itself (the icon view's fallback when the helper is not running). */
 export { IMAGE_EXTS as IMAGE_EXT, VIDEO_EXTS as VIDEO_EXT } from '@shared/formats'
 
+/** A file name's extension as Entry.ext has it (".zip"; '' for none, and for a name that only starts with a dot). */
+export function extOf(path: string): string {
+  const name = baseName(path)
+  const dot = name.lastIndexOf('.')
+  return dot <= 0 ? '' : name.slice(dot).toLowerCase()
+}
+
 /** A minimal Entry for things that are not from a listing (cards, tray, suggestions): enough for an icon. */
 export function stubEntry(path: string, isDir: boolean, mtime = 0, ownIcon = false): Entry {
   const name = baseName(path)
-  const dot = name.lastIndexOf('.')
-  const ext = isDir || dot <= 0 ? '' : name.slice(dot).toLowerCase()
+  const ext = isDir ? '' : extOf(path)
   // ownIcon: a special folder / drive / pinned folder shows its own icon (Downloads' arrow, the drive, …):
   // the read-only bit is what makes icons.ts ask for the item's own icon instead of the generic folder
   return { name, path, isDir, isLink: false, hidden: false, system: false, size: 0, mtime, birthtime: 0, ext, attrs: '', attr: ownIcon ? 1 : 0, cloud: 0 }

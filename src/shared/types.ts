@@ -19,6 +19,13 @@ export interface Entry {
   cloud: CloudState
   /** 撮影日時 (ms) of a picture / video; 0 none; absent until asked for (the column shown, or sorted by it) */
   taken?: number
+  /** an item inside an archive (書庫をフォルダーのように): no file of its own on the disk — read-only, opened by being
+   *  taken out first */
+  virt?: true
+  /** inside an archive: its compressed size */
+  packed?: number
+  /** inside an archive: password-protected (cannot be taken out) */
+  encrypted?: boolean
 }
 
 export type CloudState = 0 | 1 | 2 | 3
@@ -39,6 +46,8 @@ export interface DirListing {
   denied?: boolean
   /** Explorer's type names for the extensions in this listing (key '' = folder), when known */
   types?: Record<string, string>
+  /** the listing is of a folder inside an archive: the archive file, and the folder's path in it ('' = its top) */
+  archive?: { file: string; inner: string }
 }
 
 export interface DriveInfo {
@@ -46,6 +55,8 @@ export interface DriveInfo {
   label: string
   total: number
   free: number
+  /** GetDriveType: 2 removable, 3 fixed, 4 network, 5 disc, 6 RAM disk (absent when not known) */
+  type?: number
 }
 
 export interface QuickPlace {
@@ -102,6 +113,9 @@ export interface OpRequest {
   policy: ConflictPolicy
   /** Explicit target per source (parallel to `sources`); overrides `destDir` + basename. Used by undo/redo. */
   targets?: string[]
+  /** 上書きした側をごみ箱へ (設定 → 操作): a file this replaces goes to the recycle bin (on a fixed disk; elsewhere
+   *  there is no bin to keep it) */
+  binReplaced?: boolean
 }
 
 /** What actually happened to one source. `dest` is the final path (after rename-on-conflict). */
@@ -112,6 +126,10 @@ export interface OpResultItem {
   skipped: boolean
   /** a folder was merged into an existing one: `dest` also holds items that were there before */
   merged?: boolean
+  /** a folder moved to another drive only in part (stopped, or items failed): some of it is still at `src` */
+  partial?: boolean
+  /** the file it replaced went to the recycle bin in this window (the undo takes it back out) */
+  binned?: { since: number; until: number }
 }
 
 export interface OpProgress {
@@ -348,10 +366,10 @@ export interface ExploreApi {
     /** Names only (no stat / attrib): for path completion. Capped at 3000. */
     listNames(dir: string): Promise<Array<{ name: string; isDir: boolean; hidden?: boolean }>>
     /** Visible subfolder names of `dir` (navigation tree), sorted. */
-    subdirs(dir: string): Promise<string[]>
+    subdirs(dir: string, showHidden?: boolean): Promise<string[]>
     /** Expand %ENV%, ~, relative segments against `base`; say what the result is. `literal`: a path from Windows (the
      *  command line): no %ENV% / ~ expansion, a folder may really be called that */
-    resolve(input: string, base: string, literal?: boolean): Promise<{ path: string; kind: 'dir' | 'file' | 'missing' | 'denied' }>
+    resolve(input: string, base: string, literal?: boolean): Promise<{ path: string; kind: 'dir' | 'file' | 'missing' | 'denied'; virt?: true }>
     /** First `maxBytes` of a file as text (UTF-8 / UTF-16 BOM / Shift_JIS auto-detected). */
     readHead(path: string, maxBytes: number): Promise<{ text: string; truncated: boolean; binary: boolean; encoding: string }>
     mkdir(path: string): Promise<void>
@@ -360,7 +378,7 @@ export interface ExploreApi {
     /** false = the user cancelled Windows' own confirmation (e.g. too big for the recycle bin); not an error */
     trash(paths: string[]): Promise<boolean>
     /** Undo of `trash`: put these back from the recycle bin (`since` = when they were sent there, ms) */
-    restoreTrash(items: Array<{ path: string; since: number }>): Promise<RestoreResult>
+    restoreTrash(items: Array<{ path: string; since: number; until?: number }>): Promise<RestoreResult>
     remove(paths: string[]): Promise<void>
     checkConflicts(sources: string[], destDir: string): Promise<ConflictInfo[]>
     /** Online-only (1) or not (0) for each path, from its attributes alone (reads nothing); at most 2000 */
@@ -371,14 +389,21 @@ export interface ExploreApi {
     newFileTypes(): Promise<NewFileType[]>
     /** Create a new file of that kind at `path` (Windows' template for it); rejects when `path` exists */
     createFromTemplate(ext: string, path: string): Promise<void>
-    /** 撮影日時 (System.Photo.DateTaken, ms) per path, 0 when there is none; online-only files are not read */
-    photoDates(paths: string[]): Promise<number[]>
+    /** 撮影日時 (System.Photo.DateTaken, ms) per path, 0 when there is none; online-only files are not read. null:
+     *  withdrawn with photoDatesCancel(key); rejects when it could not be read (not the same as "no date") */
+    photoDates(paths: string[], key?: string): Promise<number[] | null>
+    photoDatesCancel(keys: string[]): Promise<void>
     run(req: OpRequest): Promise<void>
     cancel(id: string): Promise<void>
+    /** a change of several steps is under way in the page (the renames of a rotation, through temporary names): closing
+     *  asks first, as it does during a copy */
+    busy(id: string, on: boolean): void
     watch(path: string): Promise<void>
     unwatch(path: string): Promise<void>
     onProgress(cb: (p: OpProgress) => void): () => void
     onChanged(cb: (dir: string) => void): () => void
+    /** a drive came or went (a USB stick plugged in or pulled out, a disc, a mapped share) */
+    onDrivesChanged(cb: () => void): () => void
     /** Total size of a folder tree, reported incrementally; cancel with `fs.cancel(id)`. */
     dirSize(req: { id: string; path: string }): Promise<void>
     onDirSize(cb: (p: DirSizeProgress) => void): () => void
@@ -409,8 +434,8 @@ export interface ExploreApi {
     image(req: { key: string; path: string; px: number }): Promise<DecodedImage>
     /** Extensions the PC's WIC codecs decode (".heic", ".cr3", …); a fixed list when the helper is unavailable */
     imageExts(): Promise<string[]>
-    exe(path: string): Promise<ExeInfo | null>
-    certs(path: string): Promise<{ certs: CertInfo[]; count: number } | null>
+    exe(req: { key: string; path: string }): Promise<ExeInfo | null>
+    certs(req: { key: string; path: string }): Promise<{ certs: CertInfo[]; count: number } | null>
     shortcut(path: string): Promise<ShortcutInfo | null>
     /** The first `maxBytes` of a file (a font for the preview), at most 64 MB */
     bytes(path: string, maxBytes: number): Promise<Uint8Array>
@@ -439,6 +464,11 @@ export interface ExploreApi {
     startDrag(paths: string[]): void
     /** Windows' own context menu (その他のオプションを確認 / Shift+右クリック), with every shell extension. */
     nativeMenu(req: NativeMenuRequest): Promise<NativeMenuResult>
+    /** 取り出す: whether the drive (a root, "E:\") offers Windows' eject (a USB stick, a disc, a mounted image) */
+    canEject(root: string): Promise<boolean>
+    /** Windows' own eject for the drive (it tells the user when the device can be unplugged, or what is using it);
+     *  rejects with a message when it could not */
+    eject(root: string): Promise<void>
   }
   win: {
     minimize(): void
@@ -456,6 +486,8 @@ export interface ExploreApi {
     hasMica(): Promise<boolean>
     /** Explorer's "hide extensions for known file types" (Windows setting) */
     hideExtensions(): Promise<boolean>
+    /** Explorer's 「暗号化または圧縮された NTFS ファイルをカラーで表示する」 */
+    compColor(): Promise<boolean>
     onMica(cb: (on: boolean) => void): () => void
     /** The Windows accent color (#rrggbb) and its changes. */
     accent(): Promise<string>
@@ -473,6 +505,10 @@ export interface ExploreApi {
     entries(req: { id: string; path: string; max: number }): Promise<ArchiveListing | null>
     /** Named entries of a zip-based document, each at most `maxBytes` (images as data URLs, the rest as text) */
     readParts(path: string, names: string[], maxBytes: number): Promise<Record<string, ZipPart>>
+    /** 書庫をフォルダーのように: an item inside an archive taken out to be opened; the real path it is at (under %TEMP%) */
+    openItem(path: string): Promise<string>
+    /** a fresh folder for what Ctrl+C takes out of an archive (the clipboard gets its items) */
+    clipFolder(): Promise<string>
   }
   app: {
     /** folders / files passed on the command line (this launch and any second launch before the page was ready) */
@@ -487,6 +523,10 @@ export interface ExploreApi {
     isDefaultFileManager(): Promise<boolean>
     /** Rejects with a message when the registry could not be written. */
     setDefaultFileManager(on: boolean): Promise<void>
+    /** Whether Win+E opens Explore Me (instead of an Explorer window). */
+    isWinE(): Promise<boolean>
+    /** Rejects with a message when the registry could not be written. */
+    setWinE(on: boolean): Promise<void>
     updateState(): Promise<UpdateState>
     checkForUpdates(): Promise<UpdateState>
     onUpdateState(cb: (s: UpdateState) => void): () => void

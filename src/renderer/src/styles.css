@@ -60,9 +60,18 @@
   --t-fast: 83ms;
   --t: 167ms;
   --ease: cubic-bezier(0, 0, 0, 1);
+  /* NTFS-compressed / encrypted names (Explorer's colors) */
+  --ntfs-compressed: #0000ff;
+  --ntfs-encrypted: #008000;
+  /* the shortcut arrow on an icon's corner (Explorer's overlay: a white tile with a blue arrow) */
+  --link-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='.5' y='.5' width='15' height='15' rx='2.5' fill='%23fff' stroke='%237a7a7a'/%3E%3Cpath d='M4.5 12.5V10a4.5 4.5 0 0 1 4.5-4.5h1' fill='none' stroke='%231f6fd1' stroke-width='2'/%3E%3Cpath d='M9.5 2.5 13.5 5.5 9.5 8.5z' fill='%231f6fd1'/%3E%3C/svg%3E");
   color-scheme: light;
 }
 :root[data-theme='dark'] {
+  /* Windows 11's Explorer in dark mode leaves them in the ordinary text color, 「カラーで表示する」 on or not
+     (measured 2026-09-26: a compressed file beside a plain one, both white) */
+  --ntfs-compressed: var(--ink);
+  --ntfs-encrypted: var(--ink);
   --accent: color-mix(in srgb, var(--sys-accent) 45%, white);
   --accent-fill: color-mix(in srgb, var(--sys-accent) 45%, white);
   --on-accent: #000000;
@@ -292,6 +301,13 @@ html.no-mica body {
   overflow: hidden;
   -webkit-app-region: no-drag;
 }
+/* running out of room (commandbar.ts fit()): icons only, then the last buttons move into … */
+.cmdbar.compact .cmd.labeled > :not(:first-child) {
+  display: none;
+}
+.cmd.overflowed {
+  display: none;
+}
 .cmd {
   height: 32px;
   min-width: 34px;
@@ -343,6 +359,15 @@ html.no-mica body {
   flex: 1;
   display: flex;
   min-height: 0;
+}
+/* the navigation pane's width is dragged at its edge (main.ts): an invisible strip over the border */
+#side-grip {
+  position: relative;
+  z-index: 2;
+  width: 6px;
+  margin: 0 -3px;
+  flex-shrink: 0;
+  cursor: col-resize;
 }
 #sidebar {
   width: 216px;
@@ -607,12 +632,47 @@ body.resizing * {
   gap: 2px;
   height: 36px;
   padding: 4px 8px 0;
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow: hidden;
   flex-shrink: 0;
 }
-.tabbar::-webkit-scrollbar {
+/* the tabs scroll in a strip of their own: past the edge they are reached with ◀ ▶, the wheel or ▾ (Explorer shows
+   the arrows at both ends once the tabs no longer fit, keeps + in view and the current tab too) */
+.tabstrip {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.tabstrip::-webkit-scrollbar {
   display: none;
+}
+.tab-scroll,
+.tab-list {
+  display: none;
+  width: 28px;
+  height: 28px;
+  margin: 0 0 2px;
+  border-radius: 4px;
+  place-items: center;
+  color: var(--ink-2);
+  flex-shrink: 0;
+  transition: background var(--t-fast);
+}
+.tabbar.overflow .tab-scroll,
+.tabbar.overflow .tab-list {
+  display: grid;
+}
+.tab-scroll:hover:not(:disabled),
+.tab-list:hover {
+  background: var(--hover);
+}
+.tab-scroll:disabled {
+  opacity: 0.35;
 }
 .tab {
   position: relative;
@@ -620,9 +680,10 @@ body.resizing * {
   align-items: center;
   gap: 8px;
   /* Explorer's tab: 240 wide whatever the name (measured 300px at 125%), the folder's icon first, the close button
-     at the far end. When the strip runs out of room they shrink together, down to 88 */
+     at the far end. When the strip runs out of room they shrink together, down to 100 (Explorer, measured with 21
+     tabs: 125px at 125%) — then the strip scrolls */
   flex: 0 1 240px;
-  min-width: 88px;
+  min-width: 100px;
   max-width: 240px;
   height: 32px;
   padding: 0 6px 0 12px;
@@ -632,6 +693,7 @@ body.resizing * {
   transition: background var(--t-fast);
 }
 .tab .tab-icon {
+  position: relative;
   flex-shrink: 0;
 }
 /* a tab being dragged: where it would land (a line at the edge), and a tab files are held over */
@@ -678,6 +740,11 @@ body.resizing * {
   margin-left: -8px;
   border-radius: 2px;
   background: var(--accent-fill);
+}
+/* and a line in the accent color under its address row: the dimming of the other pane is next to nothing in dark
+   (#191919 → #151515), and Delete, F2, Ctrl+V go to the pane that has it */
+#panes:not(.single) .pane.active .pathbar {
+  box-shadow: inset 0 -2px 0 var(--accent-fill);
 }
 #panes:not(.single) .pane:not(.active) .list,
 #panes:not(.single) .pane:not(.active) .list-header,
@@ -739,6 +806,24 @@ body.resizing * {
   padding: 0 8px;
   flex-shrink: 0;
   background: var(--chrome-layer);
+  /* never over the other pane or the preview: in a narrow pane the row ran 120px into the neighbour, and a click on
+     this pane's search button pressed the other pane's 上へ */
+  min-width: 0;
+  overflow: hidden;
+}
+/* a narrow pane (two panes and the preview on a small screen, the splitter pulled aside): smaller buttons, and the two
+   boxes give way further before anything is cut */
+.pane {
+  container: pane / inline-size;
+}
+@container pane (max-width: 440px) {
+  .tool {
+    width: 28px;
+  }
+  .address,
+  .filterwrap {
+    min-width: 60px;
+  }
 }
 .tools {
   display: flex;
@@ -765,9 +850,10 @@ body.resizing * {
 }
 .address {
   position: relative;
-  /* the address and the search box give way together on a narrow pane; the address never vanishes */
+  /* the address and the search box give way on a narrow pane, the search box first (it shrinks twice as fast): the
+     address showed 127px — the current folder's name cut in the middle of a character — next to a 178px search box */
   flex: 1 1 200px;
-  min-width: 110px;
+  min-width: 80px;
   height: 32px;
   margin-left: 4px;
 }
@@ -799,6 +885,11 @@ body.resizing * {
 }
 .crumb.last {
   font-weight: 400;
+  /* when even it alone does not fit, it ends in "…" (and the › after it, the way into its subfolders, stays) */
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .crumb.more {
   letter-spacing: 0.1em;
@@ -880,8 +971,8 @@ body.resizing * {
 /* search box (this folder's filter; Ctrl+Shift+F: subfolders too) */
 .filterwrap {
   position: relative;
-  flex: 0 1 280px;
-  min-width: 110px;
+  flex: 0 2 280px;
+  min-width: 80px;
   height: 32px;
   margin-left: 4px;
 }
@@ -923,6 +1014,47 @@ body.resizing * {
 }
 .filterwrap.search .filter-mode {
   color: var(--accent-text);
+}
+/* a filter or a search in force: the box stays underlined (not only while it has the focus) and offers × — Esc in the
+   box does the same */
+.filterwrap.active .filter-input {
+  border-bottom: 2px solid var(--accent-fill);
+  padding-right: 60px;
+}
+.filterwrap.active.search .filter-input {
+  padding-right: 88px;
+}
+.filter-clear {
+  display: none;
+  position: absolute;
+  right: 32px;
+  top: 4px;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  place-items: center;
+  color: var(--ink-3);
+}
+.filterwrap.active .filter-clear {
+  display: grid;
+}
+.filterwrap.search .filter-clear {
+  right: 60px; /* (中身も検索 sits at 32) */
+}
+.filter-clear:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+/* a tab whose list is filtered: a dot on its icon */
+.tab.filtered .tab-icon::after {
+  content: '';
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-fill);
 }
 .pane.on-home .filterwrap {
   display: none;
@@ -1183,8 +1315,73 @@ body.resizing * {
 .pane.active .list:focus .row.cursor {
   box-shadow: inset 0 0 0 1px var(--row-focus);
 }
-.row.hidden {
-  opacity: 0.55;
+/* hidden, and cut (waiting on the clipboard to be moved): the picture faded, as Explorer does — not the whole row (the
+   selection and the cursor faded with it and could hardly be told from a hover) */
+.row.hidden .icon,
+.row.hidden .thumb > :first-child,
+.row.cut .icon,
+.row.cut .thumb > :first-child {
+  opacity: 0.5;
+}
+/* NTFS-compressed / encrypted items in color (Explorer's option, followed: state.ts system.compColor) */
+.row.compressed .name {
+  color: var(--ntfs-compressed);
+}
+.row.encrypted .name {
+  color: var(--ntfs-encrypted);
+}
+/* shortcuts and links: Explorer's arrow on the icon's lower-left corner */
+.ico.link {
+  position: relative;
+  display: inline-grid;
+  flex-shrink: 0;
+}
+.ico.link::after,
+.thumb.link::after {
+  content: '';
+  position: absolute;
+  left: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  background: var(--link-arrow) center / contain no-repeat;
+  pointer-events: none;
+}
+.list.mode-icons .thumb.link::after {
+  left: calc(50% - 25px);
+  bottom: calc(50% - 25px);
+  width: 17px;
+  height: 17px;
+}
+.list.mode-large .thumb.link::after {
+  left: calc(50% - 49px);
+  bottom: calc(50% - 49px);
+  width: 26px;
+  height: 26px;
+}
+/* 仮置き: the tray's mark, after the name (on the picture's corner in the icon views) */
+.parked {
+  display: inline-grid;
+  place-items: center;
+  margin-left: 6px;
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+.thumb > .parked,
+.thumb > .cloud {
+  position: absolute;
+  margin: 0;
+  padding: 1px;
+  border-radius: 3px;
+  background: var(--surface);
+}
+.thumb > .parked {
+  right: 2px;
+  bottom: 2px;
+}
+.thumb > .cloud {
+  left: 2px;
+  bottom: 2px;
 }
 .row.drop-target {
   background: var(--accent-soft);
@@ -1260,6 +1457,7 @@ body.resizing * {
   height: 168px;
 }
 .thumb {
+  position: relative; /* (the marks on its corners) */
   display: grid;
   /* the track is the box itself: an auto track grows to the image and `max-height: 100%` stops clamping
      (4:3 and portrait thumbnails ran over the name) */
@@ -1294,6 +1492,26 @@ body.resizing * {
 .thumb-img.instant {
   animation: none;
 }
+/* a video: its thumbnail in a film strip, as Explorer draws it — measured on Explorer at 125%: a gray band on each
+   side with white holes, a dark line between the band and the picture. The holes fit the picture's height (round) */
+.thumb-img.film {
+  box-sizing: border-box;
+  border-style: solid;
+  border-width: 0 10px;
+  border-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='10'%3E%3Cpath d='M0 0h10v10H0zM12 0h10v10H12z' fill='%234d4d4d'/%3E%3Cpath d='M10 0h2v10h-2z' fill='%232b2b2b'/%3E%3Crect x='2.25' y='2.25' width='5.5' height='5.5' rx='1.2' fill='%23fff'/%3E%3Crect x='14.25' y='2.25' width='5.5' height='5.5' rx='1.2' fill='%23fff'/%3E%3C/svg%3E")
+    0 11 / 0 10px / 0 round;
+  border-radius: 0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+.list.mode-icons .thumb-img.film {
+  border-width: 0 7px;
+  border-image-width: 0 7px;
+}
+/* a folder's picture (Windows 11: the folder with a look at what is inside) is a shape of its own: no frame */
+.thumb-img.dir {
+  border-radius: 0;
+  box-shadow: none;
+}
 .list.mode-icons .row .name,
 .list.mode-large .row .name {
   width: 100%;
@@ -1304,6 +1522,24 @@ body.resizing * {
   -webkit-box-orient: vertical;
   overflow: hidden;
   word-break: break-all;
+}
+/* the focused item shows its whole name, opening over the items below (Explorer): cut at two lines, names that differ
+   only at the end ("…_v2", "…_v3") looked the same */
+.list:focus .row.cursor {
+  z-index: 3;
+}
+.list.mode-icons:focus .row.cursor .name,
+.list.mode-large:focus .row.cursor .name {
+  display: block;
+  overflow: visible;
+  position: relative;
+  padding-bottom: 4px;
+  border-radius: 0 0 4px 4px;
+  background: var(--surface);
+}
+.list.mode-icons:focus .row.cursor.selected .name,
+.list.mode-large:focus .row.cursor.selected .name {
+  background: var(--row-sel);
 }
 .list.mode-icons .row.editing .rename-input,
 .list.mode-large .row.editing .rename-input {
@@ -1605,10 +1841,13 @@ body.resizing * {
 }
 
 /* ---------- dialogs (Windows 11 content dialog) ---------- */
+/* above クイックルック (210) and the command palette (220): a dialog that comes up while they are open (a copy that
+   finished with notes, a name conflict) takes the keys, so it must be seen — under them a Space pressed to close the
+   viewer "clicked" a conflict dialog's 上書き */
 .overlay {
   position: fixed;
   inset: 0;
-  z-index: 200;
+  z-index: 230;
   background: var(--scrim);
   display: grid;
   place-items: center;
@@ -1827,11 +2066,12 @@ body.resizing * {
   grid-column: 1 / -1;
   font-size: 11px;
 }
+/* long names wrap rather than end in "…": what a rename adds is usually at the end (" 01") — cut, the preview could not
+   show the one thing it is for */
 .rn-old,
 .rn-new {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .rn-arrow {
   color: var(--ink-4);
@@ -1904,15 +2144,20 @@ body.resizing * {
 }
 
 /* ---------- toasts ---------- */
+/* newest at the bottom (dialog.ts puts each new one first; column-reverse draws it last and keeps the scroll at it):
+   more than fit scroll inside the stack — they were pushed off the top of the window, 中止 and all */
 #toasts {
   position: fixed;
   right: 16px;
   bottom: 16px;
   z-index: 150;
   display: flex;
-  flex-direction: column;
+  flex-direction: column-reverse;
   gap: 8px;
   width: 340px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 .toast {
   border-radius: 8px;
@@ -1992,6 +2237,21 @@ body.resizing * {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* 元に戻す right after an operation: one line, the button at its end */
+.toast.undo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 14px;
+}
+.toast.undo .toast-label {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* ---------- preview (details pane) ---------- */
 #preview {
@@ -2050,6 +2310,12 @@ body.resizing * {
   display: block;
   padding: 0;
 }
+/* a picture or a video fits the stage whole: an auto row grows to it and `max-height: 100%` stopped clamping — a portrait
+   photo ran 176px past the bottom, a portrait video's controls with it */
+.pv-stage:has(> .pv-image),
+.pv-stage:has(> .pv-media) {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
 .pv-image {
   max-width: 100%;
   max-height: 100%;
@@ -2060,6 +2326,7 @@ body.resizing * {
 }
 .pv-media {
   max-width: 100%;
+  max-height: 100%;
 }
 .pv-pdf {
   width: 100%;
@@ -2393,7 +2660,10 @@ body.resizing * {
   max-height: 100%;
 }
 .ql-preview .pv-meta {
-  max-height: none;
+  /* the picture keeps most of the box: 24 lines of a phone photo's details left it a third (and a small window a
+     stamp); the rest of the details scroll */
+  max-height: 30%;
+  overflow: auto;
   padding: 10px 16px;
 }
 .ql-preview .pv-rows {
@@ -3266,5 +3536,38 @@ body.resizing * {
   }
   :focus-visible {
     outline: 2px solid CanvasText;
+  }
+  /* states drawn with a background or a shadow only, which forced colors take away: an outline instead */
+  .side-item.current,
+  .tbtn.on,
+  .sb-view.on,
+  .filter-content.on,
+  .rn-mode.on,
+  .list.drop-here {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  /* the pane the keyboard acts on */
+  #panes:not(.single) .pane.active .pathbar {
+    box-shadow: none;
+    border-bottom: 2px solid Highlight;
+  }
+  /* how full a drive is, the share of a folder in 容量の内訳 (and a drive running out: the error color) */
+  .side-bar > div,
+  .hbar > div,
+  .row.usage::after,
+  .tab.filtered .tab-icon::after {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  .side-bar,
+  .hbar {
+    forced-color-adjust: none;
+    background: Canvas;
+    outline: 1px solid CanvasText;
+  }
+  .side-bar.warn > div,
+  .hbar.warn > div {
+    background: Mark;
   }
 }

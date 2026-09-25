@@ -5,7 +5,6 @@ import { api } from './api'
 import { baseName, isHomePath, HOME_PATH, parentOf } from './format'
 import { G } from './glyphs'
 import { iconEl } from './icons'
-import { copyToClipboard } from './ops'
 import { alert } from './dialog'
 import type { PaneView } from './pane'
 import { otherLanguage, type PaletteItem, type PaletteSource } from './palette'
@@ -36,6 +35,9 @@ export interface CommandContext {
   redo(): void
   quickLook(): void
   trayToggle(paths: string[]): void
+  /** 仮置き: everything parked into the active pane's folder / cleared */
+  trayTransfer(kind: 'move' | 'copy'): void
+  trayClear(): void
   toggleFavorite(path: string): void
   revealInNav(path: string): void
   places(): QuickPlace[]
@@ -71,16 +73,21 @@ export function commandList(c: CommandContext): Cmd[] {
   const a = (): PaneView => c.active()
   const folder = (): boolean => !a().isHome
   const sel = (): boolean => !a().isHome && a().selectedPaths.length > 0
+  /** …and the folder can be written to: not inside an archive, which is shown read-only */
+  const writable =
+    (cond: () => boolean) =>
+    (): boolean =>
+      cond() && !a().inArchive
   const list: Cmd[] = [
     { id: 'quicklook', key: 'クイックルック', icon: G.preview, shortcut: 'Space', feature: 'quickLook', when: () => !!a().cursorEntry, run: () => c.quickLook() },
-    { id: 'newFolder', key: '新しいフォルダー', icon: G.newFolder, shortcut: 'Ctrl+Shift+N', when: folder, run: () => void a().createFolder() },
-    { id: 'newFile', key: '新しいテキスト ドキュメント', icon: G.newFile, when: folder, run: () => void a().createFile() },
-    { id: 'rename', key: '名前の変更', icon: G.rename, shortcut: 'F2', when: sel, run: () => void a().rename() },
-    { id: 'delete', key: '削除', icon: G.delete, shortcut: 'Delete', when: sel, run: () => void a().deleteSelected(false) },
-    { id: 'deletePermanent', key: '完全に削除', icon: G.delete, shortcut: 'Shift+Delete', when: sel, run: () => void a().deleteSelected(true) },
-    { id: 'cut', key: '切り取り', icon: G.cut, shortcut: 'Ctrl+X', when: sel, run: () => void copyToClipboard(a().selectedPaths, true) },
-    { id: 'copy', key: 'コピー', icon: G.copy, shortcut: 'Ctrl+C', when: sel, run: () => void copyToClipboard(a().selectedPaths, false) },
-    { id: 'paste', key: '貼り付け', icon: G.paste, shortcut: 'Ctrl+V', when: folder, run: () => void a().paste() },
+    { id: 'newFolder', key: '新しいフォルダー', icon: G.newFolder, shortcut: 'Ctrl+Shift+N', when: writable(folder), run: () => void a().createFolder() },
+    { id: 'newFile', key: '新しいテキスト ドキュメント', icon: G.newFile, when: writable(folder), run: () => void a().createFile() },
+    { id: 'rename', key: '名前の変更', icon: G.rename, shortcut: 'F2', when: writable(sel), run: () => void a().rename() },
+    { id: 'delete', key: '削除', icon: G.delete, shortcut: 'Delete', when: writable(sel), run: () => void a().deleteSelected(false) },
+    { id: 'deletePermanent', key: '完全に削除', icon: G.delete, shortcut: 'Shift+Delete', when: writable(sel), run: () => void a().deleteSelected(true) },
+    { id: 'cut', key: '切り取り', icon: G.cut, shortcut: 'Ctrl+X', when: writable(sel), run: () => void a().copySelection(true) },
+    { id: 'copy', key: 'コピー', icon: G.copy, shortcut: 'Ctrl+C', when: sel, run: () => void a().copySelection(false) },
+    { id: 'paste', key: '貼り付け', icon: G.paste, shortcut: 'Ctrl+V', when: writable(folder), run: () => void a().paste() },
     { id: 'copyPath', key: 'パスのコピー', icon: G.link, shortcut: 'Ctrl+Shift+C', when: folder, run: () => void api.shell.copyText(a().selectedPaths.join('\r\n') || a().tab.path) },
     { id: 'selectAll', key: 'すべて選択', icon: G.selectAll, shortcut: 'Ctrl+A', when: folder, run: () => a().selectAll() },
     { id: 'invert', key: '選択の切り替え', icon: G.invert, shortcut: 'Ctrl+I', when: folder, run: () => a().invertSelection() },
@@ -89,24 +96,36 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'redo', key: 'やり直す', icon: G.redo, shortcut: 'Ctrl+Y', run: () => c.redo() },
     { id: 'toOtherCopy', key: '反対側へコピー', icon: G.toOtherCopy, shortcut: 'Shift+F5', when: () => sel() && c.dual(), run: () => void a().transferToOther('copy') },
     { id: 'toOtherMove', key: '反対側へ移動', icon: G.toOtherMove, shortcut: 'Shift+F6', when: () => sel() && c.dual(), run: () => void a().transferToOther('move') },
-    { id: 'tray', key: '仮置きに入れる／外す', icon: G.tray, shortcut: 'Ctrl+S', feature: 'tray', when: sel, run: () => c.trayToggle(a().selectedPaths) },
-    { id: 'pin', key: 'ナビゲーションにピン留め／外す', icon: G.star, shortcut: 'Ctrl+D', when: folder, run: () => c.toggleFavorite(a().tab.path) },
-    { id: 'zip', key: '圧縮して zip にする', icon: G.zip, when: sel, run: () => void a().zipSelected() },
-    { id: 'unzip', key: 'ここに展開', icon: G.zip, when: () => !a().cursorEntry?.isDir && isArchiveExt(a().cursorEntry?.ext ?? ''), run: () => void a().unzipSelected(false) },
-    { id: 'size', key: 'フォルダーのサイズを計算', icon: G.size, shortcut: 'Alt+S', when: () => a().selectedEntries.some((e) => e.isDir), run: () => a().computeSelectedSizes() },
-    { id: 'properties', key: 'プロパティ', icon: G.properties, shortcut: 'Alt+Enter', when: folder, run: () => a().showProperties() },
-    { id: 'hash', key: 'ハッシュ (SHA-256) を計算', icon: G.properties, when: () => folder() && !!a().cursorEntry && !a().cursorEntry!.isDir, run: () => void a().computeHash() },
-    { id: 'terminal', key: 'ターミナルで開く', icon: G.terminal, shortcut: 'Ctrl+`', when: folder, run: () => void api.shell.openTerminal(a().tab.path) },
-    { id: 'vscode', key: 'VS Code で開く', icon: G.code, when: () => folder() && !!apps.code, run: () => openInCode(a().selectedPaths.length === 1 ? a().selectedPaths[0] : a().tab.path) },
-    { id: 'share', key: '共有', icon: G.share, when: () => sel() && a().selectedEntries.every((e) => !e.isDir), run: () => shareFiles(a().selectedPaths) },
+    { id: 'tray', key: '仮置きに入れる／外す', icon: G.tray, shortcut: 'Ctrl+S', feature: 'tray', when: writable(sel), run: () => c.trayToggle(a().selectedPaths) },
+    // (the tray's own buttons sit at the foot of the navigation pane, far below a big tree)
+    { id: 'trayMove', key: '仮置きをこのフォルダーへ移動', icon: G.tray, feature: 'tray', when: writable(() => folder() && settings.tray.length > 0), run: () => c.trayTransfer('move') },
+    { id: 'trayCopy', key: '仮置きをこのフォルダーへコピー', icon: G.tray, feature: 'tray', when: writable(() => folder() && settings.tray.length > 0), run: () => c.trayTransfer('copy') },
+    { id: 'trayClear', key: '仮置きを空にする', icon: G.tray, feature: 'tray', when: () => settings.tray.length > 0, run: () => c.trayClear() },
+    { id: 'pin', key: 'ナビゲーションにピン留め／外す', icon: G.star, shortcut: 'Ctrl+D', when: writable(folder), run: () => c.toggleFavorite(a().tab.path) },
+    { id: 'zip', key: '圧縮して zip にする', icon: G.zip, when: writable(sel), run: () => void a().zipSelected() },
+    {
+      id: 'unzip',
+      key: 'ここに展開',
+      icon: G.zip,
+      // (inside an archive: the selection taken out beside the archive)
+      when: () => a().inArchive || (!a().cursorEntry?.isDir && isArchiveExt(a().cursorEntry?.ext ?? '')),
+      run: () => void a().unzipSelected(false)
+    },
+    { id: 'size', key: 'フォルダーのサイズを計算', icon: G.size, shortcut: 'Alt+S', when: writable(() => a().selectedEntries.some((e) => e.isDir)), run: () => a().computeSelectedSizes() },
+    { id: 'properties', key: 'プロパティ', icon: G.properties, shortcut: 'Alt+Enter', when: writable(folder), run: () => a().showProperties() },
+    { id: 'hash', key: 'ハッシュ (SHA-256) を計算', icon: G.properties, when: writable(() => folder() && !!a().cursorEntry && !a().cursorEntry!.isDir), run: () => void a().computeHash() },
+    { id: 'terminal', key: 'ターミナルで開く', icon: G.terminal, shortcut: 'Ctrl+`', when: writable(folder), run: () => void api.shell.openTerminal(a().tab.path) },
+    { id: 'vscode', key: 'VS Code で開く', icon: G.code, when: writable(() => folder() && !!apps.code), run: () => openInCode(a().selectedPaths.length === 1 ? a().selectedPaths[0] : a().tab.path) },
+    { id: 'share', key: '共有', icon: G.share, when: writable(() => sel() && a().selectedEntries.every((e) => !e.isDir)), run: () => shareFiles(a().selectedPaths) },
     { id: 'explorer', key: 'エクスプローラーで開く', icon: G.explorer, when: folder, run: () => void api.shell.openInExplorer(a().tab.path) },
     { id: 'address', key: 'アドレス バーに移動', icon: G.link, shortcut: 'Alt+D', run: () => a().beginPathEdit() },
     { id: 'filter', key: 'このフォルダーを絞り込み', icon: G.view, shortcut: 'Ctrl+E', when: folder, run: () => a().focusFilter() },
-    { id: 'searchSub', key: 'サブフォルダーも検索', icon: G.view, shortcut: 'Ctrl+Shift+F', when: folder, run: () => a().toggleSearchMode() },
+    { id: 'searchSub', key: 'サブフォルダーも検索', icon: G.view, shortcut: 'Ctrl+Shift+F', when: writable(folder), run: () => a().toggleSearchMode() },
     { id: 'refresh', key: '最新の情報に更新', icon: G.refresh, shortcut: 'F5', run: () => void a().refresh() },
     { id: 'back', key: '戻る', shortcut: 'Alt+←', run: () => a().back() },
     { id: 'forward', key: '進む', shortcut: 'Alt+→', run: () => a().forward() },
     { id: 'up', key: '上のフォルダーへ', shortcut: 'Alt+↑', when: folder, run: () => a().up() },
+    { id: 'openLocation', key: 'ファイルの場所を開く', icon: G.open, when: () => !!a().tab.search && !!a().cursorEntry, run: () => void a().openLocation(a().cursorEntry!.path) },
     { id: 'newTab', key: '新しいタブ', icon: G.newTab, shortcut: 'Ctrl+T', run: () => void a().openTab(HOME_PATH) },
     { id: 'dupTab', key: 'このフォルダーを新しいタブで開く', icon: G.newTab, shortcut: 'Ctrl+N', when: folder, run: () => void a().openTab(a().tab.path) },
     { id: 'closeTab', key: 'タブを閉じる', shortcut: 'Ctrl+W', when: () => a().tabs.length > 1, run: () => a().closeTab(a().active) },
@@ -122,8 +141,8 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'help', key: 'キーボードショートカット', shortcut: 'F1', run: () => c.toggleHelp() }
   ]
   list.push({ id: 'wsSave', key: 'ワークスペースとして保存…', icon: G.newTab, feature: 'workspaces', run: () => c.saveWorkspace() })
-  list.push({ id: 'usage', key: '容量の内訳', icon: G.size, feature: 'usage', when: folder, run: () => a().toggleUsage() })
-  list.push({ id: 'flat', key: 'フラット表示', icon: G.list, feature: 'flat', when: folder, run: () => void a().toggleFlat() })
+  list.push({ id: 'usage', key: '容量の内訳', icon: G.size, feature: 'usage', when: writable(folder), run: () => a().toggleUsage() })
+  list.push({ id: 'flat', key: 'フラット表示', icon: G.list, feature: 'flat', when: writable(folder), run: () => void a().toggleFlat() })
   // カラーラベル: put one on the selection, take it off, list a color's items
   for (const col of LABEL_COLORS) {
     list.push({
@@ -132,7 +151,7 @@ export function commandList(c: CommandContext): Cmd[] {
       label: `${t('ラベル')}: ${LABEL_NAME[col]}`,
       icon: G.star,
       feature: 'labels',
-      when: sel,
+      when: writable(sel),
       run: () => setLabel(a().selectedPaths, col)
     })
     list.push({
@@ -144,7 +163,7 @@ export function commandList(c: CommandContext): Cmd[] {
       run: () => c.showLabel(col)
     })
   }
-  list.push({ id: 'label-clear', key: 'ラベルを外す', icon: G.clear, feature: 'labels', when: sel, run: () => setLabel(a().selectedPaths, null) })
+  list.push({ id: 'label-clear', key: 'ラベルを外す', icon: G.clear, feature: 'labels', when: writable(sel), run: () => setLabel(a().selectedPaths, null) })
   // one entry per view mode and per sort column, so "large" / "日付" find them directly
   for (const [i, m] of VIEW_MODES.entries()) {
     list.push({
@@ -194,7 +213,12 @@ export function paletteSource(c: CommandContext): PaletteSource {
         shortcut: keyLabel(cmd.id, cmd.shortcut) || undefined,
         keywords: [...otherLanguage(cmd.key), cmd.id],
         disabled: cmd.when ? !cmd.when() : false,
-        run: cmd.run
+        // asked again when it runs: the palette may have stayed open while things changed (a feature switched off in
+        // 設定, the pane went home)
+        run: () => {
+          if ((cmd.feature && !feature(cmd.feature)) || (cmd.when && !cmd.when())) return
+          cmd.run()
+        }
       }))
       for (const w of feature('workspaces') ? workspaces() : []) {
         out.push({

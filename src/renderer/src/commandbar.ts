@@ -1,6 +1,6 @@
 import { G } from './glyphs'
 import { closeMenu, isMenuOpen, showMenu, svgIcon, type MenuItem } from './menu'
-import { copyToClipboard } from './ops'
+import { canPaste } from './ops'
 import type { PaneView } from './pane'
 import { COLUMNS, feature, GROUP_KEYS, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
 import { keyLabel, withKey } from './keys'
@@ -28,6 +28,9 @@ const SORT_KEYS: ColumnKey[] = ['name', 'mtime', 'ext', 'size', 'birthtime', 'ta
  */
 export class CommandBar {
   private btns = new Map<string, HTMLButtonElement>()
+  /** each button's icon, and a menu button's items (what … shows for a button that did not fit) */
+  private icons = new Map<string, string>()
+  private menus = new Map<string, () => MenuItem[]>()
   private dual: HTMLElement[] = []
 
   constructor(
@@ -43,8 +46,8 @@ export class CommandBar {
       ...newFileTypes().map((k) => ({ label: k.name, icon: G.newFile, action: () => void p().createFile(k) }))
     ])
     this.sep()
-    this.button('cut', G.cut, () => withKey(t('切り取り'), keyLabel('cut', 'Ctrl+X')), () => void copyToClipboard(p().selectedPaths, true))
-    this.button('copy', G.copy, () => withKey(t('コピー'), keyLabel('copy', 'Ctrl+C')), () => void copyToClipboard(p().selectedPaths, false))
+    this.button('cut', G.cut, () => withKey(t('切り取り'), keyLabel('cut', 'Ctrl+X')), () => void p().copySelection(true))
+    this.button('copy', G.copy, () => withKey(t('コピー'), keyLabel('copy', 'Ctrl+C')), () => void p().copySelection(false))
     this.button('paste', G.paste, () => withKey(t('貼り付け'), keyLabel('paste', 'Ctrl+V')), () => void p().paste())
     this.button('rename', G.rename, () => withKey(t('名前の変更'), keyLabel('rename', 'F2')), () => void p().rename())
     this.button('delete', G.delete, () => withKey(t('削除'), keyLabel('delete', 'Delete')), () => void p().deleteSelected(false))
@@ -77,25 +80,34 @@ export class CommandBar {
         { label: t('プレビュー ウィンドウ'), checked: host.previewVisible(), shortcut: keyLabel('preview', 'Alt+P'), action: () => host.togglePreview() },
         // Explore Me's own ways of looking at a folder (設定 → 機能 can switch them off)
         ...(feature('flat') || feature('usage') ? [{ separator: true }] : []),
-        ...(feature('flat') ? [{ label: t('フラット表示'), checked: !!tab.search?.flat, action: () => void p().toggleFlat() }] : []),
-        ...(feature('usage') ? [{ label: t('容量の内訳'), checked: !!tab.usage, action: () => p().toggleUsage() }] : [])
+        ...(feature('flat') ? [{ label: t('フラット表示'), checked: !!tab.search?.flat, disabled: p().inArchive, action: () => void p().toggleFlat() }] : []),
+        ...(feature('usage') ? [{ label: t('容量の内訳'), checked: !!tab.usage, disabled: p().inArchive, action: () => p().toggleUsage() }] : [])
       ]
     })
     this.menuButton('more', G.more, '', t('その他'), () => {
       const pane = p()
-      const sel = pane.selectedPaths
+      // the home page is no folder (its path is the virtual `home:`): nothing here that acts on "this folder" — it
+      // handed home: to the terminal, the clipboard and VS Code
+      const home = pane.isHome
+      const sel = home ? [] : pane.selectedPaths
+      // (inside an archive nothing is written, and nothing there is a folder a program can be opened in)
+      const ro = pane.inArchive
       return [
-        { label: t('すべて選択'), icon: G.selectAll, shortcut: keyLabel('selectAll', 'Ctrl+A'), action: () => pane.selectAll() },
-        { label: t('選択の解除'), icon: G.clear, shortcut: keyLabel('deselect', 'Ctrl+Shift+A'), action: () => pane.deselectAll() },
-        { label: t('選択の切り替え'), icon: G.invert, shortcut: keyLabel('invert', 'Ctrl+I'), action: () => pane.invertSelection() },
+        // the bar's own buttons that did not fit (fit()), in the bar's order
+        ...this.overflowItems(),
+        ...(this.overflowed.length ? [{ separator: true }] : []),
+        { label: t('すべて選択'), icon: G.selectAll, shortcut: keyLabel('selectAll', 'Ctrl+A'), disabled: home, action: () => pane.selectAll() },
+        { label: t('選択の解除'), icon: G.clear, shortcut: keyLabel('deselect', 'Ctrl+Shift+A'), disabled: home, action: () => pane.deselectAll() },
+        { label: t('選択の切り替え'), icon: G.invert, shortcut: keyLabel('invert', 'Ctrl+I'), disabled: home, action: () => pane.invertSelection() },
         { separator: true },
-        { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), action: () => void api.shell.copyText(sel.join('\r\n') || pane.tab.path) },
-        { label: t('圧縮して zip にする'), icon: G.zip, disabled: !sel.length, action: () => void pane.zipSelected() },
-        { label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: keyLabel('size', 'Alt+S'), disabled: !sel.length, action: () => pane.computeSelectedSizes() },
-        { label: t('ターミナルで開く'), icon: G.terminal, shortcut: keyLabel('terminal', 'Ctrl+`'), action: () => void api.shell.openTerminal(pane.tab.path) },
-        ...(apps.code ? [{ label: t('{app} で開く', { app: apps.code }), icon: G.code, action: () => openInCode(pane.tab.path) }] : []),
+        { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), disabled: home, action: () => void api.shell.copyText(sel.join('\r\n') || pane.tab.path) },
+        ...(ro ? [{ label: t('書庫と同じフォルダーに取り出す'), icon: G.zip, action: () => void pane.unzipSelected(false) }] : []),
+        { label: t('圧縮して zip にする'), icon: G.zip, disabled: !sel.length || ro, action: () => void pane.zipSelected() },
+        { label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: keyLabel('size', 'Alt+S'), disabled: !sel.length || ro, action: () => pane.computeSelectedSizes() },
+        { label: t('ターミナルで開く'), icon: G.terminal, shortcut: keyLabel('terminal', 'Ctrl+`'), disabled: home || ro, action: () => void api.shell.openTerminal(pane.tab.path) },
+        ...(apps.code ? [{ label: t('{app} で開く', { app: apps.code }), icon: G.code, disabled: home || ro, action: () => openInCode(pane.tab.path) }] : []),
         { separator: true },
-        { label: t('プロパティ'), icon: G.properties, shortcut: keyLabel('properties', 'Alt+Enter'), action: () => pane.showProperties() },
+        { label: t('プロパティ'), icon: G.properties, shortcut: keyLabel('properties', 'Alt+Enter'), disabled: home, action: () => pane.showProperties() },
         { label: t('設定'), icon: G.settings, shortcut: keyLabel('settings', 'Ctrl+,'), action: () => host.openSettings() }
       ]
     })
@@ -110,6 +122,54 @@ export class CommandBar {
     // buttons are not focus stops: keyboard focus stays in the file list
     root.addEventListener('mousedown', (e) => {
       if ((e.target as HTMLElement).closest('button')) e.preventDefault()
+    })
+    // (a frame later: fitting changes the bar's own width, which would otherwise report back in the same frame)
+    new ResizeObserver(() => requestAnimationFrame(() => this.fit())).observe(root)
+    window.addEventListener('resize', () => this.fit())
+  }
+
+  /** ids of the buttons moved into … because the bar ran out of room (last first) */
+  private overflowed: string[] = []
+  /**
+   * Explorer's way when the window is narrow: first the labels go (icons only), then buttons from the end move into
+   * the … menu. Without it they were cut off one by one without a sign (below 1218px 反対側へ…, below 860 並べ替え).
+   */
+  private fit(): void {
+    const root = this.root
+    const fits = (): boolean => root.scrollWidth <= root.clientWidth + 1
+    root.classList.remove('compact')
+    for (const id of this.overflowed) this.btns.get(id)?.classList.remove('overflowed')
+    this.overflowed = []
+    if (fits()) return
+    root.classList.add('compact')
+    for (const id of ['toOtherMove', 'toOtherCopy', 'view', 'sort', 'delete', 'rename', 'paste', 'copy', 'cut', 'new']) {
+      if (fits()) break
+      const b = this.btns.get(id)
+      if (!b || b.hidden) continue
+      b.classList.add('overflowed')
+      this.overflowed.push(id)
+    }
+  }
+  /** The buttons in … : a button runs as it would from the bar, a menu button opens its menu there. */
+  private overflowItems(): MenuItem[] {
+    const more = this.btns.get('more')!
+    return [...this.overflowed].reverse().map((id): MenuItem => {
+      const b = this.btns.get(id)!
+      const [label, key] = b.title.split('  ')
+      const items = this.menus.get(id)
+      return {
+        label: items ? label + '…' : label,
+        icon: this.icons.get(id),
+        shortcut: key || undefined,
+        disabled: b.disabled,
+        action: items
+          ? () => {
+              // (this menu closes first; the button's own menu opens where … is)
+              const r = more.getBoundingClientRect()
+              setTimeout(() => showMenu(r.left, r.bottom + 4, items()), 0)
+            }
+          : () => b.click()
+      }
     })
   }
 
@@ -137,6 +197,7 @@ export class CommandBar {
     })
     this.root.append(b)
     this.btns.set(id, b)
+    this.icons.set(id, icon)
     return b
   }
 
@@ -170,6 +231,8 @@ export class CommandBar {
     })
     this.root.append(b)
     this.btns.set(id, b)
+    this.icons.set(id, icon)
+    this.menus.set(id, items)
     return b
   }
 
@@ -178,21 +241,24 @@ export class CommandBar {
     const pane = this.host.active()
     const home = pane.isHome
     const sel = home ? 0 : pane.selectedPaths.length
+    // inside an archive (shown read-only) only what reads: copy, and taking items to the other side
+    const ro = pane.inArchive
     const set = (id: string, on: boolean): void => {
       const b = this.btns.get(id)
       if (b) b.disabled = !on
     }
-    set('new', !home)
-    set('cut', sel > 0)
+    set('new', !home && !ro)
+    set('cut', sel > 0 && !ro)
     set('copy', sel > 0)
-    set('paste', !home)
-    set('rename', sel > 0)
-    set('delete', sel > 0)
+    set('paste', !home && !ro && canPaste()) // (on only with something to paste, as in Explorer)
+    set('rename', sel > 0 && !ro)
+    set('delete', sel > 0 && !ro)
     set('sort', !home)
     set('view', !home)
     set('toOtherCopy', sel > 0)
-    set('toOtherMove', sel > 0)
+    set('toOtherMove', sel > 0 && !ro)
     for (const el of this.dual) el.hidden = !this.host.otherVisible()
+    this.fit() // (the two-pane buttons came or went)
   }
 }
 

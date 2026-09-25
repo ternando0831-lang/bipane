@@ -2,6 +2,7 @@ import type { ConflictInfo, ConflictPolicy, OpProgress, OpRequest } from '@share
 import { t } from '@shared/i18n'
 import { archiveBase } from '@shared/archives'
 import { api } from './api'
+import { inArchive, readOnlyNotice, readOnlyPlace } from './archives'
 import { alert, confirm, conflict, ProgressToast } from './dialog'
 import { baseName, isSamePath, parentOf, uid } from './format'
 import { settings } from './state'
@@ -118,6 +119,8 @@ export async function runRequest(req: OpRequest, title: string, journal = true):
     throw e
   }
   showNotes(t('一部の項目を処理できませんでした'), result.errors)
+  // it stopped as a whole (no room at the destination…): the toast alone says that too briefly
+  if (result.error) void alert(req.kind === 'copy' ? t('コピーできませんでした') : t('移動できませんでした'), result.error)
   for (const cb of completedListeners) cb({ kind: req.kind, destDir: req.destDir, progress: result, journal })
   return result
 }
@@ -153,12 +156,15 @@ async function uniquePath(dir: string, base: string, ext: string): Promise<strin
   return cand
 }
 
-/** 圧縮: one item → `<name>.zip`, several → `<folder>.zip`, never overwriting. Resolves with the archive path. */
-export async function zipPaths(sources: string[], dir: string): Promise<string | null> {
+/**
+ * 圧縮: one item → `<name>.zip`, several → `<folder>.zip`, never overwriting. Resolves with the archive path.
+ * `oneIsDir`: the single item is a folder — its name is kept whole ("v1.2" → "v1.2.zip", as Explorer names it).
+ */
+export async function zipPaths(sources: string[], dir: string, oneIsDir = false): Promise<string | null> {
   if (!sources.length) return null
   // several items at a drive's root: the drive has no folder name ("D:" is no file name) — use its letter
   const folderName = baseName(dir).replace(/:$/, '')
-  const base = sources.length === 1 ? stripExt(baseName(sources[0])) : folderName || 'archive'
+  const base = sources.length === 1 ? (oneIsDir ? baseName(sources[0]) : stripExt(baseName(sources[0]))) : folderName || 'archive'
   const out = await uniquePath(dir, base, '.zip')
   const id = uid()
   try {
@@ -207,6 +213,12 @@ export async function trashSilently(paths: string[]): Promise<boolean> {
 /** Copy or move `sources` into `destDir`, asking about conflicts. Resolves when the operation finished. */
 export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destDir: string): Promise<boolean> {
   if (!sources.length) return false
+  // an archive shown as a folder takes nothing in; out of one a move is a copy (the archive keeps its items)
+  if (readOnlyPlace(destDir)) {
+    readOnlyNotice()
+    return false
+  }
+  if (kind === 'move' && sources.some(inArchive)) kind = 'copy'
   let policy: ConflictPolicy = 'overwrite'
   // copying into the folder the items already live in: make "name (2)" copies, don't ask about overwriting itself
   const intoOwnDir = kind === 'copy' && sources.every((s) => isSamePath(parentOf(s) ?? '', destDir))
@@ -229,7 +241,7 @@ export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destD
   const title = kind === 'copy' ? t('コピー: {n} 項目 → {dest}', { n: sources.length, dest }) : t('移動: {n} 項目 → {dest}', { n: sources.length, dest })
   const run = async (): Promise<boolean> => {
     try {
-      const result = await runRequest({ id: uid(), kind, sources, destDir, policy }, title)
+      const result = await runRequest({ id: uid(), kind, sources, destDir, policy, binReplaced: settings.binReplaced }, title)
       return !result.error && !result.cancelled
     } catch {
       return false
@@ -279,6 +291,9 @@ export async function renameAll(pairs: Array<{ from: string; to: string }>): Pro
   const done: Array<{ from: string; to: string }> = []
   const froms = new Set(pairs.map((p) => p.from.toLowerCase()))
   const rotates = pairs.some((p) => froms.has(p.to.toLowerCase()) && p.to.toLowerCase() !== p.from.toLowerCase())
+  // a rotation goes through temporary names: closing the window half-way would leave them — closing asks first
+  const busy = rotates ? uid() : null
+  if (busy) api.fs.busy(busy, true)
   try {
     if (rotates) {
       const tmp = pairs.map((p) => ({ ...p, via: `${p.from}.__tmp_${uid()}` }))
@@ -323,19 +338,58 @@ export async function renameAll(pairs: Array<{ from: string; to: string }>): Pro
   } catch (err) {
     throw Object.assign(err instanceof Error ? err : new Error(String(err)), { done })
   } finally {
+    if (busy) api.fs.busy(busy, false)
     notifyRenamed(done.map((p) => ({ from: p.from, to: p.to })))
+  }
+}
+
+// ---- what the clipboard holds, for the list and the command bar (Explorer: cut items are drawn faded until pasted,
+// and 貼り付け is off when there is nothing to paste) ----
+let cutPaths = new Set<string>()
+let clipHasFiles = false
+const clipListeners = new Set<() => void>()
+/** Called when the cut items or "anything to paste" changed: redraw what shows them. */
+export function onClipboardState(cb: () => void): void {
+  clipListeners.add(cb)
+}
+function setClip(paths: string[], cut: boolean): void {
+  const next = new Set(cut ? paths.map((p) => p.toLowerCase()) : [])
+  const same = next.size === cutPaths.size && [...next].every((p) => cutPaths.has(p)) && clipHasFiles === paths.length > 0
+  cutPaths = next
+  clipHasFiles = paths.length > 0
+  if (!same) for (const cb of clipListeners) cb()
+}
+/** The item is waiting on the clipboard to be moved (cut). */
+export function isCut(path: string): boolean {
+  return cutPaths.size > 0 && cutPaths.has(path.toLowerCase())
+}
+export function canPaste(): boolean {
+  return clipHasFiles
+}
+/** Look at the clipboard again (the window came back: another program may have put something else there). */
+export async function checkClipboard(): Promise<void> {
+  try {
+    const clip = await api.shell.readFiles()
+    setClip(clip.paths, clip.cut)
+  } catch {
+    /* unreadable: leave it */
   }
 }
 
 export async function copyToClipboard(paths: string[], cut: boolean): Promise<void> {
   try {
     await api.shell.copyFiles(paths, cut)
+    setClip(paths, cut)
   } catch (e) {
     await alert(t('クリップボードに入れられませんでした'), (e as Error).message)
   }
 }
 
 export async function pasteInto(destDir: string): Promise<boolean> {
+  if (readOnlyPlace(destDir)) {
+    readOnlyNotice()
+    return false
+  }
   let clip: { paths: string[]; cut: boolean }
   try {
     clip = await api.shell.readFiles()
@@ -343,9 +397,13 @@ export async function pasteInto(destDir: string): Promise<boolean> {
     await alert(t('クリップボードを読めませんでした'), (e as Error).message)
     return false
   }
+  setClip(clip.paths, clip.cut)
   if (!clip.paths.length) return false
   const ok = await copyOrMove(clip.cut ? 'move' : 'copy', clip.paths, destDir)
   // a cut is one-shot: the moved files must not be pasted (and fail) a second time
-  if (ok && clip.cut) await api.shell.clearClipboard().catch(() => undefined)
+  if (ok && clip.cut) {
+    await api.shell.clearClipboard().catch(() => undefined)
+    setClip([], false)
+  }
   return ok
 }

@@ -14,7 +14,8 @@ export interface FolderSize {
 const TTL = 60_000
 
 const sizes = new Map<string, FolderSize>()
-const jobs = new Map<string, string>() // id → path
+/** running walks: id → who wants them */
+const jobs = new Map<string, Waiting>()
 const listeners = new Set<(path: string, s: FolderSize) => void>()
 
 const key = (p: string): string => p.toLowerCase()
@@ -35,27 +36,29 @@ export function requestSize(path: string, fresh = false, owner?: object): void {
   const k = key(path)
   const cur = sizes.get(k)
   if (cur && !cur.done) {
-    // in flight; one more view waits for it (a request with no owner — Alt+S, the preview — is never dropped)
-    const w = waiting.find((x) => key(x.path) === k) ?? incoming.find((x) => key(x.path) === k)
-    if (w && w.owners) {
+    // in flight (queued or running); one more view waits for it
+    const w = waiting.find((x) => key(x.path) === k) ?? incoming.find((x) => key(x.path) === k) ?? [...jobs.values()].find((x) => key(x.path) === k)
+    if (w) {
       if (owner) w.owners.add(owner)
-      else w.owners = null
+      else w.outright = true
     }
     return
   }
   if (cur && !cur.error && Date.now() - (cur.at ?? 0) < (fresh ? 3000 : TTL)) return
   sizes.set(k, cur && !cur.error ? { ...cur, done: false } : { bytes: 0, files: 0, dirs: 0, done: false })
-  incoming.push({ path, owners: owner ? new Set([owner]) : null })
+  incoming.push({ path, owners: owner ? new Set([owner]) : new Set(), outright: !owner })
   if (incoming.length === 1) queueMicrotask(takeIncoming)
 }
 
 // At most a few walks at once: 容量の内訳 asks for every subfolder of a folder at the same time, and each walk runs
 // its own workers in the main process — dozens in parallel fought over the disk and flooded the progress channel.
 const MAX_RUNNING = 3
-/** who still wants it: views that asked (dropWaiting takes theirs out), or null when someone asked outright */
+/** who still wants it: views that asked (dropWaiting takes theirs out), and whether someone asked outright (Alt+S, the
+ *  preview's 計算する — taken back only by cancelSize) */
 interface Waiting {
   path: string
-  owners: Set<object> | null
+  owners: Set<object>
+  outright: boolean
 }
 const waiting: Waiting[] = []
 const incoming: Waiting[] = []
@@ -69,10 +72,10 @@ function takeIncoming(): void {
 }
 function pump(): void {
   while (jobs.size < MAX_RUNNING && waiting.length) {
-    const path = waiting.shift()!.path
+    const w = waiting.shift()!
     const id = uid()
-    jobs.set(id, path)
-    void api.fs.dirSize({ id, path })
+    jobs.set(id, w)
+    void api.fs.dirSize({ id, path: w.path })
   }
 }
 
@@ -87,9 +90,9 @@ export function dropWaiting(paths: string[], owner: object): void {
     for (let i = list.length - 1; i >= 0; i--) {
       const w = list[i]
       const k = key(w.path)
-      if (!drop.has(k) || !w.owners) continue
+      if (!drop.has(k)) continue
       w.owners.delete(owner)
-      if (w.owners.size) continue
+      if (w.owners.size || w.outright) continue
       list.splice(i, 1)
       const cur = sizes.get(k)
       if (cur && !cur.done) {
@@ -100,17 +103,33 @@ export function dropWaiting(paths: string[], owner: object): void {
   }
 }
 
+/**
+ * The outright request for `path` is taken back (the folder it was asked from was left). A view that still wants the
+ * total (容量の内訳 in the other pane, on the same folder) keeps it counting — it stayed at "…" for good before.
+ */
 export function cancelSize(path: string): void {
   const k = key(path)
-  for (const list of [waiting, incoming]) for (let i = list.length - 1; i >= 0; i--) if (key(list[i].path) === k) list.splice(i, 1)
-  for (const [id, p] of jobs) {
-    if (key(p) === k) {
-      void api.fs.cancel(id)
-      jobs.delete(id)
+  let stopped = false
+  for (const list of [waiting, incoming]) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const w = list[i]
+      if (key(w.path) !== k) continue
+      w.outright = false
+      if (w.owners.size) continue
+      list.splice(i, 1)
+      stopped = true
     }
   }
+  for (const [id, w] of jobs) {
+    if (key(w.path) !== k) continue
+    w.outright = false
+    if (w.owners.size) continue
+    void api.fs.cancel(id)
+    jobs.delete(id)
+    stopped = true
+  }
   const cur = sizes.get(k)
-  if (cur && !cur.done) sizes.delete(k)
+  if (stopped && cur && !cur.done) sizes.delete(k)
   pump()
 }
 

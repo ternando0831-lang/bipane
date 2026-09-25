@@ -17,10 +17,12 @@ interface Pending {
   timer: NodeJS.Timeout | null
   /** progress lines ({"id":n,"ev":…}) before the answer */
   onEvent?: (ev: unknown) => void
+  /** the helper process it was sent to (its end fails only its own requests) */
+  proc: ChildProcess
 }
 
 /** Ops that show a modal dialog owned by the app's window: Windows disables the window while it is up. */
-const MODAL_OPS = new Set(['openWith', 'trash', 'menu', 'share'])
+const MODAL_OPS = new Set(['openWith', 'trash', 'menu', 'share', 'driveEject'])
 const exitListeners = new Set<(hadModal: boolean) => void>()
 /** The helper went away (crashed, or killed); `hadModal`: a dialog of it that disabled the app's window was up. */
 export function onExit(fn: (hadModal: boolean) => void): void {
@@ -40,8 +42,6 @@ export class HostError extends Error {
 let child: ChildProcess | null = null
 let ready: Promise<boolean> | null = null
 let seq = 0
-/** the start of a line still coming in */
-let parts: string[] = []
 const pending = new Map<number, Pending>()
 /** crash timestamps: three within a minute and the helper stays off for this session */
 const crashes: number[] = []
@@ -98,7 +98,9 @@ function start(): Promise<boolean> {
     }
     const c = spawn(exe, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     child = c
-    parts = []
+    /** the start of a line still coming in — this process's own: a line cut off by its end must not be glued in
+     *  front of the next process's "ready" */
+    let parts: string[] = []
     c.on('error', (err) => {
       console.error('[exploreme-shell] spawn failed', err.message)
       disabled = true
@@ -132,20 +134,35 @@ function start(): Promise<boolean> {
         line = d.slice(from, i)
       }
     })
-    c.on('exit', (code) => {
-      if (child === c) {
-        child = null
-        ready = null
-      }
+    let ended = false
+    /** The callers still waiting on this process are failed — after what it wrote before it ended has been read:
+     *  'exit' can come before the last of stdout, and an answer written just before a crash (a trash that did happen)
+     *  was thrown away and the work done again by the fallback. 'close' comes once the pipes are drained. */
+    const failWaiting = (code: number | null): void => {
+      if (ended) return
+      ended = true
       let hadModal = false
       for (const [id, p] of pending) {
+        if (p.proc !== c) continue
         if (p.timer) clearTimeout(p.timer)
         if (MODAL_OPS.has(p.op)) hadModal = true
         p.reject(new HostError('EHOST', `exploreme-shell exited (${code})`))
         pending.delete(id)
       }
-      settle(false)
       for (const fn of exitListeners) fn(hadModal)
+    }
+    c.on('exit', (code) => {
+      if (child === c) {
+        child = null
+        ready = null
+      }
+      // (a pipe held open by something else must not keep the callers waiting forever)
+      const late = setTimeout(() => failWaiting(code), 1000)
+      c.once('close', () => {
+        clearTimeout(late)
+        failWaiting(code)
+      })
+      settle(false)
       if (quitting) return
       const now = Date.now()
       crashes.push(now)
@@ -203,6 +220,7 @@ export async function call<T>(op: string, args: Record<string, unknown> = {}, ti
 
 async function send<T>(op: string, args: Record<string, unknown>, timeoutMs: number | null, onEvent?: (ev: unknown) => void, onId?: (id: number) => void): Promise<T> {
   if (!(await start()) || !child?.stdin) throw new HostError('EHOST', 'exploreme-shell unavailable')
+  const proc = child
   const id = ++seq
   return new Promise<T>((resolve, reject) => {
     const timer =
@@ -212,8 +230,8 @@ async function send<T>(op: string, args: Record<string, unknown>, timeoutMs: num
             pending.delete(id)
             reject(new HostError('ETIMEDOUT', `${op} timed out`))
           }, timeoutMs)
-    pending.set(id, { op, resolve: resolve as (v: unknown) => void, reject, timer, onEvent })
-    child!.stdin!.write(JSON.stringify({ ...args, id, op }) + '\n')
+    pending.set(id, { op, resolve: resolve as (v: unknown) => void, reject, timer, onEvent, proc })
+    proc.stdin!.write(JSON.stringify({ ...args, id, op }) + '\n')
     onId?.(id)
   })
 }

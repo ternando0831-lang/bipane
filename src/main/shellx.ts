@@ -5,7 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ClipboardFiles } from '@shared/types'
 import { t } from '@shared/i18n'
-import { runPowerShell } from './listing'
+import { describeError, forgetDrives, runPowerShell } from './listing'
+import { releaseWatches } from './fsops'
 import * as host from './shellhost'
 import { CMD, EXPLORER, POWERSHELL, system32, WT } from './winpaths'
 
@@ -66,6 +67,39 @@ export async function share(paths: string[]): Promise<void> {
   if (!paths.length) return
   if (!host.available()) throw new Error(t('補助プロセスが動いていないため共有できません'))
   await host.call('share', { paths, owner: host.ownerWindow() }, 30_000)
+}
+
+/** 取り出す: whether the drive offers Windows' eject verb (asked of its shell menu, nothing is run). */
+export async function canEject(root: string): Promise<boolean> {
+  if (typeof root !== 'string' || !/^[A-Za-z]:\\?$/.test(root) || !host.available()) return false
+  try {
+    const r = await host.call<{ eject?: boolean }>('driveEject', { path: root, probe: true }, 15_000)
+    return !!r?.eject
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 取り出す: Windows' own eject (Explorer's menu item). The app's own handles on the drive go first — the folders it
+ * watches there (the page lets go of a playing file before asking) — or Windows would find it in use. Windows itself
+ * says when the device can be unplugged, or what else holds it; that question waits for the user (no timeout).
+ */
+export async function eject(root: string): Promise<void> {
+  if (typeof root !== 'string' || !/^[A-Za-z]:\\?$/.test(root)) throw new Error(t('ドライブを指定してください'))
+  if (!host.available()) throw new Error(t('補助プロセスが動いていないため取り出せません'))
+  const drive = root.slice(0, 2).toUpperCase() + '\\'
+  try {
+    await releaseWatches([drive], () => host.call('driveEject', { path: drive, owner: host.ownerWindow() }, null))
+  } catch (err) {
+    const code = (err as { code?: string }).code
+    if (code === 'ENOTSUP') throw new Error(t('このドライブは取り出せません'))
+    if (code === 'EPERM') throw new Error(t('Windows が入っているドライブは取り出せません'))
+    if (code === 'ENOENT') throw new Error(t('ドライブが見つかりません'))
+    throw new Error(describeError(err))
+  } finally {
+    forgetDrives()
+  }
 }
 
 /** Visual Studio Code's exe (the stable one first, then Insiders), or null. */

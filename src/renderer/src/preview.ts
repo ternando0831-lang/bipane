@@ -48,6 +48,8 @@ function localTarget(dir: string, href: string): string | null {
 }
 
 /** Windows' details that repeat what the preview already says (name, type, size, modified, where). */
+const NAME_ORDER = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+
 const DETAIL_SKIP = new Set([
   'System.ItemNameDisplay', 'System.FileName', 'System.ItemTypeText', 'System.ItemType', 'System.Size', 'System.DateModified',
   'System.ItemFolderPathDisplay', 'System.ItemPathDisplay', 'System.DateAccessed', 'System.FileAttributes'
@@ -89,8 +91,12 @@ export class Preview {
   get visible(): boolean {
     return this.shown
   }
-  /** Open / close the pane, its width sliding between 0 and its own; resolves when it has settled. */
-  setVisible(on: boolean, animate = true): Promise<void> {
+  /**
+   * Open / close the pane, its width sliding between 0 and its own; resolves when it has settled. `redraw` false: the
+   * caller shows its own item next (クイックルック) — the one shown last time is not drawn again first (it may be a
+   * big document read for nothing, or a file that went online-only since that Entry was made).
+   */
+  setVisible(on: boolean, animate = true, redraw = true): Promise<void> {
     const r = this.root
     const wasOpen = !r.hidden
     // toggled again half-way: carry on from the width it has reached instead of jumping to either end
@@ -100,7 +106,7 @@ export class Preview {
     this.sliding = null
     if (on) {
       r.hidden = false
-      void this.show(this.current, true)
+      if (redraw) void this.show(this.current, true)
     } else {
       // hidden (or クイックルック closed): what the file on show still has running stops now — an archive being
       // listed, a font added to the page, requests to the helper — not when the next file comes along
@@ -210,6 +216,13 @@ export class Preview {
     addRow(t('場所'), e.path)
     this.meta.append(rows)
 
+    // inside an archive there is no file to read: what the archive says about it
+    if (e.virt) {
+      if (!e.isDir && e.packed !== undefined) addRow(t('圧縮後のサイズ'), formatSize(e.packed))
+      if (e.encrypted) addRow(t('状態'), t('パスワード付き'))
+      this.stage.append(el('div', 'pv-empty', e.isDir ? t('書庫の中のフォルダーです') : t('書庫の中のファイルです。開くと一時フォルダーに取り出して開きます')))
+      return
+    }
     if (e.isDir) {
       this.showFolder(e, my, rows, addRow)
       return
@@ -473,7 +486,9 @@ export class Preview {
       if (r.error) return void inside.append(el('div', 'pv-empty', r.error))
       const items = r.entries
         .filter((x) => !x.system && (settings.showHidden || !x.hidden))
-        .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
+        // one collator for the whole sort (localeCompare with options builds one per comparison: 10,000 items held
+        // the page for half a second)
+        .sort((a, b) => Number(b.isDir) - Number(a.isDir) || NAME_ORDER.compare(a.name, b.name))
       if (!items.length) return void inside.append(el('div', 'pv-empty', t('このフォルダーは空です')))
       const SHOW = 200
       for (const x of items.slice(0, SHOW)) {

@@ -6,8 +6,10 @@ import yazl from 'yazl'
 import yauzl from 'yauzl'
 import type { ArchiveEntry, ArchiveListing, OpProgress, ZipPart } from '@shared/types'
 import { t } from '@shared/i18n'
+import { safeName } from '@shared/archives'
+import { normParts } from './archivetree'
 import { describeError } from './listing'
-import { registerJob, replaceFile } from './fsops'
+import { partPath, registerJob, replaceFile } from './fsops'
 import { markFromInternet, zoneOf } from './zone'
 
 // zip is done in-process (yazl / yauzl) rather than with Windows' tar.exe: tar takes names through the ANSI code
@@ -52,7 +54,19 @@ async function collect(sources: string[], state: { cancelled: boolean }, notes: 
       for (const k of await fs.readdir(abs)) await walk(path.join(abs, k), `${rel}/${k}`)
     } else out.push({ abs, rel, isDir: false, size: st.size, mtime: st.mtime })
   }
-  for (const s of sources) await walk(s, path.basename(s))
+  // items from different folders (search hits) may share a name: the second becomes "name (2)" — two entries of one
+  // name make a zip that extracts only one of them
+  const taken = new Set<string>()
+  for (const s of sources) {
+    const name = path.basename(s)
+    const st = await fs.lstat(s).catch(() => null)
+    const ext = st && !st.isDirectory() ? path.extname(name) : ''
+    const stem = name.slice(0, name.length - ext.length)
+    let top = name
+    for (let i = 2; taken.has(top.toLowerCase()); i++) top = `${stem} (${i})${ext}`
+    taken.add(top.toLowerCase())
+    await walk(s, top)
+  }
   return out
 }
 
@@ -114,15 +128,22 @@ export async function zipPaths(req: { id: string; sources: string[]; out: string
         continue
       }
       const compress = !STORE.has(path.extname(it.abs).toLowerCase())
-      zip.addReadStreamLazy(it.rel, { mtime: it.mtime, size: it.size, compress }, (cb) => {
+      // no `size`: yazl counts the bytes itself (and still switches to ZIP64 where needed) — a file that grew
+      // after it was counted (a log being written) failed the whole archive with "unexpected number of bytes"
+      zip.addReadStreamLazy(it.rel, { mtime: it.mtime, compress }, (cb) => {
         const rs = createReadStream(it.abs)
         rs.once('end', () => tick(it.rel))
+        // a file that cannot be opened (in use, no permission, gone since it was counted): the archive fails, and
+        // says which file. yazl listens on a stream only when it opened it itself: without this the error was an
+        // uncaught exception and the job never ended
+        rs.once('error', (err) => zip.emit('error', new Error(`${it.rel.replace(/\//g, '\\')}: ${describeError(err)}`)))
         cb(null, rs)
       })
     }
     zip.end()
     const finished = pipeline(zip.outputStream, stream)
-    const failed = new Promise<never>((_, reject) => zip.once('error', reject))
+    // (on, not once: a second failing file must still find a listener — an 'error' event with none throws)
+    const failed = new Promise<never>((_, reject) => zip.on('error', reject))
     abort = () => {
       const err = new Error('cancelled')
       ;(zip.outputStream as unknown as { destroy(e: Error): void }).destroy(err)
@@ -192,6 +213,14 @@ function entryName(e: yauzl.Entry): string {
 
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
 
+/** `s` without the characters of `chars` at its end. By hand: `/[. ]+$/` on an entry name (untrusted, up to 64 KB)
+ *  retries from every character of a long run that does not end the name — quadratic, a second per entry. */
+function trimEnd(s: string, chars: string): string {
+  let end = s.length
+  while (end > 0 && chars.includes(s[end - 1])) end--
+  return s.slice(0, end)
+}
+
 /**
  * A safe relative Windows path for an entry name, or null to skip it. Leading "/" and drive letters are dropped,
  * ".." segments reject the entry (it would land outside the target), and characters Windows does not allow in
@@ -206,7 +235,7 @@ function safeRelative(name: string): string | null {
   return parts
     .map((p) => {
       // eslint-disable-next-line no-control-regex
-      let s = p.replace(/[<>:"|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '')
+      let s = trimEnd(p.replace(/[<>:"|?*\x00-\x1f]/g, '_'), '. ')
       if (!s) s = '_'
       if (RESERVED.test(s)) s = '_' + s
       return s
@@ -262,7 +291,7 @@ export async function zipEntries(zip: string, max: number, state: { cancelled: b
       if (entries.length >= max) continue
       const name = entryName(e)
       entries.push({
-        path: name.replace(/\/+$/, ''),
+        path: trimEnd(name, '/'),
         isDir: name.endsWith('/'),
         size: e.uncompressedSize,
         packed: e.compressedSize,
@@ -362,6 +391,133 @@ export async function listZip(zip: string): Promise<{ names: string[]; count: nu
 
 const isSymlinkEntry = (e: yauzl.Entry): boolean => ((e.externalFileAttributes >>> 16) & 0o170000) === 0o120000
 
+// ---- 書庫をフォルダーのように (archivefs.ts) ----
+
+export interface ZipItem {
+  /** as stored, '/'-separated */
+  path: string
+  isDir: boolean
+  size: number
+  packed: number
+  mtime: number
+  encrypted: boolean
+  link: boolean
+}
+
+/** A zip's items, the first `max`, and how many there are; `needs7z`: one uses a compression method only 7-Zip reads
+ *  (its items are taken out through 7-Zip then). Throws when yauzl cannot read it at all. */
+export async function zipItems(zip: string, max: number): Promise<{ items: ZipItem[]; count: number; needs7z: boolean }> {
+  const z = await openZip(zip)
+  try {
+    const items: ZipItem[] = []
+    let count = 0
+    let needs7z = false
+    for (let e = await nextEntry(z); e; e = await nextEntry(z)) {
+      count++
+      if (items.length >= max) continue
+      const name = entryName(e)
+      const isDir = name.endsWith('/')
+      if (!isDir && e.compressionMethod !== 0 && e.compressionMethod !== 8) needs7z = true
+      items.push({
+        path: name,
+        isDir,
+        size: e.uncompressedSize,
+        packed: e.compressedSize,
+        mtime: e.getLastModDate().getTime(),
+        encrypted: e.isEncrypted(),
+        link: isSymlinkEntry(e)
+      })
+    }
+    return { items, count, needs7z }
+  } finally {
+    z.close()
+  }
+}
+
+/**
+ * Take the entries `want` accepts (by their parts, as normParts gives them) out of `zip` into `dest`, a folder of its
+ * own: each part made Windows-safe, as the tree names it. Password-protected entries and links are left out with a
+ * note. The files written; null when cancelled (what was written stays for the caller to remove with `dest`).
+ */
+export async function extractZipItems(
+  zip: string,
+  dest: string,
+  want: (parts: string[]) => boolean,
+  state: { cancelled: boolean; stop?: () => void },
+  onEntry: (name: string) => void,
+  notes: string[]
+): Promise<string[] | null> {
+  const z = await openZip(zip)
+  const written: string[] = []
+  const taken = new Set<string>()
+  try {
+    for (let e = await nextEntry(z); e; e = await nextEntry(z)) {
+      if (state.cancelled) return null
+      const name = entryName(e)
+      const parts = normParts(name)
+      if (!parts || !want(parts)) continue
+      const target = path.join(dest, ...parts.map(safeName))
+      if (name.endsWith('/')) {
+        await fs.mkdir(target, { recursive: true }).catch((err: unknown) => notes.push(`${name}: ${describeError(err)}`))
+        continue
+      }
+      onEntry(name)
+      if (e.isEncrypted()) {
+        notes.push(t('{name}: パスワード付きの項目は展開できません', { name }))
+        continue
+      }
+      if (isSymlinkEntry(e)) {
+        notes.push(t('{name}: シンボリック リンクは展開しません', { name }))
+        continue
+      }
+      // (two names that are one on Windows: the first, as the tree shows it)
+      if (taken.has(target.toLowerCase())) continue
+      taken.add(target.toLowerCase())
+      try {
+        await fs.mkdir(path.dirname(target), { recursive: true })
+        const rs = await entryStream(z, e)
+        state.stop = () => (rs as unknown as { destroy?: (e: Error) => void }).destroy?.(new Error('cancelled'))
+        await pipeline(rs, createWriteStream(target, { flags: 'wx' }))
+        state.stop = undefined
+        const when = e.getLastModDate()
+        await fs.utimes(target, when, when).catch(() => undefined)
+        written.push(target)
+      } catch (err) {
+        state.stop = undefined
+        await fs.rm(target, { force: true }).catch(() => undefined)
+        if (state.cancelled) return null
+        notes.push(`${name}: ${describeError(err)}`)
+      }
+    }
+    return state.cancelled ? null : written
+  } finally {
+    z.close()
+  }
+}
+
+/**
+ * The zip uses a compression method yauzl cannot read (only stored and deflate): Deflate64, BZip2, LZMA, PPMd… which
+ * 7-Zip and WinZip write when asked to. Those go to the bundled 7-Zip rather than failing item by item.
+ */
+export async function zipNeeds7z(zip: string): Promise<boolean> {
+  let z: yauzl.ZipFile
+  try {
+    z = await openZip(zip)
+  } catch {
+    return false // not readable by yauzl at all: unzip reports it
+  }
+  try {
+    for (let e = await nextEntry(z); e; e = await nextEntry(z)) {
+      if (!entryName(e).endsWith('/') && e.compressionMethod !== 0 && e.compressionMethod !== 8) return true
+    }
+    return false
+  } catch {
+    return false
+  } finally {
+    z.close()
+  }
+}
+
 export async function unzip(req: { id: string; zip: string; destDir: string; overwrite: boolean }, wc: WebContents): Promise<void> {
   const send = sender(req.id, wc)
   const state = { cancelled: false }
@@ -385,6 +541,8 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
     total = z.entryCount
     const root = path.resolve(req.destDir)
     await fs.mkdir(root, { recursive: true })
+    // what everything must start with: a drive's root already ends in "\" ("D:\" + "\" matched nothing)
+    const inside = (root.endsWith(path.sep) ? root : root + path.sep).toLowerCase()
     /** lower-cased target → the entry name that went there (this run) */
     const written = new Map<string, string>()
     let lastSent = 0
@@ -401,12 +559,13 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
         continue
       }
       const target = path.join(root, rel)
-      if (!target.toLowerCase().startsWith(root.toLowerCase() + path.sep)) {
+      if (!target.toLowerCase().startsWith(inside)) {
         notes.push(t('{name}: 展開先の外を指しているため展開しません', { name }))
         continue
       }
       if (name.endsWith('/')) {
-        await fs.mkdir(target, { recursive: true })
+        // a file of that name in the way ("README" and "readme/x.txt"): this item fails, the rest carry on
+        await fs.mkdir(target, { recursive: true }).catch(async (err: unknown) => notes.push(`${name}: ${describeError(err)}`))
         continue
       }
       if (e.isEncrypted()) {
@@ -423,7 +582,12 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
         notes.push(t('{name}: 「{first}」と同じ名前になるため展開しません（Windows では大文字と小文字を区別しません）', { name, first: written.get(key)! }))
         continue
       }
-      await fs.mkdir(path.dirname(target), { recursive: true })
+      try {
+        await fs.mkdir(path.dirname(target), { recursive: true })
+      } catch (err) {
+        notes.push(`${name}: ${describeError(err)}`)
+        continue
+      }
       let replacing = false
       try {
         await fs.lstat(target)
@@ -434,7 +598,7 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
       }
       // replacing a file: write beside it and swap at the end, so a failure (an unsupported compression method, a
       // damaged entry, a cancel) leaves the file that was there as it was instead of deleting it
-      const into = replacing ? `${target}.${process.pid}-${Date.now().toString(36)}.part` : target
+      const into = replacing ? partPath(target) : target
       try {
         const rs = await entryStream(z, e)
         current = rs

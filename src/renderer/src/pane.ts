@@ -6,10 +6,12 @@ import { t } from '@shared/i18n'
 import { isArchiveExt } from '@shared/archives'
 import { api } from './api'
 import { HomeView } from './home'
-import { alert, confirm, isDialogOpen, modal, ProgressToast, prompt } from './dialog'
+import { alert, confirm, infoToast, isDialogOpen, modal, ProgressToast, prompt } from './dialog'
+import { noteArchive, readOnlyNotice } from './archives'
 import {
   baseName,
   breadcrumbs,
+  extOf,
   fileUrl,
   formatDate,
   formatFileSize,
@@ -37,7 +39,7 @@ import {
 import { iconEl } from './icons'
 import { closeMenu, showMenu, type MenuIconButton, type MenuItem } from './menu'
 import { G } from './glyphs'
-import { copyOrMove, copyToClipboard, pasteInto, removePermanent, renameAll, trash, unzipInto, zipPaths } from './ops'
+import { copyOrMove, copyToClipboard, isCut, pasteInto, removePermanent, renameAll, runRequest, trash, unzipInto, zipPaths } from './ops'
 import {
   clampColumn,
   COLUMN_ORDER,
@@ -60,14 +62,16 @@ import {
   displayName,
   feature,
   hideExtensions,
+  system,
   type ColumnKey,
   type GroupKey,
   type Tab,
   type ViewMode
 } from './state'
-import { isPictureOrVideo } from '@shared/formats'
+import { isPictureOrVideo, MEDIA_VIDEO_EXTS } from '@shared/formats'
 import { pushUndo, redoLabel, undoLabel } from './undo'
 import { keyLabel, withKey } from './keys'
+import { motionOk } from './motion'
 import { apps, openInCode, shareFiles } from './apps'
 import { batchRenameDialog, type RenamePair } from './rename-dialog'
 import { commonLabel, forgetLabels, LABEL_COLORS, LABEL_HEX, LABEL_NAME, labeledPaths, labelOf, labelsUnder, setLabel, type LabelColor } from './labels'
@@ -174,6 +178,20 @@ const rowSig = (e: Entry): string =>
  * offers copy/link only, so "move" is requested only when it is actually on the table. The copy-vs-move
  * decision for the file operation itself is made at drop time from the modifier keys and drives.
  */
+/**
+ * Videos: Explorer draws their thumbnails in a film strip (it is the view's doing — Windows hands out the frame
+ * alone), so they are told from photos at a glance. The containers known as video, and .ts / .mts (a camcorder's; a
+ * TypeScript file gets no thumbnail and never gets here).
+ */
+const FILM_EXTS = new Set([...VIDEO_EXT, ...MEDIA_VIDEO_EXTS, '.ts', '.mts'])
+/** Shortcuts and links (junctions, symbolic links): Explorer puts an arrow on their icon — a junction looks like any
+ *  folder otherwise, and emptying it empties what it points at */
+const isLinkLike = (e: Entry): boolean => e.isLink || (!e.isDir && (e.ext === '.lnk' || e.ext === '.url'))
+
+/** A group header's key: its label and where it starts — two groups may carry one label (they shared one element, and
+ *  the other group's header went missing) */
+const headKey = (b: { label: string; start: number }): string => `${b.start}|${b.label}`
+
 export function dropEffectFor(e: DragEvent): 'copy' | 'move' {
   const allowed = e.dataTransfer?.effectAllowed ?? 'uninitialized'
   const moveOk = allowed === 'move' || allowed === 'copyMove' || allowed === 'linkMove' || allowed === 'all' || allowed === 'uninitialized'
@@ -243,7 +261,13 @@ export class PaneView {
   tabs: Tab[] = []
   active = 0
 
-  private tabBar = h('div', 'tabbar', { role: 'tablist' })
+  /** the tab strip's row: ◀ [tabs] ▶ + ▾ — the tabs scroll in a strip of their own (Explorer: when they no longer fit,
+   *  arrows appear at both ends, + stays in view and the current tab is kept in view) */
+  private tabBar = h('div', 'tabbar')
+  private tabStrip = h('div', 'tabstrip', { role: 'tablist' })
+  private tabPrev = h('button', 'tab-scroll prev', { title: t('左へスクロール') }, svg('M10 3.5 5.5 8l4.5 4.5', 12))
+  private tabNext = h('button', 'tab-scroll next', { title: t('右へスクロール') }, svg('M6 3.5 10.5 8 6 12.5', 12))
+  private tabList = h('button', 'tab-list', { title: t('すべてのタブ') }, svg('M3.5 6 8 10.5 12.5 6', 12))
   private pathBar = h('div', 'pathbar')
   private crumbs = h('div', 'crumbs')
   private pathInput = h('input', 'path-input', { spellcheck: 'false' })
@@ -258,6 +282,7 @@ export class PaneView {
   private filterWrap = h('div', 'filterwrap')
   private filterInput = h('input', 'filter-input', { placeholder: t('絞り込み'), spellcheck: 'false' })
   private filterMode = h('button', 'filter-mode', { title: t('このフォルダーの絞り込み / サブフォルダーも検索 の切替') + '  Ctrl+Shift+F' })
+  private filterClear = h('button', 'filter-clear', { title: t('絞り込み・検索を解除') + '  Esc' }, svg(ICON.close, 12))
   private statusText = h('div', 'sb-text')
   private statusViews = h('div', 'sb-views')
   private header = h('div', 'list-header')
@@ -273,6 +298,8 @@ export class PaneView {
   private unwatchChanged: (() => void) | null = null
   /** row under the last mousedown, to turn a plain click on a multi-selection into a single selection */
   private mouseDownRow: HTMLElement | null = null
+  /** a Ctrl / Shift press on a selected item, applied by the click if no drag came of it */
+  private modClick: { path: string; shift: boolean } | null = null
   /** in-place rename in progress (F2): the row must survive re-renders until Enter / Esc / blur */
   private editing: { path: string; row: HTMLElement; input: HTMLInputElement; done: boolean } | null = null
   private refreshAfterEdit = false
@@ -291,10 +318,13 @@ export class PaneView {
         else if (where === 'other') void this.host.other(this).navigate(p)
         else void this.navigate(p)
       },
+      // (an archive opens as a folder, as from the list)
       openFile: (p) =>
-        void api.shell.open(p).then((err) => {
-          if (err) void alert(t('開けませんでした'), err)
-        }),
+        isArchiveExt(extOf(p))
+          ? void this.navigate(p)
+          : void api.shell.open(p).then((err) => {
+              if (err) void alert(t('開けませんでした'), err)
+            }),
       toggleFavorite: (p) => this.host.toggleFavorite(p),
       removeRecent: (p) => this.host.removeRecent(p),
       places: () => this.host.places()
@@ -305,6 +335,16 @@ export class PaneView {
 
   get isHome(): boolean {
     return !!this.tab && isHomePath(this.tab.path)
+  }
+  /** the folder shown is inside an archive (書庫をフォルダーのように): nothing is written here */
+  get inArchive(): boolean {
+    return !!this.tab?.archive
+  }
+  /** true — and says so — when the folder shown is inside an archive (the write it was asked for does not happen) */
+  private readOnly(): boolean {
+    if (!this.inArchive) return false
+    readOnlyNotice()
+    return true
   }
 
   // ---------- accessors ----------
@@ -392,8 +432,11 @@ export class PaneView {
     this.viewCache = null
     const was = new Map(prev.map((e) => [e.path, rowSig(e)]))
     const now = new Map(t.entries.map((e) => [e.path, e]))
+    // a search / flat / label list: its hits outside this folder were not re-read — their rows stay as they are
+    const hits = t.search ? new Set(t.search.hits.map((e) => e.path)) : null
     for (const [p, el] of this.rowEls) {
       const e = now.get(p)
+      if (!e && hits?.has(p)) continue
       if (!e || was.get(p) !== rowSig(e)) {
         el.remove()
         this.rowEls.delete(p)
@@ -432,6 +475,9 @@ export class PaneView {
   private build(): void {
     const mkBtn = (icon: string, title: string, fn: () => void): HTMLButtonElement => {
       const b = h('button', 'tool', { title }, svg(icon))
+      // not a focus stop (as the command bar's buttons): the keyboard stays with the list — focused, 戻る took the next
+      // Enter meant to open an item and went back once more
+      b.addEventListener('mousedown', (e) => e.preventDefault())
       b.addEventListener('click', fn)
       return b
     }
@@ -445,7 +491,13 @@ export class PaneView {
     const address = h('div', 'address')
     address.append(this.crumbs, this.pathInput, this.suggest)
     this.filterMode.append(svg(ICON.search))
-    this.filterWrap.append(this.filterInput, this.contentBtn, this.filterMode)
+    // × clears the filter (or leaves the search) — shown while one is in force, which the box's underline also says
+    this.filterClear.addEventListener('mousedown', (e) => e.preventDefault())
+    this.filterClear.addEventListener('click', () => {
+      this.clearFilterAndSearch()
+      this.focus()
+    })
+    this.filterWrap.append(this.filterInput, this.filterClear, this.contentBtn, this.filterMode)
     this.contentBtn.addEventListener('click', () => {
       this.searchContent = !this.searchContent
       this.contentBtn.classList.toggle('on', this.searchContent)
@@ -468,7 +520,93 @@ export class PaneView {
       this.statusViews.append(b)
     }
     this.status.append(this.statusText, this.statusViews)
+    this.buildTabBar()
     this.root.append(this.tabBar, this.pathBar, this.header, this.scroller, this.home.root, this.status)
+  }
+
+  /** The tab row's parts and what scrolls the strip (the tabs themselves are drawn by renderTabs). */
+  private buildTabBar(): void {
+    this.tabAdd = h('button', 'tab-add', { title: t('新しいタブ（ホーム）') + '  Ctrl+T' }, svg(ICON.plus, 12))
+    this.tabAdd.addEventListener('click', () => void this.openTab(HOME_PATH))
+    this.tabBar.append(this.tabPrev, this.tabStrip, this.tabNext, this.tabAdd, this.tabList)
+    // the row's buttons are not focus stops: the keyboard stays with the list
+    for (const b of [this.tabPrev, this.tabNext, this.tabAdd, this.tabList]) b.addEventListener('mousedown', (e) => e.preventDefault())
+    const page = (dir: number): void => {
+      const s = this.tabStrip
+      s.scrollBy({ left: dir * Math.max(100, s.clientWidth * 0.6), behavior: motionOk() ? 'smooth' : 'auto' })
+    }
+    this.tabPrev.addEventListener('click', () => page(-1))
+    this.tabNext.addEventListener('click', () => page(1))
+    this.tabList.addEventListener('click', () => this.showTabList())
+    // the wheel scrolls the strip (up / left = back): a strip that only scrolls sideways does not take the wheel by
+    // itself — the tabs beyond the edge could be reached with Ctrl+Tab and nothing else
+    this.tabStrip.addEventListener(
+      'wheel',
+      (e) => {
+        const s = this.tabStrip
+        if (e.ctrlKey || s.scrollWidth <= s.clientWidth) return
+        const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
+        if (!d) return
+        e.preventDefault()
+        s.scrollLeft += d * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? s.clientWidth : 1)
+      },
+      { passive: false }
+    )
+    this.tabStrip.addEventListener('scroll', () => this.updateTabOverflow(), { passive: true })
+    new ResizeObserver(() => {
+      this.updateTabOverflow()
+      this.revealCurrentTab(false)
+    }).observe(this.tabStrip)
+  }
+
+  /** ◀ ▶ ▾ only while the tabs do not fit; each arrow off at its own end. */
+  private updateTabOverflow(): void {
+    const s = this.tabStrip
+    const over = s.scrollWidth > s.clientWidth + 1
+    this.tabBar.classList.toggle('overflow', over)
+    this.tabPrev.disabled = !over || s.scrollLeft <= 0
+    this.tabNext.disabled = !over || s.scrollLeft >= s.scrollWidth - s.clientWidth - 1
+  }
+
+  /** Scroll the strip so the current tab is in view (Ctrl+Tab, a new tab, a click on the list). */
+  private revealCurrentTab(smooth = true): void {
+    const cur = this.tab ? this.tabEls.get(this.tab.id) : undefined
+    const s = this.tabStrip
+    if (!cur || s.scrollWidth <= s.clientWidth) return
+    const r = cur.getBoundingClientRect()
+    const b = s.getBoundingClientRect()
+    const pad = 8
+    const d = r.left < b.left + pad ? r.left - (b.left + pad) : r.right > b.right - pad ? r.right - (b.right - pad) : 0
+    if (!d) return
+    // a step or two glides, a jump across many tabs does not (Ctrl+Tab held down would lag behind)
+    s.scrollBy({ left: d, behavior: smooth && motionOk() && Math.abs(d) < s.clientWidth ? 'smooth' : 'auto' })
+  }
+
+  /** ▾: every tab of this pane in a menu — the current one checked, the others with their folder's icon. */
+  private showTabList(): void {
+    const r = this.tabList.getBoundingClientRect()
+    const shortFolder = (p: string | null): string => {
+      if (!p) return ''
+      const parts = p.replace(/\\+$/, '').split('\\')
+      return parts.length > 3 ? `${parts[0]}\\…\\${parts[parts.length - 1]}` : p
+    }
+    showMenu(
+      r.left,
+      r.bottom + 2,
+      this.tabs.map((tb, i) => {
+        const home = isHomePath(tb.path)
+        return {
+          label: home ? t('ホーム') : baseName(tb.path) || tb.path,
+          checked: i === this.active ? true : undefined,
+          img: i === this.active ? undefined : home ? svg(ICON_HOME_TAB, 16) : iconEl(stubEntry(tb.path, true, 0, true), 16),
+          shortcut: home ? '' : shortFolder(parentOf(tb.path)),
+          action: () => {
+            this.switchTab(i)
+            this.focus()
+          }
+        }
+      })
+    )
   }
 
   // ---------- details columns ----------
@@ -577,6 +715,18 @@ export class PaneView {
       const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
       const down = this.mouseDownRow
       this.mouseDownRow = null
+      // a Ctrl / Shift press on a selected item that did not become a drag: now it selects (see the mousedown)
+      const mod = this.modClick
+      this.modClick = null
+      if (mod && !this.suppressClick && row && row === down && e.button === 0) {
+        const ent = this.entryOf(row)
+        if (ent && isSamePath(ent.path, mod.path)) {
+          const i = this.view.indexOf(ent)
+          if (mod.shift) this.selectRange(i)
+          else this.toggle(i)
+        }
+        return
+      }
       if (this.suppressClick || !row || row !== down || e.button !== 0 || e.shiftKey || e.ctrlKey) return
       if ((e.target as HTMLElement).closest('.chk')) return // the check box only toggles
       const ent = this.entryOf(row)
@@ -599,6 +749,7 @@ export class PaneView {
         if (!settings.singleClick && !(e.target as HTMLElement).closest('.chk')) this.openEntry(this.entryOf(row))
         return
       }
+      if ((e.target as HTMLElement).closest('.group-head')) return // a group's header is not the empty part
       // 設定 → 操作: the empty part of the list goes up a folder (not the scrollbar)
       const r = this.scroller.getBoundingClientRect()
       if (settings.dblClickUp && !this.isHome && !this.tab.search && e.clientX < r.left + this.scroller.clientWidth && e.clientY < r.top + this.scroller.clientHeight) this.up()
@@ -618,7 +769,8 @@ export class PaneView {
         // only while the list still has the keyboard: a click into the filter box or the other pane in the meantime
         // means the user is typing somewhere else — an editor taking the focus would catch those keys as a new name
         if (document.activeElement !== this.scroller || !document.hasFocus()) return
-        if (!this.editing && this.tab.selected.size === 1 && this.tab.selected.has(ent.path)) this.beginInlineRename(this.view.findIndex((x) => x.path === ent.path))
+        if (!this.editing && !this.inArchive && this.tab.selected.size === 1 && this.tab.selected.has(ent.path))
+          this.beginInlineRename(this.view.findIndex((x) => x.path === ent.path))
       }, 550)
     })
     this.scroller.addEventListener('scroll', () => this.cancelSlowRename())
@@ -658,12 +810,28 @@ export class PaneView {
       },
       { passive: false }
     )
+    // a name cut short by its column shows whole on hover (as in Explorer); set when the pointer comes, when its width
+    // is known
+    this.scroller.addEventListener('mouseover', (e) => {
+      const nm = (e.target as HTMLElement).closest?.<HTMLElement>('.col-name .name')
+      if (!nm || nm.closest('.row')?.hasAttribute('title')) return // (search hits carry their path already)
+      if (nm.scrollWidth > nm.clientWidth) nm.title = nm.textContent ?? ''
+      else nm.removeAttribute('title')
+    })
     this.scroller.addEventListener('contextmenu', (e) => {
       e.preventDefault()
       const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
       const ent = row ? this.entryOf(row) : undefined
       if (ent) {
-        if (!this.tab.selected.has(ent.path)) this.selectOnly(this.view.indexOf(ent))
+        const at = this.view.indexOf(ent)
+        if (!this.tab.selected.has(ent.path)) this.selectOnly(at)
+        else if (this.tab.cursor !== at) {
+          // the item right-clicked becomes the focused one, as in Explorer: what the menu offers for it (ここに展開…)
+          // acted on the cursor's item instead, another archive of the selection
+          this.tab.cursor = at
+          this.tab.anchor = at
+          this.renderList()
+        }
         // Shift+right-click goes straight to Windows' own menu (with its extended verbs), like Windows 11
         if (e.shiftKey) void this.showNativeMenu(e.clientX, e.clientY, true)
         else this.showEntryMenu(e.clientX, e.clientY)
@@ -680,12 +848,16 @@ export class PaneView {
       if (this.editing) return
       const ent = this.entryOf(row)
       if (!ent) return
+      // an item inside an archive has no file for Windows to carry: it is taken out by a copy instead
+      if (ent.virt) return infoToast(t('書庫の中の項目はドラッグできません。「反対側へコピー」（Shift+F5）かコピー（Ctrl+C）で取り出してください'), 3500)
       const paths = this.tab.selected.has(ent.path) ? this.selectedPaths : [ent.path]
       api.shell.startDrag(paths)
     })
     this.scroller.addEventListener('dragover', (e) => {
       if (!e.dataTransfer?.types.includes('Files')) return
       e.preventDefault()
+      // (nothing goes into an archive)
+      if (this.inArchive) return void (e.dataTransfer.dropEffect = 'none')
       e.dataTransfer.dropEffect = dropEffectFor(e)
       const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
       const ent = row ? this.entryOf(row) : undefined
@@ -726,6 +898,8 @@ export class PaneView {
       const c = (e.target as HTMLElement).closest<HTMLElement>('.crumb[data-path]')
       this.crumbs.querySelectorAll('.drop-target').forEach((x) => x.classList.remove('drop-target'))
       if (!c || isHomePath(c.dataset['path']!)) return
+      // the archive and the folders in it take nothing
+      if (this.tab.archive && isInsideOf(c.dataset['path']!, this.tab.archive.file)) return
       e.preventDefault()
       e.dataTransfer.dropEffect = dropEffectFor(e)
       c.classList.add('drop-target')
@@ -805,6 +979,7 @@ export class PaneView {
       this.tab.anchor = -1
       this.tab.selected.clear()
       this.renderList()
+      this.markFilter()
     })
     this.filterInput.addEventListener('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return
@@ -840,6 +1015,13 @@ export class PaneView {
     // to it, as Explorer's tabs do)
     this.tabBar.addEventListener('dragover', (e) => {
       if (!e.dataTransfer) return
+      // held near an end of a strip that does not fit: it scrolls on (dragover comes every 50 ms)
+      const s = this.tabStrip
+      if (s.scrollWidth > s.clientWidth) {
+        const b = s.getBoundingClientRect()
+        if (e.clientX < b.left + 32) s.scrollLeft -= 12
+        else if (e.clientX > b.right - 32) s.scrollLeft += 12
+      }
       if (draggingTab) {
         e.preventDefault()
         e.dataTransfer.dropEffect = 'move'
@@ -852,7 +1034,7 @@ export class PaneView {
       const tab = this.tabs[i]
       // (only the marks: the hover timer runs on while the files stay over the same tab — dragover comes every 50 ms)
       this.clearTabDropMarks(tab?.id)
-      if (!tabEl || !tab || isHomePath(tab.path)) return
+      if (!tabEl || !tab || isHomePath(tab.path) || tab.archive) return // (nothing goes into an archive)
       e.preventDefault()
       e.dataTransfer.dropEffect = dropEffectFor(e)
       tabEl.classList.add('drop-target')
@@ -884,7 +1066,7 @@ export class PaneView {
       const tabEl = (e.target as HTMLElement).closest<HTMLElement>('.tab')
       const tab = tabEl ? this.tabs[Number(tabEl.dataset['i'])] : undefined
       this.clearTabDropMarks()
-      if (!tab || isHomePath(tab.path)) return
+      if (!tab || isHomePath(tab.path) || tab.archive) return
       const paths = api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? []))
       void this.dropPaths(paths, tab.path, e.ctrlKey ? 'copy' : e.shiftKey ? 'move' : null)
     })
@@ -898,7 +1080,8 @@ export class PaneView {
         { label: t('反対側のペインで開く'), action: () => this.host.other(this).openTab(this.tabs[i].path) },
         { separator: true },
         { label: t('タブを閉じる'), shortcut: keyLabel('closeTab', 'Ctrl+W'), action: () => this.closeTab(i) },
-        { label: t('他のタブを閉じる'), disabled: this.tabs.length < 2, action: () => this.closeOthers(i) }
+        { label: t('他のタブを閉じる'), disabled: this.tabs.length < 2, action: () => this.closeOthers(i) },
+        { label: t('右側のタブを閉じる'), disabled: i >= this.tabs.length - 1, action: () => this.closeRight(i) }
       ])
     })
 
@@ -906,10 +1089,13 @@ export class PaneView {
       const t = this.tabs.find((x) => x.search?.id === b.id)
       if (!t) return
       rememberTypeNames(b.types)
+      const first = !t.search!.hits.length
       t.search!.hits.push(...b.hits)
+      void this.ensurePhotoDates(t) // (the 撮影日時 column / sort / groups hold for hits too)
       if (t === this.tab) {
-        this.invalidateView() // rows already on screen stay put (no icon flicker, clicks keep working)
-        this.renderList()
+        // rows already on screen stay put (no icon flicker, clicks keep working)
+        if (first) this.renderHitsNow()
+        else this.scheduleHitsRender()
       }
     })
     api.search.onDone((d) => {
@@ -921,8 +1107,9 @@ export class PaneView {
       t.search!.indexed = !!d.indexed
       t.search!.everything = !!d.everything
       if (d.error) t.search!.error = d.error
-      // renderList, not just the status: with no hits the list still says 検索中…
-      if (t === this.tab) this.renderList()
+      // the whole list, not just the status: with no hits the list still says 検索中…, and the last batch may still
+      // be waiting for its turn
+      if (t === this.tab) this.renderHitsNow()
     })
     // folder totals arrive asynchronously: patch the size cell in place and refresh the status line
     onSizeUpdate((p, s) => {
@@ -953,6 +1140,7 @@ export class PaneView {
 
   /** Alt+S / menu: compute the total size of every selected folder (results stay cached for a minute). */
   computeSelectedSizes(): void {
+    if (this.inArchive) return // (a folder inside an archive has nothing on the disk to count)
     for (const e of this.selectedEntries) if (e.isDir) requestSize(e.path, true)
     this.renderStatus()
   }
@@ -1018,6 +1206,7 @@ export class PaneView {
     for (const t of this.tabs) {
       const next = fix(t.path)
       t.history = t.history.map(fix)
+      t.historyView = t.historyView?.map((v) => v && { ...v, cursor: v.cursor && fix(v.cursor), selected: v.selected.map(fix) })
       if (next !== t.path) {
         t.path = next
         if (t === this.tab) current = true
@@ -1055,6 +1244,19 @@ export class PaneView {
     this.tabs = [keep]
     this.switchTab(0, prev === keep ? prev : null)
   }
+  /** 右側のタブを閉じる: every tab after `i` (each can come back with Ctrl+Shift+T, as when closed one by one). */
+  closeRight(i: number): void {
+    if (i < 0 || i >= this.tabs.length - 1) return
+    const prev = this.tab
+    for (const t of this.tabs.slice(i + 1)) {
+      if (t.search?.running) void api.search.cancel(t.search.id)
+      this.closedPaths.push(t.path)
+    }
+    while (this.closedPaths.length > 20) this.closedPaths.shift()
+    this.tabs = this.tabs.slice(0, i + 1)
+    const stays = this.tabs.indexOf(prev)
+    this.switchTab(stays >= 0 ? stays : i, stays >= 0 ? prev : null)
+  }
   nextTab(delta: number): void {
     this.switchTab((this.active + delta + this.tabs.length) % this.tabs.length)
   }
@@ -1064,9 +1266,13 @@ export class PaneView {
     const t = this.tab
     const p = normalizePath(path)
     const from = t.path
+    // 戻る / 進む come back to where the list stood (they noted it before stepping); anything else starts at the top
+    const back = push ? undefined : t.historyView?.[t.historyIndex]
+    if (push) this.noteViewState()
     if (t.search) this.exitSearch(false, false) // the new folder is listed below
     if (push && !isSamePath(t.path, p)) {
       t.history = t.history.slice(0, t.historyIndex + 1)
+      t.historyView = t.historyView?.slice(0, t.historyIndex + 1)
       t.history.push(p)
       t.historyIndex = t.history.length - 1
     }
@@ -1076,7 +1282,8 @@ export class PaneView {
     t.selected.clear()
     t.cursor = -1
     t.anchor = -1
-    t.scrollTop = 0
+    t.scrollTop = back?.scrollTop ?? 0
+    t.pendingView = back
     t.viewAuto = true
     closeMenu()
     const ok = await this.load(t)
@@ -1092,6 +1299,7 @@ export class PaneView {
   back(): void {
     const t = this.tab
     if (t.historyIndex > 0) {
+      this.noteViewState()
       t.historyIndex--
       void this.navigate(t.history[t.historyIndex], false)
     }
@@ -1099,9 +1307,28 @@ export class PaneView {
   forward(): void {
     const t = this.tab
     if (t.historyIndex < t.history.length - 1) {
+      this.noteViewState()
       t.historyIndex++
       void this.navigate(t.history[t.historyIndex], false)
     }
+  }
+  /** Remember where the list stands at this step of the history (scroll, cursor, selection). Not for the home page, a
+   *  search list or a listing still on its way: what was noted before stays. */
+  private noteViewState(): void {
+    const t = this.tab
+    if (this.isHome || t.search || t.loading || t.error) return
+    ;(t.historyView ??= [])[t.historyIndex] = {
+      scrollTop: this.scroller.scrollTop,
+      cursor: this.view[t.cursor]?.path,
+      selected: [...t.selected]
+    }
+  }
+  /** ファイルの場所を開く (a search / flat / label list): the item's folder in a new tab with the item selected. The list
+   *  stays in its own tab to come back to — 戻る would not bring a search back. */
+  async openLocation(path: string): Promise<void> {
+    const dir = parentOf(path)
+    if (!dir) return
+    if ((await this.openTab(dir)) && isSamePath(this.tab.path, dir) && !this.tab.search) this.focusPath(path)
   }
   up(): void {
     const from = this.tab.path
@@ -1150,7 +1377,8 @@ export class PaneView {
     const selectedBefore = new Set(t.selected)
     const ok = await this.load(t, true)
     if (!ok || t !== this.tab) return // superseded, or the user switched tabs meanwhile
-    const present = new Set(t.entries.map((e) => e.path))
+    // (a search / flat / label list shows its hits: those in subfolders are there too — only the folder was re-read)
+    const present = new Set([...t.entries, ...(t.search?.hits ?? [])].map((e) => e.path))
     // keepSelection false (after an operation that picks its own item): drop what was selected when it began — a
     // selection the user made meanwhile stays
     const sel = keepSelection ? t.selected : new Set([...t.selected].filter((p) => !selectedBefore.has(p)))
@@ -1169,6 +1397,8 @@ export class PaneView {
       t.entries = []
       t.error = null
       t.loading = false
+      t.pendingView = undefined
+      t.archive = null
       if (t === this.tab) {
         this.invalidate()
         this.render()
@@ -1208,6 +1438,8 @@ export class PaneView {
     const prev = t.entries
     t.entries = res.entries
     t.error = res.error ?? null
+    t.archive = res.archive ?? null
+    if (res.archive) noteArchive(res.archive.file)
     t.loading = false
     if (t.viewAuto && !t.error) {
       // a freshly opened folder: its remembered view, or icons when it is mostly pictures / videos; its remembered
@@ -1224,6 +1456,7 @@ export class PaneView {
     // 容量の内訳 carries on into the folder just opened: count its folders too
     if (t.usage) for (const e of t.entries) if (e.isDir && !e.isLink) requestSize(e.path, false, t)
     shown?.landed(t, silent, prev)
+    if (!silent) t.pendingView = undefined // (not shown now: the tab opens at the top when it comes back)
     return true
   }
 
@@ -1236,11 +1469,22 @@ export class PaneView {
     const scrollTop = this.scroller.scrollTop
     if (silent) this.invalidateChanged(prev)
     else this.invalidate()
+    // 戻る / 進む: the items that were selected and the one under the cursor, where they still are
+    const back = silent ? undefined : t.pendingView
+    if (!silent) t.pendingView = undefined
+    if (back) {
+      const at = new Map(this.view.map((e, i) => [e.path.toLowerCase(), i]))
+      const index = (p: string | undefined): number => (p === undefined ? -1 : at.get(p.toLowerCase()) ?? -1)
+      t.selected = new Set(back.selected.map(index).filter((i) => i >= 0).map((i) => this.view[i].path))
+      t.cursor = t.anchor = index(back.cursor)
+    }
     if (t.cursor < 0 && this.view.length && !silent) t.cursor = 0
     this.render()
     if (silent) this.scroller.scrollTop = scrollTop // after render: the spacer has its new height
     else {
       this.scroller.scrollTop = t.scrollTop
+      // (the folder may be shown another way now, or have changed: the cursor stays in sight)
+      if (back && t.cursor >= 0) this.scrollIntoView(t.cursor)
       // replay the "rise" animation for the new folder
       this.scroller.classList.remove('enter')
       void this.scroller.offsetWidth
@@ -1251,7 +1495,8 @@ export class PaneView {
   private watchCurrent(): void {
     this.unwatchChanged?.()
     const p = this.tab.path
-    if (isHomePath(p)) {
+    // (a folder inside an archive has no folder of its own on the disk to watch)
+    if (isHomePath(p) || this.tab.archive) {
       this.unwatchChanged = null
       return
     }
@@ -1308,10 +1553,13 @@ export class PaneView {
     this.pathBar.classList.remove('editing')
     this.closeSuggest()
     const typed = this.pathInput.value
-    this.scroller.focus()
+    this.focus() // (the home page has no list to focus: its own cards take it)
     if (!commit || !typed.trim()) return
     const r = await api.fs.resolve(typed, this.baseDir)
-    if (r.kind === 'dir') {
+    // a file inside an archive is taken out first, as when it is opened from the list
+    if (r.kind === 'file' && r.virt) return void this.openFromArchive({ ...stubEntry(r.path, false), virt: true })
+    // (an archive typed in opens as a folder, as a double click does — and as Explorer's address bar opens a zip)
+    if (r.kind === 'dir' || (r.kind === 'file' && isArchiveExt(extOf(r.path)))) {
       if (!isSamePath(r.path, this.tab.path)) void this.navigate(r.path)
     } else if (r.kind === 'file') {
       void api.shell.open(r.path).then((err) => {
@@ -1418,11 +1666,29 @@ export class PaneView {
     this.contentBtn.hidden = !on || !feature('indexSearch')
     // while the user is typing in the box, leave the text alone — unless the tab underneath changed
     if (tab && (force || document.activeElement !== this.filterInput)) this.filterInput.value = on ? (tab.search?.query ?? '') : tab.filter
+    this.markFilter()
+  }
+  /**
+   * A filter or a search in force shows: the box is underlined and offers ×, and the tab says so too — coming back to a
+   * tab left filtered, its files looked gone.
+   */
+  private markFilter(): void {
+    const tab = this.tab
+    this.filterWrap.classList.toggle('active', !!tab && !this.isHome && (tab.searchMode ? !!tab.search : !!tab.filter))
+    this.renderTabs()
   }
   toggleSearchMode(): void {
     const t = this.tab
+    // (inside an archive the filter box narrows the folder shown; searching below it would walk the disk)
+    if (!t.searchMode && this.readOnly()) return
     t.searchMode = !t.searchMode
     if (!t.searchMode && t.search) this.exitSearch(true)
+    // into search: the box starts empty, so the filter it held goes too (it went on narrowing the list unseen)
+    if (t.searchMode && t.filter) {
+      t.filter = ''
+      this.invalidateView()
+      this.renderList()
+    }
     this.applySearchMode()
     this.filterInput.value = t.searchMode ? (t.search?.query ?? '') : t.filter
     this.focusFilter()
@@ -1440,6 +1706,7 @@ export class PaneView {
     tab.anchor = -1
     this.invalidate()
     this.render()
+    this.markFilter()
     await api.search.start({
       id: tab.search.id,
       root: tab.path,
@@ -1460,7 +1727,7 @@ export class PaneView {
   async toggleFlat(): Promise<void> {
     const tab = this.tab
     if (tab.search?.flat) return this.clearFilterAndSearch()
-    if (this.isHome) return
+    if (this.isHome || this.readOnly()) return
     if (tab.search?.running) void api.search.cancel(tab.search.id)
     const id = uid()
     tab.search = { id, query: t('フラット表示'), running: true, hits: [], scanned: 0, truncated: false, kind: 'list', flat: true }
@@ -1481,7 +1748,7 @@ export class PaneView {
    */
   toggleUsage(): void {
     const tab = this.tab
-    if (this.isHome) return
+    if (this.isHome || (!tab.usage && this.readOnly())) return
     tab.usage = !tab.usage
     if (tab.usage) {
       if (tab.view !== 'details') tab.view = 'details' // the bars live in the details rows (not remembered)
@@ -1535,6 +1802,7 @@ export class PaneView {
     t.cursor = this.view.length ? 0 : -1
     t.anchor = -1
     if (rerender) this.render()
+    this.markFilter()
     // the folder was not watched while the results were up: show what changed meanwhile
     if (relist) void this.refresh()
   }
@@ -1719,44 +1987,88 @@ export class PaneView {
    */
   async ensurePhotoDates(t: Tab): Promise<void> {
     const wanted = t.sortKey === 'taken' || t.group === 'taken' || (t.view === 'details' && settings.columns.visible.includes('taken'))
-    if (!wanted || photoDatesBusy.has(t)) return
-    const list = t.search ? t.search.hits : t.entries
+    if (!wanted) return
+    const listOf = (): Entry[] => (t.search ? t.search.hits : t.entries)
+    // what is known already goes in at once — also while a read is under way: a re-list meanwhile brings new Entry
+    // objects, and those stayed without a date (the whole folder under 撮影日時なし) until the next re-list
     const need: Entry[] = []
-    for (const e of list) {
+    let filled = false
+    for (const e of listOf()) {
       if (e.taken !== undefined) continue
-      if (e.isDir || !isPictureOrVideo(e.ext)) {
+      // (an item inside an archive has no file for Windows to read the date from)
+      if (e.isDir || e.virt || !isPictureOrVideo(e.ext)) {
         e.taken = 0
         continue
       }
       const known = takenCache.get(`${e.path.toLowerCase()}|${e.mtime}`)
-      if (known !== undefined) e.taken = known
-      else need.push(e)
+      if (known !== undefined) {
+        e.taken = known
+        filled = true
+      } else need.push(e)
     }
-    if (!need.length) return
+    if (filled) this.showTaken(t)
+    if (!need.length || photoDatesBusy.has(t)) return
     photoDatesBusy.add(t)
+    // the read belongs to this listing: when the tab moves on (another folder, another search, closed) the rest of it
+    // is withdrawn from the helper — a folder of thousands left behind kept the next one waiting for its dates
+    const listing = `${t.path}|${t.search?.id ?? ''}`
+    const current = (): boolean => `${t.path}|${t.search?.id ?? ''}` === listing && (this.tabs.includes(t) || this.host.other(this).tabs.includes(t))
+    const key = uid()
     try {
-      for (let i = 0; i < need.length; i += 500) {
+      for (let i = 0; i < need.length && current(); i += 500) {
         const part = need.slice(i, i + 500)
-        const dates = await api.fs.photoDates(part.map((e) => e.path)).catch(() => part.map(() => 0))
+        let dates: number[] | null
+        try {
+          dates = await api.fs.photoDates(
+            part.map((e) => e.path),
+            key
+          )
+        } catch {
+          // not read (no helper, a timeout): no date for now, and nothing remembered — the next listing asks again
+          for (const e of part) e.taken ??= 0
+          continue
+        }
+        if (!dates || !current()) break
+        const got = new Map<string, number>()
         part.forEach((e, k) => {
-          e.taken = dates[k] ?? 0
-          takenCache.set(`${e.path.toLowerCase()}|${e.mtime}`, e.taken)
+          const d = dates[k] ?? 0
+          got.set(e.path.toLowerCase(), d)
+          takenCache.set(`${e.path.toLowerCase()}|${e.mtime}`, d)
           if (takenCache.size > 20_000) takenCache.delete(takenCache.keys().next().value as string)
         })
-        if (t !== this.tab) continue
-        // the rows drawn before their date came: drawn again with it (and the order / groups when they depend on it)
-        for (const e of part) {
-          this.rowEls.get(e.path)?.remove()
-          this.rowEls.delete(e.path)
+        // into the entries listed now, by path (a re-list meanwhile replaced the ones asked about)
+        for (const e of listOf()) {
+          if (e.taken !== undefined) continue
+          const d = got.get(e.path.toLowerCase())
+          if (d !== undefined) e.taken = d
         }
-        if (t.sortKey === 'taken' || t.group === 'taken') this.invalidateView()
-        this.renderList()
+        this.showTaken(t)
       }
     } finally {
       photoDatesBusy.delete(t)
+      if (!current()) void api.fs.photoDatesCancel([key])
     }
-    // entries that came in meanwhile (a re-list)
-    if ((t.search ? t.search.hits : t.entries).some((e) => e.taken === undefined)) void this.ensurePhotoDates(t)
+    // entries that came in meanwhile (a re-list, the next search batch)
+    if (current() && listOf().some((e) => e.taken === undefined)) void this.ensurePhotoDates(t)
+  }
+  /**
+   * Dates came in for `t`: the 撮影日時 cells are written in place — rows are not rebuilt (a rename going on in one of
+   * them was committed half-typed when its row went away) — and the order / groups are redone when they depend on them.
+   */
+  private showTaken(t: Tab): void {
+    const shown = t === this.tab ? this : this.host.other(this).tab === t ? this.host.other(this) : null
+    if (!shown) return
+    if (t.sortKey === 'taken' || t.group === 'taken') {
+      shown.invalidateView()
+      shown.renderList()
+      return
+    }
+    for (const e of t.search ? t.search.hits : t.entries) {
+      const cell = shown.rowEls.get(e.path)?.querySelector<HTMLElement>('.col-taken')
+      if (!cell) continue
+      const text = shown.cellText('taken', e)
+      if (cell.textContent !== text) cell.textContent = text
+    }
   }
 
   // ---------- selection ----------
@@ -1798,11 +2110,16 @@ export class PaneView {
   goTo(i: number): void {
     this.moveCursor(i, false)
   }
-  private moveCursor(to: number, shift: boolean): void {
+  /** `focusOnly` (Ctrl + a moving key, as in Explorer): the cursor moves and the selection stays — with Ctrl+Space that
+   *  picks items here and there with the keyboard alone (moving the cursor used to select just the one item) */
+  private moveCursor(to: number, shift: boolean, focusOnly = false): void {
     const n = this.view.length
     if (!n) return
     const i = Math.max(0, Math.min(n - 1, to))
-    if (shift) this.selectRange(i)
+    if (focusOnly && !shift) {
+      this.tab.cursor = i
+      this.renderList()
+    } else if (shift) this.selectRange(i)
     else this.selectOnly(i)
     this.scrollIntoView(i)
   }
@@ -1829,6 +2146,16 @@ export class PaneView {
       void this.navigate(e.path)
       return
     }
+    // inside an archive: taken out into a folder under %TEMP% first (an archive in it is gone into from there)
+    if (e.virt) {
+      void this.openFromArchive(e)
+      return
+    }
+    // an archive (zip, 7z, rar, tar…) opens as a folder, as Explorer opens a zip; 「プログラムから開く」 gives it to an app
+    if (isArchiveExt(e.ext)) {
+      void this.navigate(e.path)
+      return
+    }
     const openFile = (): void => {
       void api.shell.open(e.path).then((err) => {
         if (err) void alert(t('開けませんでした'), err)
@@ -1844,13 +2171,33 @@ export class PaneView {
     }
     openFile()
   }
+  /** An item inside an archive, opened: taken out (the file comes back from under %TEMP%), then given to its app — or,
+   *  an archive itself, gone into. */
+  private async openFromArchive(e: Entry): Promise<void> {
+    if (e.encrypted) return void alert(t('開けませんでした'), t('パスワード付きの項目は展開できません'))
+    // (a big item takes a while to come out)
+    const slow = setTimeout(() => infoToast(t('書庫から取り出しています…'), 2500), 400)
+    let real: string
+    try {
+      real = await api.archive.openItem(e.path)
+    } catch (err) {
+      return void alert(t('開けませんでした'), (err as Error).message)
+    } finally {
+      clearTimeout(slow)
+    }
+    if (isArchiveExt(e.ext)) return void this.navigate(real)
+    const err = await api.shell.open(real)
+    if (err) await alert(t('開けませんでした'), err)
+  }
   /** Enter on a multi-selection: every file opens, the first folder opens here and the rest in new tabs. */
   openSelected(): void {
     const sel = this.selectedEntries
     const cur = this.view[this.tab.cursor]
     if (sel.length <= 1) return this.openEntry(sel[0] ?? cur)
-    const files = sel.filter((e) => !e.isDir)
-    const dirs = sel.filter((e) => e.isDir)
+    // (an archive opens as a folder: like one, it gets a tab)
+    const folderLike = (e: Entry): boolean => e.isDir || (!e.virt && isArchiveExt(e.ext))
+    const files = sel.filter((e) => !folderLike(e))
+    const dirs = sel.filter(folderLike)
     const go = (): void => {
       for (const f of files) this.openEntry(f)
       // next to the current tab each one lands before the previous: reversed keeps their order (at the end, as is)
@@ -1863,7 +2210,7 @@ export class PaneView {
     } else go()
   }
   async createFolder(): Promise<void> {
-    if (this.isHome) return
+    if (this.isHome || this.readOnly()) return
     const dir = this.tab.path
     const name = await prompt(t('新しいフォルダー'), t('新しいフォルダー'), undefined, validateName)
     if (!name) return
@@ -1880,7 +2227,7 @@ export class PaneView {
   }
   /** A new file: a text document, or one of the kinds Windows' 「新規作成」 offers (Word, Excel…, from its template). */
   async createFile(type?: NewFileType): Promise<void> {
-    if (this.isHome) return
+    if (this.isHome || this.readOnly()) return
     const dir = this.tab.path
     const ext = type?.ext ?? '.txt'
     // the name Windows gives a new one of that kind ("新しい圧縮された (ZIP) フォルダー"), as Explorer does
@@ -1904,6 +2251,7 @@ export class PaneView {
   }
   /** F2: one item edits its name in place; several open the batch dialog. */
   async rename(): Promise<void> {
+    if (this.readOnly()) return
     const sel = this.selectedEntries
     if (sel.length > 1) return this.batchRename(sel)
     // the single selected item, else the cursor item (menu and F2 agree this way)
@@ -1955,7 +2303,12 @@ export class PaneView {
     })
     // leaving the box (a click on another item, another pane, the address bar) commits, and the focus stays where
     // the user put it
-    input.addEventListener('blur', () => void this.commitInlineRename(true))
+    // a dialog that comes up meanwhile (a copy running in the background finished with notes) takes the focus, not the
+    // user: the name is not done yet — the dialog gives the focus back to this box when it closes
+    input.addEventListener('blur', () => {
+      if (isDialogOpen()) return
+      void this.commitInlineRename(true)
+    })
     input.focus()
     const dot = e.isDir ? -1 : input.value.lastIndexOf('.')
     input.setSelectionRange(0, dot > 0 ? dot : input.value.length)
@@ -2062,27 +2415,38 @@ export class PaneView {
   }
   async deleteSelected(permanent: boolean): Promise<void> {
     const paths = this.selectedPaths
-    if (!paths.length) return
+    if (!paths.length || this.readOnly()) return
     const tab = this.tab
     const dir = tab.path
     const i = tab.cursor
-    // what went to the recycle bin can come back (Ctrl+Z): when it went, and the labels it takes along
+    // what went to the recycle bin can come back (Ctrl+Z): when it went (from – to: the bin's record of this delete
+    // lies between the two, not a later one of the same name), and the labels it takes along
     const since = Date.now()
     const labelled = permanent ? [] : labelsUnder(paths)
     // (the preview lets go of a playing file once the user has confirmed: ops.ts)
     const ok = permanent ? await removePermanent(paths) : await trash(paths)
-    if (!ok) return
+    const until = Date.now()
+    let gone = paths
+    if (!ok) {
+      if (permanent) return
+      // declined, failed, or stopped part-way in Windows' own question (an item too big for the bin): whatever did
+      // leave is in the bin, and its undo is kept like any other
+      const still = await Promise.all(paths.map((p) => api.fs.exists(p)))
+      gone = paths.filter((_, k) => !still[k])
+      if (!gone.length) return
+    }
     if (!permanent)
       pushUndo({
         kind: 'trash',
-        paths,
+        paths: gone,
         since,
-        labels: labelled,
-        label: paths.length === 1 ? t('削除: {name}', { name: baseName(paths[0]) }) : t('削除 {n} 件', { n: paths.length })
+        until,
+        labels: labelled.filter(([p]) => gone.some((g) => isInsideOf(p, g))),
+        label: gone.length === 1 ? t('削除: {name}', { name: baseName(gone[0]) }) : t('削除 {n} 件', { n: gone.length })
       })
-    this.forgetHits(paths)
-    this.host.other(this).forgetHits(paths)
-    forgetLabels(paths)
+    this.forgetHits(gone)
+    this.host.other(this).forgetHits(gone)
+    forgetLabels(gone)
     await this.afterOp(tab, dir, () => {
       this.selectOnly(Math.min(i, this.view.length - 1))
       this.focus()
@@ -2107,30 +2471,61 @@ export class PaneView {
       await alert(t('同じフォルダーです'), t('反対側のペインが同じフォルダーを表示しています。'))
       return
     }
+    if (other.inArchive) return readOnlyNotice()
+    // out of an archive, a move is a copy: the archive keeps its items (ops.ts copyOrMove makes it one)
+    if (kind === 'move' && this.inArchive) infoToast(t('書庫の中の項目はコピーします（書庫はそのまま）'), 3000)
     if (await copyOrMove(kind, paths, other.tab.path)) {
       await other.refresh()
       if (kind === 'move') await this.refresh(false)
     }
   }
   async paste(): Promise<void> {
-    if (this.isHome) return
+    if (this.isHome || this.readOnly()) return
     if (await pasteInto(this.tab.path)) await this.refresh()
+  }
+  /**
+   * コピー / 切り取り (Ctrl+C / Ctrl+X). Inside an archive the items have no files for the clipboard: they are taken out
+   * first — into a folder under %TEMP%, with the progress toast and its 中止 — and those files go on it. 切り取り is
+   * refused there (the archive keeps its items).
+   */
+  async copySelection(cut: boolean): Promise<void> {
+    const paths = this.selectedPaths
+    if (!paths.length) return
+    if (!this.inArchive) return copyToClipboard(paths, cut)
+    if (cut) return readOnlyNotice()
+    try {
+      const dir = await api.archive.clipFolder()
+      const r = await runRequest({ id: uid(), kind: 'copy', sources: paths, destDir: dir, policy: 'rename' }, t('取り出し: {n} 項目', { n: paths.length }), false)
+      if (r.error || r.cancelled) return
+      const out = (r.results ?? []).filter((x) => !x.skipped).map((x) => x.dest)
+      if (out.length) await copyToClipboard(out, false)
+    } catch (err) {
+      await alert(t('書庫から取り出せませんでした'), (err as Error).message)
+    }
   }
   /** 圧縮して zip にする: the archive lands next to the selection and gets selected. */
   async zipSelected(): Promise<void> {
     const paths = this.selectedPaths
-    if (!paths.length || this.isHome) return
+    if (!paths.length || this.isHome || this.readOnly()) return
     const tab = this.tab
     // next to the items: in a search / flat list they may all sit in one folder other than the tab's
     const folders = new Set(paths.map((p) => (parentOf(p) ?? '').toLowerCase()))
     const dir = folders.size === 1 ? (parentOf(paths[0]) ?? tab.path) : tab.path
-    const out = await zipPaths(paths, dir)
+    const oneIsDir = paths.length === 1 && !!this.selectedEntries[0]?.isDir
+    const out = await zipPaths(paths, dir, oneIsDir)
     if (!out) return
-    pushUndo({ kind: 'archive', path: out, isDir: false, label: t('圧縮: {name}', { name: baseName(out) }), again: () => zipPaths(paths, dir) })
+    pushUndo({
+      kind: 'archive',
+      path: out,
+      isDir: false,
+      label: t('圧縮: {name}', { name: baseName(out) }),
+      again: () => zipPaths(paths, dir, oneIsDir).then((p) => (p ? { path: p, fresh: true } : null)) // (never over another)
+    })
     await this.afterOp(tab, dir, () => this.focusPath(out))
   }
   /** ここに展開 / 反対側のペインに展開 */
   async unzipSelected(toOther: boolean): Promise<void> {
+    if (this.inArchive) return this.extractSelection(toOther)
     // the archive the cursor is on (what the menus and the palette looked at), else the first selected one
     const cur = this.view[this.tab.cursor]
     const e = cur && !cur.isDir && isArchiveExt(cur.ext) ? cur : this.selectedEntries.find((x) => !x.isDir && isArchiveExt(x.ext))
@@ -2152,12 +2547,30 @@ export class PaneView {
         path: r.folder,
         isDir: true,
         label: t('展開: {name}', { name: baseName(e.path) }),
-        again: () => unzipInto(e.path, dest).then((x) => x?.folder ?? null)
+        again: () => unzipInto(e.path, dest).then((x) => (x ? { path: x.folder, fresh: x.fresh } : null))
       })
     await target.afterOp(targetTab, dest, () => target.focusPath(r.folder))
   }
+  /**
+   * Inside an archive, ここに展開 takes the selection (or everything, when nothing is selected) out into the folder the
+   * archive is in; 反対側のペインに展開 into the other pane's folder. Items as they are: an archive inside comes out as a file.
+   */
+  private async extractSelection(toOther: boolean): Promise<void> {
+    const arc = this.tab.archive
+    if (!arc) return
+    if (toOther) {
+      if (!this.selectedPaths.length) this.selectAll()
+      return this.transferToOther('copy')
+    }
+    const paths = this.selectedPaths.length ? this.selectedPaths : this.view.map((e) => e.path)
+    const dest = parentOf(arc.file)
+    if (!paths.length || !dest) return
+    if (await copyOrMove('copy', paths, dest)) for (const p of [this, this.host.other(this)]) if (isSamePath(p.tab.path, dest)) await p.refresh()
+  }
   private async dropPaths(paths: string[], dest: string, force: 'copy' | 'move' | null): Promise<void> {
     if (!paths.length || isHomePath(dest)) return
+    // nothing goes into an archive (it is shown read-only)
+    if (this.tab.archive && isInsideOf(dest, this.tab.archive.file)) return readOnlyNotice()
     if (transferProblem(paths, dest)) return // same folder / into itself: silently a no-op, like Explorer
     // Explorer: a drag within one drive (or one network share) moves, across them it copies
     const kind = force ?? (sameVolume(paths[0], dest) ? 'move' : 'copy')
@@ -2186,15 +2599,15 @@ export class PaneView {
       e.preventDefault()
       e.stopPropagation()
     }
-    // Alt+arrows are navigation (back / forward / up), handled below
-    if (k === 'ArrowDown' && !e.altKey) return handled(), this.moveCursor(this.vertical(t.cursor, 1), e.shiftKey)
-    if (k === 'ArrowUp' && !e.altKey) return handled(), this.moveCursor(this.vertical(t.cursor, -1), e.shiftKey)
-    if (cols > 1 && !e.altKey && k === 'ArrowRight') return handled(), this.moveCursor(t.cursor + 1, e.shiftKey)
-    if (cols > 1 && !e.altKey && k === 'ArrowLeft') return handled(), this.moveCursor(t.cursor - 1, e.shiftKey)
-    if (k === 'Home') return handled(), this.moveCursor(0, e.shiftKey)
-    if (k === 'End') return handled(), this.moveCursor(n - 1, e.shiftKey)
-    if (k === 'PageDown') return handled(), this.moveCursor(rowsAway(1, pageRows), e.shiftKey)
-    if (k === 'PageUp') return handled(), this.moveCursor(rowsAway(-1, pageRows), e.shiftKey)
+    // Alt+arrows are navigation (back / forward / up), handled below; Ctrl moves the cursor only (Ctrl+Space picks)
+    if (k === 'ArrowDown' && !e.altKey) return handled(), this.moveCursor(this.vertical(t.cursor, 1), e.shiftKey, ctrl)
+    if (k === 'ArrowUp' && !e.altKey) return handled(), this.moveCursor(this.vertical(t.cursor, -1), e.shiftKey, ctrl)
+    if (cols > 1 && !e.altKey && k === 'ArrowRight') return handled(), this.moveCursor(t.cursor + 1, e.shiftKey, ctrl)
+    if (cols > 1 && !e.altKey && k === 'ArrowLeft') return handled(), this.moveCursor(t.cursor - 1, e.shiftKey, ctrl)
+    if (k === 'Home') return handled(), this.moveCursor(0, e.shiftKey, ctrl)
+    if (k === 'End') return handled(), this.moveCursor(n - 1, e.shiftKey, ctrl)
+    if (k === 'PageDown') return handled(), this.moveCursor(rowsAway(1, pageRows), e.shiftKey, ctrl)
+    if (k === 'PageUp') return handled(), this.moveCursor(rowsAway(-1, pageRows), e.shiftKey, ctrl)
     if (k === ' ') {
       handled()
       // Ctrl+Space toggles the item (Explorer); a space while typing a name is part of it ("new f…");
@@ -2240,6 +2653,12 @@ export class PaneView {
     }
     if (k === 'ContextMenu' || (k === 'F10' && e.shiftKey)) {
       handled()
+      // the item the cursor is on, brought into view first: scrolled away with the wheel, its row was not drawn and
+      // the menu came up as the empty space's, with the selection still there
+      if (t.cursor >= 0 && t.cursor < this.view.length) {
+        this.scrollIntoView(t.cursor)
+        this.renderRows()
+      }
       const row = this.rows.querySelector<HTMLElement>(`.row[data-i="${t.cursor}"]`)
       const r = (row ?? this.scroller).getBoundingClientRect()
       const onItem = !!row && t.cursor >= 0
@@ -2275,13 +2694,14 @@ export class PaneView {
         return this.host.revealInNav(t.path)
       }
       if (lk === 'e') return handled(), this.focusFilter()
-      if (k === '`' || k === '@') return handled(), void api.shell.openTerminal(t.path)
+      // (a folder inside an archive is no place a terminal can start in)
+      if (k === '`' || k === '@') return handled(), void (this.inArchive ? readOnlyNotice() : api.shell.openTerminal(t.path))
       if (lk === 'n' && e.shiftKey) return handled(), void this.createFolder()
       // Explorer opens a new window here; this app's equivalent is a new tab on the same folder
       if (lk === 'n') return handled(), void this.openTab(t.path)
       if (lk === 'c' && e.shiftKey) return handled(), void api.shell.copyText(this.selectedPaths.join('\r\n') || t.path)
-      if (lk === 'c') return handled(), void copyToClipboard(this.selectedPaths, false)
-      if (lk === 'x') return handled(), void copyToClipboard(this.selectedPaths, true)
+      if (lk === 'c') return handled(), void this.copySelection(false)
+      if (lk === 'x') return handled(), void this.copySelection(true)
       if (lk === 'v') return handled(), void this.paste()
       if (lk === 'r') return handled(), void this.refresh()
       if (lk === 'f' && e.shiftKey) return handled(), this.toggleSearchMode()
@@ -2383,6 +2803,14 @@ export class PaneView {
     if ((e.target as HTMLElement).closest('.chk')) {
       this.renameCandidate = null
       this.toggle(i)
+      return
+    }
+    // Ctrl / Shift on an item already selected: a drag may follow (Ctrl copies, Shift moves the selection), so the
+    // press leaves the selection as it is — Shift made a range from the anchor and Ctrl took the item out, and the
+    // drag then carried other items than the ones chosen. The click without a drag does that (Explorer's way)
+    this.modClick = null
+    if ((e.shiftKey || e.ctrlKey) && this.tab.selected.has(ent.path)) {
+      this.modClick = { path: ent.path, shift: e.shiftKey }
       return
     }
     if (e.shiftKey) this.selectRange(i)
@@ -2514,6 +2942,8 @@ export class PaneView {
   // ---------- menus ----------
   /** The selection's property sheet (one combined sheet for several items), else the cursor item, else the folder. */
   showProperties(): void {
+    // inside an archive the items have no files for Windows to describe: the archive's own sheet
+    if (this.tab.archive) return void api.shell.properties([this.tab.archive.file])
     const sel = this.selectedPaths
     const cur = this.view[this.tab.cursor]
     let paths = sel.length ? sel : cur ? [cur.path] : [this.tab.path]
@@ -2523,7 +2953,43 @@ export class PaneView {
     if (this.isHome) return
     void api.shell.properties(paths)
   }
+  /** Inside an archive: what can be done with its items — open them, take them out, copy their paths. */
+  private showArchiveEntryMenu(x: number, y: number): void {
+    const sel = this.selectedEntries
+    const one = sel.length === 1 ? sel[0] : null
+    const dual = this.host.otherVisible()
+    const items: MenuItem[] = [
+      { label: t('開く'), icon: G.open, shortcut: 'Enter', action: () => this.openSelected() },
+      ...(one && one.isDir
+        ? [
+            { label: t('新しいタブで開く'), icon: G.newTab, shortcut: 'Ctrl+Shift+Enter', action: () => void this.openTab(one.path) },
+            ...(dual ? [{ label: t('反対側のペインで開く'), icon: G.otherPane, shortcut: 'Ctrl+Enter', action: () => void this.host.other(this).navigate(one.path) }] : [])
+          ]
+        : []),
+      { separator: true },
+      { label: t('コピー'), icon: G.copy, shortcut: keyLabel('copy', 'Ctrl+C'), action: () => void this.copySelection(false) },
+      ...(dual ? [{ label: t('反対側へコピー'), icon: G.toOtherCopy, shortcut: keyLabel('toOtherCopy', 'Shift+F5'), action: () => void this.transferToOther('copy') }] : []),
+      { label: t('書庫と同じフォルダーに取り出す'), icon: G.zip, action: () => void this.extractSelection(false) },
+      { separator: true },
+      { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), action: () => void api.shell.copyText(this.selectedPaths.join('\r\n')) }
+    ]
+    showMenu(x, y, items)
+  }
+  /** Inside an archive, on the empty part of the list: how it is shown, and taking everything out. */
+  private showArchiveBackgroundMenu(x: number, y: number): void {
+    const tab = this.tab
+    const arc = tab.archive!
+    showMenu(x, y, [
+      ...[...VIEW_MODES].reverse().map((m) => ({ label: VIEW_LABEL[m], icon: G[m], checked: tab.view === m ? true : undefined, action: () => this.setView(m) })),
+      { separator: true },
+      { label: t('すべて書庫と同じフォルダーに取り出す'), icon: G.zip, action: () => void this.extractSelection(false) },
+      { label: t('最新の情報に更新'), icon: G.refresh, shortcut: keyLabel('refresh', 'F5'), action: () => void this.refresh() },
+      { label: t('パスのコピー'), icon: G.link, action: () => void api.shell.copyText(tab.path) },
+      { label: t('書庫のプロパティ'), icon: G.properties, shortcut: keyLabel('properties', 'Alt+Enter'), action: () => void api.shell.properties([arc.file]) }
+    ])
+  }
   private showEntryMenu(x: number, y: number): void {
+    if (this.inArchive) return this.showArchiveEntryMenu(x, y)
     const sel = this.selectedEntries
     const one = sel.length === 1 ? sel[0] : null
     const cur = this.view[this.tab.cursor] ?? sel[0]
@@ -2531,8 +2997,8 @@ export class PaneView {
     const dual = this.host.otherVisible()
     // Windows 11: the everyday commands as an icon row on top, the rest below, Windows' full menu last
     const iconRow: MenuIconButton[] = [
-      { icon: G.cut, title: withKey(t('切り取り'), keyLabel('cut', 'Ctrl+X')), action: () => void copyToClipboard(this.selectedPaths, true) },
-      { icon: G.copy, title: withKey(t('コピー'), keyLabel('copy', 'Ctrl+C')), action: () => void copyToClipboard(this.selectedPaths, false) },
+      { icon: G.cut, title: withKey(t('切り取り'), keyLabel('cut', 'Ctrl+X')), action: () => void this.copySelection(true) },
+      { icon: G.copy, title: withKey(t('コピー'), keyLabel('copy', 'Ctrl+C')), action: () => void this.copySelection(false) },
       { icon: G.rename, title: withKey(sel.length > 1 ? t('まとめて名前を変更') : t('名前の変更'), keyLabel('rename', 'F2')), action: () => void this.rename() },
       { icon: G.delete, title: withKey(t('削除'), keyLabel('delete', 'Delete')), action: () => void this.deleteSelected(false) }
     ]
@@ -2544,6 +3010,10 @@ export class PaneView {
             { label: t('新しいタブで開く'), icon: G.newTab, shortcut: 'Ctrl+Shift+Enter', action: () => void this.openTab(one.path) },
             ...(dual ? [{ label: t('反対側のペインで開く'), icon: G.otherPane, shortcut: 'Ctrl+Enter', action: () => void this.host.other(this).navigate(one.path) }] : [])
           ]
+        : []),
+      // a search / flat / label list: the folder the item is in (Explorer's search results have this too)
+      ...(one && this.tab.search
+        ? [{ label: one.isDir ? t('フォルダーの場所を開く') : t('ファイルの場所を開く'), icon: G.open, action: () => void this.openLocation(one.path) }]
         : []),
       { separator: true },
       ...(dual
@@ -2618,6 +3088,7 @@ export class PaneView {
     showMenu(x, y, items, iconRow)
   }
   private showBackgroundMenu(x: number, y: number): void {
+    if (this.inArchive) return this.showArchiveBackgroundMenu(x, y)
     const p = this.tab.path
     const tab = this.tab
     const u = undoLabel()
@@ -2668,6 +3139,8 @@ export class PaneView {
    */
   async showNativeMenu(x: number, y: number, extended: boolean, background = false): Promise<void> {
     if (this.isHome) return
+    // (Windows has no menu for items that are not files: the app's own shows instead)
+    if (this.inArchive) return background ? this.showArchiveBackgroundMenu(x, y) : this.showArchiveEntryMenu(x, y)
     let sel = this.selectedEntries
     // Windows' menu works on items of one folder (it resolves every name against the first item's folder): search
     // hits from several folders keep to the folder of the item under the cursor, like the property sheet does
@@ -2753,9 +3226,14 @@ export class PaneView {
         x.addEventListener('click', (e) => {
           e.stopPropagation()
           this.closeTab(Number(el.dataset['i']))
+          this.focus()
         })
         el.append(x)
-        el.addEventListener('click', () => this.switchTab(Number(el.dataset['i'])))
+        // (the keyboard goes to the list shown: a click left it on the page, and ↑↓ Enter Delete did nothing)
+        el.addEventListener('click', () => {
+          this.switchTab(Number(el.dataset['i']))
+          this.focus()
+        })
         // a tab can be dragged: along the strip to reorder it, or onto the other pane's strip to move it there
         el.draggable = true
         el.addEventListener('dragstart', (e) => {
@@ -2771,7 +3249,15 @@ export class PaneView {
         })
         if (tb.id === this.newTabId) {
           el.classList.add('tab-new')
-          el.addEventListener('animationend', () => el.classList.remove('tab-new'), { once: true })
+          el.addEventListener(
+            'animationend',
+            () => {
+              el.classList.remove('tab-new')
+              this.updateTabOverflow() // (it has its full width only now)
+              this.revealCurrentTab()
+            },
+            { once: true }
+          )
         }
         this.tabEls.set(tb.id, el)
       }
@@ -2779,15 +3265,19 @@ export class PaneView {
       tab.setAttribute('role', 'tab')
       tab.setAttribute('aria-selected', String(i === this.active))
       tab.dataset['i'] = String(i)
-      tab.title = tb.path
-      const label = tb.path.length <= 3 ? tb.path.slice(0, 2) : baseName(tb.path)
+      // a tab showing search results (or a flat / label list) says so, as Explorer's search tabs do: its name is the
+      // search, its icon a magnifier; a filtered one carries a mark — coming back to it, its files looked gone
+      const found = tb.search
+      tab.title = found ? `${found.query}\n${tb.path}` : tb.filter ? `${tb.path}\n${t('絞り込み: {text}', { text: tb.filter })}` : tb.path
+      tab.classList.toggle('filtered', !found && !!tb.filter)
+      const label = found ? found.query : tb.path.length <= 3 ? tb.path.slice(0, 2) : baseName(tb.path)
       const [ico, lbl] = [tab.children[0] as HTMLElement, tab.children[1] as HTMLElement]
       if (lbl.textContent !== label) lbl.textContent = label
       // the folder's own icon, as in Explorer (a drive, Downloads' arrow…); the home page has a house
-      const key = tb.path.toLowerCase()
+      const key = found ? 'search:' : tb.path.toLowerCase()
       if (ico.dataset['for'] !== key) {
         ico.dataset['for'] = key
-        ico.replaceChildren(isHomePath(tb.path) ? svg(ICON_HOME_TAB, 16) : iconEl(stubEntry(tb.path, true, 0, true), 16))
+        ico.replaceChildren(found ? svg(ICON.search, 16) : isHomePath(tb.path) ? svg(ICON_HOME_TAB, 16) : iconEl(stubEntry(tb.path, true, 0, true), 16))
       }
       els.push(tab)
     })
@@ -2797,21 +3287,21 @@ export class PaneView {
       this.tabEls.delete(id)
       // a closed tab narrows away (styles.css `tab-out`), then goes; it no longer counts for the order below
       el.classList.add('tab-leaving')
-      setTimeout(() => el.remove(), 240)
+      setTimeout(() => {
+        el.remove()
+        this.updateTabOverflow()
+      }, 240)
     }
-    if (!this.tabAdd) {
-      this.tabAdd = h('button', 'tab-add', { title: t('新しいタブ（ホーム）') + '  Ctrl+T' }, svg(ICON.plus, 12))
-      this.tabAdd.addEventListener('click', () => void this.openTab(HOME_PATH))
-    }
-    els.push(this.tabAdd)
     // put them in order, touching only what is out of place (a moved element would replay its entrance); tabs on
     // their way out stay where they are
-    let ref = this.tabBar.firstElementChild
+    let ref = this.tabStrip.firstElementChild
     for (const el of els) {
       while (ref && ref.classList.contains('tab-leaving')) ref = ref.nextElementSibling
       if (ref === el) ref = ref.nextElementSibling
-      else this.tabBar.insertBefore(el, ref)
+      else this.tabStrip.insertBefore(el, ref)
     }
+    this.updateTabOverflow()
+    this.revealCurrentTab()
   }
   /** files held over a tab: which one, and the timer that switches to it */
   private tabHover: { id: string; timer: ReturnType<typeof setTimeout> } | null = null
@@ -2887,7 +3377,7 @@ export class PaneView {
    * it, then shown to copy. An online-only file would be downloaded for it: asked first.
    */
   async computeHash(e: Entry | null = this.selectedEntries.length === 1 ? this.selectedEntries[0] : this.cursorEntry): Promise<void> {
-    if (!e || e.isDir) return
+    if (!e || e.isDir || this.readOnly()) return
     if (e.cloud === 1 && !(await confirm(t('クラウドにのみあるファイルです'), t('ハッシュを計算するにはダウンロードが必要です。続けますか？'), t('続ける')))) return
     const id = uid()
     const toast = new ProgressToast(t('SHA-256 を計算: {name}', { name: e.name }), () => void api.fs.cancel(id))
@@ -2919,20 +3409,21 @@ export class PaneView {
     const r = s.getBoundingClientRect()
     let names: string[]
     try {
-      names = await api.fs.subdirs(of)
+      names = await api.fs.subdirs(of, settings.showHidden)
     } catch (err) {
       await alert(t('フォルダーを開けませんでした'), (err as Error).message)
       return
     }
     if (!s.isConnected) return // the path changed meanwhile
     const cur = this.tab.path.toLowerCase()
-    const MAX = 400
+    // (typing a name's first letters jumps to it in the menu; past this many, the folder itself is the way in)
+    const MAX = 1000
     const items: MenuItem[] = names.slice(0, MAX).map((n) => {
       const p = joinPath(of, n)
       const onPath = cur === p.toLowerCase() || cur.startsWith(p.toLowerCase() + '\\')
       return { label: n, icon: G.open, checked: onPath || undefined, action: () => void this.navigate(p) }
     })
-    if (names.length > MAX) items.push({ label: t('…他 {n} 件', { n: names.length - MAX }), disabled: true })
+    if (names.length > MAX) items.push({ separator: true }, { label: t('ほか {n} 個 — このフォルダーを開く', { n: names.length - MAX }), icon: G.open, action: () => void this.navigate(of) })
     if (!items.length) items.push({ label: t('（フォルダーはありません）'), disabled: true })
     showMenu(r.left, r.bottom + 2, items)
   }
@@ -3032,6 +3523,23 @@ export class PaneView {
     this.renderStatus()
     this.host.cursorChanged(this)
   }
+  private hitsTimer: ReturnType<typeof setTimeout> | null = null
+  /**
+   * New search / flat-view hits: the list is filtered and sorted whole every time, so not for every batch (one every
+   * 150 ms or 200 items: 50,000 hits kept the page busy for half a minute) — at most every 250 ms, less often as the
+   * list grows.
+   */
+  private scheduleHitsRender(): void {
+    if (this.hitsTimer) return
+    const n = this.tab.search?.hits.length ?? 0
+    this.hitsTimer = setTimeout(() => this.renderHitsNow(), n > 20_000 ? 1000 : n > 5000 ? 500 : 250)
+  }
+  private renderHitsNow(): void {
+    if (this.hitsTimer) clearTimeout(this.hitsTimer)
+    this.hitsTimer = null
+    this.invalidateView()
+    this.renderList()
+  }
   /** Entry under the cursor (for the preview panel). */
   get cursorEntry(): Entry | null {
     return this.view[this.tab.cursor] ?? null
@@ -3066,15 +3574,23 @@ export class PaneView {
       const size = GRID_ICON[t.view]
       const thumb = h('div', 'thumb')
       thumb.append(iconEl(e, size.icon))
+      // a shortcut / link carries Explorer's arrow on its picture
+      if (isLinkLike(e)) thumb.classList.add('link')
       if (settings.checkboxes) row.append(h('span', 'chk'))
-      // 設定 → 機能 → サムネイル off: icons only (Explorer's 「常にアイコンを表示し、縮小版は表示しない」)
-      if (!e.isDir && feature('thumbnails')) {
+      // 設定 → 機能 → サムネイル off: icons only (Explorer's 「常にアイコンを表示し、縮小版は表示しない」). Folders too, as
+      // Windows 11 draws them (the folder with a look at what is inside) — not on a network share (it would read into
+      // every folder) and not links
+      const folderPeek = e.isDir && !e.isLink && !e.path.startsWith('\\\\')
+      // (an item inside an archive has no file of its own to make a picture of: its icon stays)
+      if ((!e.isDir || folderPeek) && !e.virt && feature('thumbnails')) {
         // fades in when it arrives later; one already cached shows at once (fading every row in again while
-        // scrolling flickers)
+        // scrolling flickers). Only the picture is swapped: the marks on its corners stay
         const put = (url: string, fade = true): void => {
           const img = h('img', fade ? 'thumb-img' : 'thumb-img instant', { alt: '', draggable: 'false' })
           img.src = url
-          thumb.replaceChildren(img)
+          if (FILM_EXTS.has(e.ext)) img.classList.add('film')
+          if (e.isDir) img.classList.add('dir') // (a folder's picture has its own shape: no frame)
+          thumb.firstElementChild?.replaceWith(img)
         }
         // arriving later: only if this row is still the one on screen (it is not registered yet while building)
         const later = (url: string): void => {
@@ -3091,11 +3607,14 @@ export class PaneView {
         }
       }
       const nm = h('div', 'name', {}, displayName(e))
-      this.cloudBadge(nm, e)
+      // OneDrive's state on the picture's corner, as Explorer draws it: after the name it fell on the third line of a
+      // long name, which the two-line name cuts off
+      this.cloudBadge(thumb, e)
       row.append(thumb, nm)
       return row
     }
-    const nameCell = h('div', 'col col-name', {}, iconEl(e), h('span', 'name', {}, displayName(e)))
+    const ic = iconEl(e)
+    const nameCell = h('div', 'col col-name', {}, isLinkLike(e) ? h('span', 'ico link', {}, ic) : ic, h('span', 'name', {}, displayName(e)))
     if (settings.checkboxes) nameCell.prepend(h('span', 'chk'))
     this.cloudBadge(nameCell, e)
     if (t.search && t.view === 'details') {
@@ -3134,6 +3653,23 @@ export class PaneView {
     into.append(b)
   }
 
+  /** 仮置き: a small mark after the name of an item that is in the tray (it said so nowhere in the list). */
+  private applyParked(row: HTMLElement, e: Entry): void {
+    const on = settings.tray.length > 0 && inTray(e.path)
+    let mark = row.querySelector<HTMLElement>('.parked')
+    if (!on) {
+      mark?.remove()
+      return
+    }
+    if (!mark) {
+      mark = h('span', 'parked', { title: t('仮置きに入っています') })
+      mark.append(svg(G.tray, 12))
+      // in the icon views on the picture's corner (the cell's height is fixed), else after the name
+      const thumb = row.querySelector('.thumb')
+      if (thumb) thumb.append(mark)
+      else row.querySelector('.name')?.after(mark)
+    }
+  }
   /** The カラーラベル dot at the start of the name (kept up to date on every render: a Map lookup per visible row). */
   private applyLabel(row: HTMLElement, e: Entry): void {
     const c = labelOf(e.path)
@@ -3200,6 +3736,7 @@ export class PaneView {
     tab.search.hits = hits
     tab.search.running = false
     tab.search.scanned = hits.length
+    void this.ensurePhotoDates(tab)
     if (tab === this.tab) {
       this.invalidateView()
       if (tab.cursor < 0 && hits.length) tab.cursor = 0
@@ -3221,7 +3758,7 @@ export class PaneView {
       const rowsTop = b.top + g.headH
       if (rowsTop + b.rows * cellH < y0 || b.top > y1) continue
       if (g.headH) {
-        heads.add(b.label)
+        heads.add(headKey(b))
         this.placeGroupHead(b, g)
       }
       const r0 = Math.max(0, Math.floor((y0 - rowsTop) / cellH))
@@ -3263,6 +3800,12 @@ export class PaneView {
         cursorShown = true
       } else if (row.id) row.removeAttribute('id')
       row.classList.toggle('hidden', e.hidden)
+      // waiting on the clipboard to be moved (Explorer draws cut items faded until they are pasted); NTFS-compressed /
+      // encrypted in color, when Explorer's option for it is on
+      row.classList.toggle('cut', isCut(e.path))
+      row.classList.toggle('compressed', system.compColor && (e.attr & 0x800) !== 0)
+      row.classList.toggle('encrypted', system.compColor && (e.attr & 0x4000) !== 0)
+      this.applyParked(row, e)
       const at = this.cellOf(g, i)
       row.style.transform = cols === 1 ? `translateY(${at.y}px)` : `translate(${at.x}px, ${at.y}px)`
       row.style.width = cols > 1 ? cellW + 'px' : ''
@@ -3290,14 +3833,15 @@ export class PaneView {
   private get cursorRowId(): string {
     return `pane${this.index}-cursor`
   }
-  /** グループで表示: header elements by group label, kept while on screen */
+  /** グループで表示: header elements by group (headKey), kept while on screen */
   private groupHeads = new Map<string, HTMLElement>()
   /** A group's header ("今日  12"), placed above its rows; clicking it selects the whole group (as in Explorer). */
   private placeGroupHead(b: Geometry['bands'][number], g: Geometry): void {
-    let el = this.groupHeads.get(b.label)
+    const key = headKey(b)
+    let el = this.groupHeads.get(key)
     if (!el) {
       el = h('div', 'group-head', { role: 'heading', 'aria-level': '3' }, h('span', 'gh-label', {}, b.label), h('span', 'gh-count', {}, ''))
-      this.groupHeads.set(b.label, el)
+      this.groupHeads.set(key, el)
       this.rows.append(el)
     }
     el.dataset['start'] = String(b.start)

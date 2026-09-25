@@ -56,6 +56,8 @@ export interface Prefs {
   // 操作
   /** ask before moving to the recycle bin (deleting for good always asks) */
   confirmTrash: boolean
+  /** a file a copy / move replaces goes to the recycle bin (on a fixed disk), and the undo brings it back */
+  binReplaced: boolean
   /** one click opens (Explorer's 「シングルクリックで開く」) */
   singleClick: boolean
   /** double-clicking the empty part of the list goes up a folder */
@@ -88,6 +90,7 @@ export const DEFAULT_PREFS: Prefs = {
   dateFormat: 'full',
   checkboxes: false,
   confirmTrash: true,
+  binReplaced: true,
   singleClick: false,
   dblClickUp: false,
   backspaceUp: false,
@@ -131,6 +134,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
     dateFormat: oneOf(s['dateFormat'], ['full', 'relative'], d.dateFormat),
     checkboxes: bool(s['checkboxes'], d.checkboxes),
     confirmTrash: bool(s['confirmTrash'], d.confirmTrash),
+    binReplaced: bool(s['binReplaced'], d.binReplaced),
     singleClick: bool(s['singleClick'], d.singleClick),
     dblClickUp: bool(s['dblClickUp'], d.dblClickUp),
     backspaceUp: bool(s['backspaceUp'], d.backspaceUp),

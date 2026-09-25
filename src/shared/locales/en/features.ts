@@ -275,13 +275,92 @@ export const features: Record<string, Phrase> = {
 
   // limits
   '空き {free} / {total}': (v) => `${v['free']} free of ${v['total']}`,
-  仮置きがいっぱいです: 'The tray is full',
-  '仮置きに入れられるのは {n} 件までです。': (v) => `The tray holds up to ${plural(v['n'] ?? '', 'item')}.`,
+  仮置きがいっぱいです: 'The Shelf is full',
+  '仮置きに入れられるのは {n} 件までです。': (v) => `The Shelf holds up to ${plural(v['n'] ?? '', 'item')}.`,
   これ以上ピン留めできません: 'Cannot pin any more folders',
   'ピン留めできるのは {n} 件までです。使わなくなったものを外してから追加してください。': (v) =>
     `Up to ${plural(v['n'] ?? '', 'folder')} can be pinned. Unpin ones you no longer use first.`,
   設定を保存しきれませんでした: 'Not everything could be saved',
   '保存できる量を超えたため、古いカラーラベルとフォルダーごとの表示方法の一部を保存していません。':
     'The storage is full: some of the oldest color labels and per-folder views were not saved.',
-  '保存できる量を超えたため、設定を保存できませんでした。': 'The storage is full: the settings could not be saved.'
+  '保存できる量を超えたため、設定を保存できませんでした。': 'The storage is full: the settings could not be saved.',
+
+  // tabs that do not fit, the filter, the navigation pane, the Shelf in the palette
+  左へスクロール: 'Scroll left',
+  右へスクロール: 'Scroll right',
+  すべてのタブ: 'All tabs',
+  右側のタブを閉じる: 'Close tabs to the right',
+  '絞り込み・検索を解除': 'Clear the filter or search',
+  '絞り込み: {text}': 'Filter: {text}',
+  'ほか {n} 個 — このフォルダーを開く': (v) => `${v['n']} more — open this folder`,
+  'ほか {n} 個のフォルダー…': (v) => `${plural(v['n'] ?? '', 'more folder')}…`,
+  'ほか {n} 件（入力して絞り込めます）': (v) => `${v['n']} more (type to narrow them down)`,
+  ファイルの場所を開く: 'Open file location',
+  フォルダーの場所を開く: 'Open folder location',
+  'ナビゲーション ウィンドウの幅（ダブルクリックで元に戻す）': 'Width of the navigation pane (double-click to reset)',
+  '1画面 / 2画面の切替': 'Switch between one pane and two',
+  '隠しファイルを表示 / 隠す': 'Show / hide hidden items',
+  仮置きをこのフォルダーへ移動: 'Move the Shelf into this folder',
+  仮置きをこのフォルダーへコピー: 'Copy the Shelf into this folder',
+  仮置きを空にする: 'Clear the Shelf',
+  仮置きに入っています: 'On the Shelf',
+  漢字: 'Kanji',
+  その他の文字: 'Other',
+
+  // 元に戻す right after an operation, and undoing it
+  '{name} をごみ箱に移動しました': (v) => `Moved ${v['name']} to the Recycle Bin`,
+  '{n} 個の項目をごみ箱に移動しました': (v) => `Moved ${plural(v['n'] ?? '', 'item')} to the Recycle Bin`,
+  '{name} を移動しました': (v) => `Moved ${v['name']}`,
+  '{n} 個の項目を移動しました': (v) => `Moved ${plural(v['n'] ?? '', 'item')}`,
+  '{name} をコピーしました': (v) => `Copied ${v['name']}`,
+  '{n} 個の項目をコピーしました': (v) => `Copied ${plural(v['n'] ?? '', 'item')}`,
+  '{n} 個の項目の名前を変更しました': (v) => `Renamed ${plural(v['n'] ?? '', 'item')}`,
+  '上書きされていた元のファイルのうち {n} 件は、ごみ箱から戻せませんでした': (v) =>
+    `${plural(v['n'] ?? '', 'replaced file')} could not come back from the Recycle Bin`,
+  途中までしか移動できなかったフォルダーは元に戻せません: "A folder that was moved only in part can't be moved back",
+  '途中までしか移動できなかった {n} 件は移動先に残しました': (v) => `${plural(v['n'] ?? '', 'folder')} moved only in part stayed where they went`,
+  '名前を変更した項目のうち {n} 件が見つかりません': (v) => `${plural(v['n'] ?? '', 'renamed item')} cannot be found`,
+
+  // copying and moving: room, file systems, the whole operation stopping
+  コピーできませんでした: "Couldn't copy",
+  移動できませんでした: "Couldn't move",
+  'コピー先の空き容量が足りません（必要: {need}、空き: {free}）': 'Not enough free space at the destination (needed: {need}, free: {free})',
+  'ファイルが大きすぎて、コピー先のファイル システム ({fs}) に置けません（上限 4 GB）': 'Too large for the destination’s file system ({fs}: 4 GB at most)',
+  'ディスクの空き容量が足りません（上書きでは、新しいファイルが書き終わるまで古いファイルも残すため、両方の容量が要ります）':
+    'Not enough free space (a replaced file stays until the new one is complete, so both need room)',
+  'ドライブやネットワークの共有そのものはコピー・移動できません: {name}': "A drive or a network share itself can't be copied or moved: {name}",
+  '今更新すると、コピー中・展開中のファイルが途中のまま残ります。操作を中止して更新しますか？':
+    'Updating now would leave the files being copied or extracted half-written. Stop the operations and update?',
+  中止して更新: 'Stop and update',
+  '{name}: 同じ名前のフォルダーがあるため展開しません': '{name}: not extracted — a folder of that name is there',
+  '安全に展開できない名前の項目が含まれているため、展開しません: {name}': 'Not extracted: it holds an item whose name cannot be extracted safely: {name}',
+
+  // 取り出す (a drive)
+  取り出す: 'Eject',
+  取り出せませんでした: "Couldn't eject",
+  ドライブを指定してください: 'Choose a drive',
+  補助プロセスが動いていないため取り出せません: "Can't eject: the helper process isn't running",
+  このドライブは取り出せません: "This drive can't be ejected",
+  'Windows が入っているドライブは取り出せません': "The drive Windows runs from can't be ejected",
+  ドライブが見つかりません: "The drive can't be found",
+
+  // archives opened as folders
+  '書庫の中は読み取り専用です。取り出すには「反対側へコピー」かコピー（Ctrl+C）を使ってください':
+    'The inside of an archive is read-only. To take items out, use Copy to other side or Copy (Ctrl+C)',
+  書庫と同じフォルダーに取り出す: 'Extract next to the archive',
+  すべて書庫と同じフォルダーに取り出す: 'Extract all next to the archive',
+  書庫のプロパティ: 'Archive properties',
+  '書庫の中の項目はドラッグできません。「反対側へコピー」（Shift+F5）かコピー（Ctrl+C）で取り出してください':
+    "Items inside an archive can't be dragged. Take them out with Copy to other side (Shift+F5) or Copy (Ctrl+C)",
+  パスワード付きの項目は展開できません: "Password-protected items can't be extracted",
+  '書庫の中の項目はコピーします（書庫はそのまま）': 'Items inside an archive are copied (the archive stays as it is)',
+  '取り出し: {n} 項目': (v) => `Taking out ${plural(v['n'] ?? '', 'item')}`,
+  書庫の中のフォルダーはピン留めできません: "A folder inside an archive can't be pinned",
+  圧縮後のサイズ: 'Compressed size',
+  書庫の中のフォルダーです: 'A folder inside an archive',
+  '書庫の中のファイルです。開くと一時フォルダーに取り出して開きます': 'A file inside an archive. Opening it takes it out into a temporary folder first',
+  '書庫から取り出しています…': 'Taking items out of the archive…',
+  書庫から取り出せませんでした: "Couldn't take it out of the archive",
+  '項目が多すぎるため（{n} 件）、フォルダーとしては開けません。展開してから開いてください': (v) =>
+    `Too many items (${v['n']}) to open it as a folder. Extract it first`
 }

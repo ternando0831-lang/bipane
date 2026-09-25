@@ -19,12 +19,24 @@ export function isIconView(v: ViewMode): boolean {
   return v === 'icons' || v === 'large'
 }
 
+/** How the list stood when its folder was left: scrolled this far, cursor on this item, these selected (by path, so a
+ *  folder whose contents changed meanwhile keeps what is still there). */
+export interface HistoryView {
+  scrollTop: number
+  cursor?: string
+  selected: string[]
+}
+
 export interface Tab {
   id: string
   path: string
   view: ViewMode
   history: string[]
   historyIndex: number
+  /** where the list stood at each step of `history` when it was left (戻る / 進む come back to it, as in Explorer) */
+  historyView?: Array<HistoryView | undefined>
+  /** 戻る / 進む: what the listing on its way puts back once it lands */
+  pendingView?: HistoryView
   entries: Entry[]
   error: string | null
   loading: boolean
@@ -59,6 +71,8 @@ export interface Tab {
   } | null
   /** 容量の内訳: sorted by the room each item takes, folders counted in the background */
   usage?: boolean
+  /** the folder shown is inside an archive (書庫をフォルダーのように): read-only; the archive file and the folder in it */
+  archive?: { file: string; inner: string } | null
   /** bumps on every load request; a response for an older request is dropped */
   loadSeq: number
   /** the next load picks the folder's own view (remembered, else guessed from its contents) */
@@ -121,16 +135,27 @@ export interface FolderSort {
   group?: GroupKey | null
 }
 const SORT_KEYS_ALL: SortKey[] = ['name', 'ext', 'size', 'mtime', 'birthtime', 'attrs', 'taken']
-/** How to sort / group `path` when it is opened: what the user last chose there, else by name and ungrouped
- *  (Explorer's default for a folder never touched). */
-export function sortForFolder(path: string): FolderSort {
-  return settings.folderSorts[path.toLowerCase()] ?? { key: 'name', asc: true, group: null }
+/** the Downloads folder (lower-cased; main.ts sets it at startup from Windows' known folders) */
+let downloadsDir = ''
+export function setDownloadsFolder(path: string | undefined): void {
+  downloadsDir = (path ?? '').toLowerCase()
 }
-/** Remember the user's sort / grouping for this folder (the default — by name, ungrouped — is not kept). */
+/** A folder never touched: by name, ungrouped — except Downloads, newest first under date headers (Explorer's default
+ *  there: what came in last is on top). */
+function defaultSort(key: string): FolderSort {
+  return downloadsDir && key === downloadsDir ? { key: 'mtime', asc: false, group: 'mtime' } : { key: 'name', asc: true, group: null }
+}
+/** How to sort / group `path` when it is opened: what the user last chose there, else the folder's default. */
+export function sortForFolder(path: string): FolderSort {
+  const k = path.toLowerCase()
+  return settings.folderSorts[k] ?? defaultSort(k)
+}
+/** Remember the user's sort / grouping for this folder (the folder's default is not kept). */
 export function rememberFolderSort(path: string, key: SortKey, asc: boolean, group: GroupKey | null): void {
   const k = path.toLowerCase()
   delete settings.folderSorts[k]
-  if (key !== 'name' || !asc || group) settings.folderSorts[k] = group ? { key, asc, group } : { key, asc }
+  const d = defaultSort(k)
+  if (key !== d.key || asc !== d.asc || (group ?? null) !== (d.group ?? null)) settings.folderSorts[k] = group ? { key, asc, group } : { key, asc }
   const keys = Object.keys(settings.folderSorts)
   for (let i = 0; i < keys.length - FOLDER_VIEWS_MAX; i++) delete settings.folderSorts[keys[i]]
 }
@@ -224,8 +249,9 @@ export function prefsSnapshot(): Prefs {
   for (const k of PREF_KEYS) out[k] = settings[k]
   return JSON.parse(JSON.stringify(out)) as Prefs
 }
-/** Explorer's own choice (read at start; `extensions: 'auto'` follows it) */
-export const system = { hideExtensions: false }
+/** Explorer's own display options, read from Windows at start-up: extensions hidden (`extensions: 'auto'` follows it),
+ *  NTFS compressed / encrypted files in color */
+export const system = { hideExtensions: false, compColor: false }
 /** Whether names are shown without their extension (the name itself never changes). */
 export function hideExtensions(): boolean {
   return settings.extensions === 'hide' || (settings.extensions === 'auto' && system.hideExtensions)
@@ -300,10 +326,24 @@ export function remapPaths(map: PathMap): void {
   }
   settings.tray = dedupe(settings.tray.map(map))
   settings.recent = dedupe(settings.recent.map(map))
+  const tail = (p: string): string => p.replace(/\\+$/, '').split('\\').pop() ?? p
   settings.favorites = settings.favorites.map((f) => {
     const p = map(f.path)
-    return p === f.path ? f : { ...f, path: p }
+    if (p === f.path) return f
+    // a pin still called after its folder takes the folder's new name (one the user named keeps theirs)
+    return { ...f, path: p, name: f.name === tail(f.path) ? tail(p) : f.name }
   })
+  // a folder's remembered view and sort go with it (renamed, it opened with the defaults again)
+  const rekey = <T>(rec: Record<string, T>): void => {
+    for (const [k, v] of Object.entries(rec)) {
+      const to = map(k).toLowerCase()
+      if (to === k) continue
+      delete rec[k]
+      rec[to] = v
+    }
+  }
+  rekey(settings.folderViews)
+  rekey(settings.folderSorts)
   remapLabels(map)
   remapWorkspaces(map)
 }
@@ -317,6 +357,8 @@ export interface PersistedState extends Partial<Prefs> {
   panes: Array<{ tabs: PersistedTab[]; active: number }>
   activePane: number
   splitRatio: number
+  /** the navigation pane's width (px) */
+  sideWidth?: number
   single?: boolean
   preview?: boolean
   columns?: ColumnSettings
@@ -385,6 +427,7 @@ export function loadPersisted(): PersistedState | null {
       panes,
       activePane: s.activePane === 1 ? 1 : 0,
       splitRatio: typeof s.splitRatio === 'number' && Number.isFinite(s.splitRatio) ? s.splitRatio : 0.5,
+      sideWidth: typeof s.sideWidth === 'number' && Number.isFinite(s.sideWidth) ? s.sideWidth : undefined,
       single: !!s.single,
       preview: !!s.preview,
       columns: sanitizeColumns(s.columns),

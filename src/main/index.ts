@@ -2,12 +2,12 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, sc
 import { existsSync, promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { execFile } from 'node:child_process'
 import { resolveLang, setLang, t } from '@shared/i18n'
 import { FEEDBACK_EMAIL, type FeedbackKind } from '@shared/app-info'
-import type { IconRequest, NativeMenuRequest, NativeMenuResult, OpRequest, SearchRequest, StatInfo, ThumbRequest } from '@shared/types'
-import { cloudStates, listDir, listDrives, listSubdirs, quickPlaces, recentFiles, describeError } from './listing'
+import type { DirListing, IconRequest, NativeMenuRequest, NativeMenuResult, OpRequest, SearchRequest, StatInfo, ThumbRequest } from '@shared/types'
+import { cloudStates, forgetDrives, listDir, listDrives, listSubdirs, quickPlaces, recentFiles, describeError } from './listing'
 import {
   cancelOp,
   cancelWritingJobs,
@@ -18,13 +18,15 @@ import {
   releaseWatches,
   removePaths,
   runOp,
+  setArchiveStager,
   setWatchForeground,
   trashPaths,
   unwatchDir,
   watchDir,
   writingJobs
 } from './fsops'
-import { createFromTemplate, hashFile, newFileTypes, photoDates, restoreTrash } from './fileextras'
+import { archiveSources, archiveStat, archiveSubdirs, clipFolder, dropTrees, listArchive, stageArchiveItems, sweepTemp, takeOutToOpen } from './archivefs'
+import { createFromTemplate, hashFile, newFileTypes, photoDates, photoDatesCancel, restoreTrash } from './fileextras'
 import { cancelSearch, everythingStatus, startSearch } from './search'
 import { cancelThumbs, getIconDataUrl, getThumb } from './icons'
 import * as shellhost from './shellhost'
@@ -32,10 +34,10 @@ import * as shellx from './shellx'
 import * as inspect from './inspect'
 import { loadWindowState, trackWindowState } from './winstate'
 import { dirSize } from './dirsize'
-import { listZip, readZipParts, unzip, zipEntries, zipPaths } from './archive'
+import { listZip, readZipParts, unzip, zipEntries, zipNeeds7z, zipPaths } from './archive'
 import { entries7z, extract7z, list7z } from './sevenzip'
 import { SEVEN_ZIP_EXTS } from '@shared/archives'
-import { isDefaultFileManager, repairDefaultFileManager, setDefaultFileManager } from './defaultfm'
+import { isDefaultFileManager, isWinE, repairDefaultFileManager, setDefaultFileManager, setWinE } from './defaultfm'
 import { checkForUpdates, initUpdates, installUpdate, updateState } from './updater'
 
 let win: BrowserWindow | null = null
@@ -161,6 +163,20 @@ function createWindow(): void {
     // the settings window belongs to the main one: it would otherwise keep the app running on its own
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close()
   })
+  // a USB stick, a card or a disc comes or goes: the drive list is asked again now instead of at the next minute's
+  // poll. WM_DEVICECHANGE with DBT_DEVICEARRIVAL / DBT_DEVICEREMOVECOMPLETE (volumes are announced to every top-level
+  // window); several come at once for one device
+  let driveTimer: NodeJS.Timeout | null = null
+  win.hookWindowMessage(0x219, (wParam) => {
+    const ev = wParam.length >= 4 ? wParam.readUInt32LE(0) : 0
+    if (ev !== 0x8000 && ev !== 0x8004) return
+    if (driveTimer) clearTimeout(driveTimer)
+    driveTimer = setTimeout(() => {
+      driveTimer = null
+      forgetDrives()
+      if (win && !win.isDestroyed()) win.webContents.send('fs:drivesChanged')
+    }, 400)
+  })
   // folder watches hold handles that block renaming / ejecting what they are under: only while in front (fsops.ts)
   win.on('focus', () => setWatchForeground(true))
   win.on('blur', () => setWatchForeground(false))
@@ -194,7 +210,11 @@ function createWindow(): void {
   })
   // a reload (dev) loses the renderer's watch refcounts; start clean
   win.webContents.on('did-start-navigation', (details) => {
-    if (details.isMainFrame) closeAllWatchers()
+    if (!details.isMainFrame) return
+    closeAllWatchers()
+    // (and what it said it was doing: that page is gone)
+    for (const off of pageBusy.values()) off()
+    pageBusy.clear()
   })
 
   if (process.env['ELECTRON_RENDERER_URL']) {
@@ -206,6 +226,8 @@ function createWindow(): void {
 
 /** Set once the user chose to stop the file operations still running and close. */
 let closeAnyway = false
+/** page-side changes under way (fs:busy): id → unregister */
+const pageBusy = new Map<string, () => void>()
 let askingToClose = false
 async function confirmCloseDuringJobs(): Promise<void> {
   if (askingToClose || !win || win.isDestroyed()) return
@@ -231,6 +253,29 @@ async function confirmCloseDuringJobs(): Promise<void> {
   }
 }
 
+/**
+ * 再起動して更新: the installer is started first and ends this app's processes after a moment, whatever they are doing
+ * — a copy or an extraction half-way was left behind half-written. Asked like closing is, and stopped cleanly first.
+ */
+async function installUpdateWhenIdle(): Promise<void> {
+  if (writingJobs() && win && !win.isDestroyed()) {
+    const r = await dialog.showMessageBox(win, {
+      type: 'warning',
+      title: 'Explore Me',
+      message: t('ファイルの操作が終わっていません'),
+      detail: t('今更新すると、コピー中・展開中のファイルが途中のまま残ります。操作を中止して更新しますか？'),
+      buttons: [t('終わるまで待つ'), t('中止して更新')],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    })
+    if (r.response !== 1) return
+    await cancelWritingJobs(15_000)
+    closeAnyway = true
+  }
+  installUpdate()
+}
+
 // ---- 設定 window ----
 // Its own window (Windows 11 Settings style: categories on the left). The preferences stay the main window's: it
 // publishes snapshots here (prefsCache, forwarded to this window) and applies the changes this window sends.
@@ -245,11 +290,12 @@ function openSettingsWindow(section: string): void {
     return
   }
   const colors = nativeTheme.shouldUseDarkColors ? THEME.dark : THEME.light
-  const width = 940
-  const height = 680
-  // centred over the main window, kept on its display
+  // centred over the main window, kept on its display — and no bigger than it: 680 tall ran under the taskbar of a
+  // 1366×768 screen at 125% (566 to use), and it cannot be maximized
   const over = win && !win.isDestroyed() ? win.getBounds() : screen.getPrimaryDisplay().workArea
   const area = screen.getDisplayMatching(over).workArea
+  const width = Math.min(940, area.width - 24)
+  const height = Math.min(680, area.height - 24)
   const clamp = (v: number, lo: number, hi: number): number => Math.round(Math.max(lo, Math.min(v, hi)))
   const sw = new BrowserWindow({
     x: clamp(over.x + (over.width - width) / 2, area.x, area.x + area.width - width),
@@ -309,19 +355,31 @@ function allWindows(): BrowserWindow[] {
   return [win, settingsWin].filter((w): w is BrowserWindow => !!w && !w.isDestroyed())
 }
 
+/** the order of folder names in the tree and the breadcrumb's › menu */
+const SUBDIR_ORDER = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' })
+
 /**
  * Only the app's own page may drive the IPC: its top frame, loaded from the app's files (or the dev server).
  * Anything else that ends up in the window — the PDF viewer's frame, a page navigated to by mistake — gets
  * nothing, so content being previewed can never reach the file operations or "open".
+ *
+ * The page is compared as a file path: as URLs the two sides are escaped differently — Node's pathToFileURL writes
+ * "[" as %5B (and ~ %) where Chromium leaves it — and an install folder such as "Apps [x64]" blocked every call (a
+ * window that never got past 読み込み中…).
  */
-const RENDERER_ROOT = pathToFileURL(path.join(__dirname, '../renderer/')).href.toLowerCase()
+const RENDERER_DIR = path.resolve(__dirname, '../renderer').toLowerCase() + path.sep
 function trusted(e: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
   const f = e.senderFrame
   if (!f || f.parent) return false
   const url = f.url.toLowerCase()
   const dev = process.env['ELECTRON_RENDERER_URL']
   if (dev && !app.isPackaged && url.startsWith(dev.toLowerCase())) return true
-  return url.startsWith(RENDERER_ROOT)
+  if (!url.startsWith('file:')) return false
+  try {
+    return path.resolve(fileURLToPath(f.url)).toLowerCase().startsWith(RENDERER_DIR)
+  } catch {
+    return false // not a local file URL (file://server/…)
+  }
 }
 const ipc = {
   handle(channel: string, fn: (e: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown): void {
@@ -347,14 +405,35 @@ function wrap<T extends unknown[], R>(fn: (...args: T) => Promise<R> | R) {
   }
 }
 
+/** A folder's listing — or, when the path is not a folder, the folder inside an archive it names (書庫をフォルダーのように:
+ *  only a failed listing looks for one, so ordinary folders pay nothing). */
+async function listAny(p: string): Promise<DirListing> {
+  const r = await listDir(p)
+  if (!r.error || r.denied) return r
+  return (await listArchive(p).catch(() => null)) ?? r
+}
+
 function registerIpc(): void {
+  // items inside an archive are taken out by the copy engine (fsops.ts) through archivefs.ts
+  setArchiveStager({ which: archiveSources, stage: stageArchiveItems })
   // ---- fs ----
-  ipc.handle('fs:list', wrap((p: string) => listDir(p)))
+  ipc.handle('fs:list', wrap((p: string) => listAny(p)))
   ipc.handle('fs:drives', wrap(() => listDrives()))
   ipc.handle('fs:places', wrap(() => quickPlaces()))
   ipc.handle(
     'fs:subdirs',
-    wrap(async (d: string) => (await listSubdirs(d)).sort((a, b) => a.localeCompare(b, 'ja', { numeric: true, sensitivity: 'base' })))
+    // (one collator for the sort: localeCompare with options made one per comparison — slow for WinSxS's 24,000)
+    wrap(async (d: string, showHidden?: boolean) => {
+      let names: string[]
+      try {
+        names = await listSubdirs(d, showHidden === true)
+      } catch (err) {
+        const inArchive = await archiveSubdirs(d).catch(() => null)
+        if (!inArchive) throw err
+        names = inArchive
+      }
+      return names.sort(SUBDIR_ORDER.compare)
+    })
   )
   ipc.handle('fs:recentFiles', wrap((n: number) => recentFiles(n)))
   ipc.handle(
@@ -384,7 +463,7 @@ function registerIpc(): void {
     wrap(async (dir: string) => {
       // the same listing as the panes (the helper's attributes): hidden follows the hidden attribute, and
       // protected OS files never show, as in the list
-      const r = await listDir(dir)
+      const r = await listAny(dir)
       if (r.error) throw new Error(r.error)
       return r.entries
         .filter((e) => !e.system)
@@ -424,7 +503,10 @@ function registerIpc(): void {
         return { path: full, kind: st.isDirectory() ? 'dir' : 'file' }
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code
-        return { path: full, kind: code === 'EPERM' || code === 'EACCES' ? 'denied' : 'missing' }
+        if (code === 'EPERM' || code === 'EACCES') return { path: full, kind: 'denied' }
+        // a folder or a file inside an archive (a.zip\docs)
+        const inArchive = await archiveStat(full)
+        return inArchive ? { path: full, kind: inArchive.isDir ? 'dir' : 'file', virt: true } : { path: full, kind: 'missing' }
       }
     })
   )
@@ -469,16 +551,25 @@ function registerIpc(): void {
     })
   )
   ipc.handle('fs:trash', wrap((paths: string[]) => trashPaths(paths)))
-  ipc.handle('fs:restoreTrash', wrap((items: Array<{ path: string; since: number }>) => restoreTrash(items)))
+  ipc.handle('fs:restoreTrash', wrap((items: Array<{ path: string; since: number; until?: number }>) => restoreTrash(items)))
   ipc.handle('fs:remove', wrap((paths: string[]) => removePaths(paths)))
-  ipc.handle('fs:checkConflicts', wrap((s: string[], d: string) => checkConflicts(s, d)))
+  ipc.handle('fs:checkConflicts', wrap((s: string[], d: string) => checkConflicts(s, d, archiveStat)))
   ipc.handle('fs:cloud', wrap((ps: string[]) => cloudStates(Array.isArray(ps) ? ps.filter((p) => typeof p === 'string') : [])))
   ipc.handle('fs:hash', wrap((req: { id: string; path: string }) => hashFile(req)))
   ipc.handle('fs:newFileTypes', () => newFileTypes())
   ipc.handle('fs:createFromTemplate', wrap((ext: string, p: string) => createFromTemplate(ext, p)))
-  ipc.handle('fs:photoDates', wrap((ps: string[]) => photoDates(ps)))
+  ipc.handle('fs:photoDates', wrap((ps: string[], key?: string) => photoDates(ps, key)))
+  ipc.handle('fs:photoDatesCancel', wrap((keys: string[]) => photoDatesCancel(keys)))
   ipc.handle('fs:run', (e, req: OpRequest) => runOp(req, e.sender))
   ipc.handle('fs:cancel', wrap((id: string) => cancelOp(id)))
+  // a change the page makes in several steps (renames through temporary names): counted as writing, so closing asks
+  // first — closed half-way, items were left under their temporary ".__tmp_" names
+  ipc.on('fs:busy', (_e, id: unknown, on: unknown) => {
+    if (typeof id !== 'string' || !id) return
+    pageBusy.get(id)?.()
+    pageBusy.delete(id)
+    if (on === true) pageBusy.set(id, registerJob('page:' + id, () => undefined, true))
+  })
   ipc.handle('fs:dirSize', (e, req: { id: string; path: string }) => {
     void dirSize(req, e.sender)
   })
@@ -501,8 +592,8 @@ function registerIpc(): void {
   ipc.handle('inspect:details', (_e, req: { key: string; path: string }) => inspect.details(req))
   ipc.handle('inspect:image', (_e, req: { key: string; path: string; px: number }) => inspect.image(req))
   ipc.handle('inspect:imageExts', () => inspect.imageExts())
-  ipc.handle('inspect:exe', (_e, p: string) => inspect.exe(p))
-  ipc.handle('inspect:certs', (_e, p: string) => inspect.certs(p))
+  ipc.handle('inspect:exe', (_e, req: { key: string; path: string }) => inspect.exe(req))
+  ipc.handle('inspect:certs', (_e, req: { key: string; path: string }) => inspect.certs(req))
   ipc.handle('inspect:shortcut', (_e, p: string) => inspect.shortcut(p))
   ipc.handle('inspect:bytes', wrap((p: string, n: number) => inspect.bytes(p, n)))
 
@@ -513,6 +604,8 @@ function registerIpc(): void {
   ipc.handle('shell:codeEditor', () => shellx.codeEditor())
   ipc.handle('shell:openInCode', wrap((p: string) => shellx.openInCode(p)))
   ipc.handle('shell:openWith', wrap((p: string) => shellx.openWith(p)))
+  ipc.handle('shell:canEject', wrap((root: string) => shellx.canEject(root)))
+  ipc.handle('shell:eject', wrap((root: string) => shellx.eject(root)))
   ipc.handle('shell:showInExplorer', wrap((p: string) => shellx.showInExplorer(p)))
   ipc.handle('shell:properties', wrap((ps: string[]) => shellx.showProperties(ps)))
   ipc.handle('shell:openTerminal', wrap((d: string) => shellx.openTerminal(d)))
@@ -571,6 +664,20 @@ function registerIpc(): void {
         )
       })
   )
+  // Explorer's 「暗号化または圧縮された NTFS ファイルをカラーで表示する」 (ShowCompColor), the same way
+  ipc.handle(
+    'win:compColor',
+    () =>
+      new Promise<boolean>((resolve) => {
+        execFile(
+          path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'reg.exe'),
+          ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced', '/v', 'ShowCompColor'],
+          { windowsHide: true, timeout: 3000 },
+          // no value at all means Windows' default, which shows them in color
+          (err, out) => resolve(err ? true : /ShowCompColor\s+REG_DWORD\s+0x0*1\b/i.test(String(out)))
+        )
+      })
+  )
   // the user's Windows accent color (Settings → 個人用設定 → 色), as #rrggbb
   ipc.handle('win:accent', () => '#' + systemPreferences.getAccentColor().slice(0, 6))
   systemPreferences.on('accent-color-changed', (_e, c: string) => {
@@ -588,7 +695,9 @@ function registerIpc(): void {
   })
   ipc.handle('archive:list', wrap((z: string) => (isZip(z) ? listZip(z) : list7z(z))))
   ipc.handle('archive:unzip', (e, req: { id: string; zip: string; destDir: string; overwrite: boolean }) => {
-    void (isZip(req.zip) ? unzip(req, e.sender) : extract7z(req, e.sender))
+    const zip = isZip(req.zip)
+    // a zip compressed with a method yauzl does not read (Deflate64, BZip2, LZMA…) goes to 7-Zip
+    void (zip ? zipNeeds7z(req.zip) : Promise.resolve(true)).then((use7z) => (use7z ? extract7z(req, e.sender) : unzip(req, e.sender)))
   })
   // the preview's look inside: 7-Zip for its formats, yauzl for zip and the formats built on it (jar, apk, docx…)
   ipc.handle(
@@ -611,6 +720,9 @@ function registerIpc(): void {
     })
   )
   ipc.handle('archive:readParts', wrap((p: string, names: string[], n: number) => readZipParts(p, names, n)))
+  // 書庫をフォルダーのように: an item taken out to be opened (its real path comes back), a folder for Ctrl+C's
+  ipc.handle('archive:openItem', wrap((p: string) => takeOutToOpen(p)))
+  ipc.handle('archive:clipFolder', wrap(() => clipFolder()))
 
   // ---- app ----
   let repaired = false
@@ -629,9 +741,11 @@ function registerIpc(): void {
   ipc.handle('app:version', () => app.getVersion())
   ipc.handle('app:isDefaultFileManager', () => isDefaultFileManager().catch(() => false))
   ipc.handle('app:setDefaultFileManager', wrap((on: boolean) => setDefaultFileManager(on === true)))
+  ipc.handle('app:isWinE', () => isWinE().catch(() => false))
+  ipc.handle('app:setWinE', wrap((on: boolean) => setWinE(on === true)))
   ipc.handle('app:updateState', () => updateState())
   ipc.handle('app:checkForUpdates', () => checkForUpdates())
-  ipc.on('app:installUpdate', () => installUpdate())
+  ipc.on('app:installUpdate', () => void installUpdateWhenIdle())
   ipc.handle(
     'app:composeFeedback',
     wrap(async (req: { kind?: unknown; text?: unknown; includeInfo?: unknown }) => {
@@ -657,14 +771,28 @@ function registerIpc(): void {
   const fromMain = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean => !!win && !win.isDestroyed() && e.sender === win.webContents
   const fromSettings = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean =>
     !!settingsWin && !settingsWin.isDestroyed() && e.sender === settingsWin.webContents
+  /** Changes passed on to the main window and not yet seen in what it publishes: a page that was reloading when one
+   *  came (a language switch) never got it, and its first publish put the old value back in the settings window. */
+  let unconfirmed: Record<string, unknown> = {}
   ipc.on('prefs:publish', (e, prefs: unknown) => {
     if (!fromMain(e)) return
     prefsCache = prefs
+    const now = (prefs && typeof prefs === 'object' ? prefs : {}) as Record<string, unknown>
+    const lost: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(unconfirmed)) if (JSON.stringify(now[k]) !== JSON.stringify(v)) lost[k] = v
+    unconfirmed = {}
+    if (Object.keys(lost).length && win && !win.isDestroyed()) {
+      // once more (it publishes again when applied); the stale state is not shown meanwhile
+      win.webContents.send('prefs:apply', lost)
+      return
+    }
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('prefs:state', prefs)
   })
   ipc.handle('prefs:get', () => prefsCache)
   ipc.on('prefs:set', (e, patch: unknown) => {
-    if (fromSettings(e) && win && !win.isDestroyed()) win.webContents.send('prefs:apply', patch)
+    if (!fromSettings(e) || !win || win.isDestroyed()) return
+    if (patch && typeof patch === 'object') Object.assign(unconfirmed, patch)
+    win.webContents.send('prefs:apply', patch)
   })
   ipc.on('prefs:openWindow', (_e, section: unknown) => openSettingsWindow(typeof section === 'string' ? section.slice(0, 40) : ''))
   ipc.handle('prefs:pickFolder', async (e) => {
@@ -770,7 +898,8 @@ if (!primary) {
   app.quit()
 } else {
   app.on('second-instance', (_e, argv, cwd) => {
-    const p = pathFromArgv(argv, cwd)
+    // Win+E (defaultfm.ts): no folder, a new tab on the home page — as it opens a new window in Explorer
+    const p = pathFromArgv(argv, cwd) ?? (argv.includes('--new-tab') ? 'home:' : null)
     if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore()
       win.focus()
@@ -803,6 +932,10 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+  // what earlier runs took out of archives (to open, to copy) and did not get to remove
+  setTimeout(() => void sweepTemp(), 10_000)
 })
 
 app.on('window-all-closed', () => app.quit())
+// the tarballs unwrapped to show them as folders can be big: not left behind in %TEMP%
+app.on('will-quit', () => dropTrees())

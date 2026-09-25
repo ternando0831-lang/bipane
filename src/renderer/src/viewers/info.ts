@@ -24,7 +24,7 @@ const SIGNATURE: Record<string, () => string> = {
 
 export async function exe(ctx: ViewCtx): Promise<void> {
   bigIcon(ctx)
-  const info = await api.inspect.exe(ctx.e.path)
+  const info = await api.inspect.exe({ key: ctx.key('exe'), path: ctx.e.path })
   if (!ctx.alive() || !info) return
   const v = info.version
   if (v?.description) ctx.row(t('説明'), v.description, 'System.FileDescription')
@@ -51,7 +51,7 @@ export async function exe(ctx: ViewCtx): Promise<void> {
 }
 
 export async function cert(ctx: ViewCtx): Promise<boolean> {
-  const r = await api.inspect.certs(ctx.e.path)
+  const r = await api.inspect.certs({ key: ctx.key('certs'), path: ctx.e.path })
   if (!ctx.alive()) return true
   if (!r || !r.certs.length) return false // not a certificate after all (a .pem with only a key): shown as text
   const page = el('div', 'pv-doc pv-page pv-certs')
@@ -95,7 +95,14 @@ export async function internetShortcut(ctx: ViewCtx): Promise<void> {
   let url = ''
   try {
     const r = await api.fs.readHead(ctx.e.path, 64 * 1024)
-    url = /^\s*URL\s*=\s*(.+?)\s*$/im.exec(r.text)?.[1] ?? ''
+    // line by line: `^\s*URL\s*=\s*(.+?)\s*$` over the whole text split long runs of spaces every way (quadratic)
+    for (const line of r.text.split(/\r?\n/)) {
+      const m = /^\s*URL\s*=/i.exec(line)
+      if (m) {
+        url = line.slice(m[0].length).trim()
+        break
+      }
+    }
   } catch {
     /* unreadable */
   }

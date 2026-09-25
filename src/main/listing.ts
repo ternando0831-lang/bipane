@@ -1,4 +1,4 @@
-import { promises as fs, Dirent } from 'node:fs'
+import { promises as fs, Dirent, type Stats } from 'node:fs'
 import path from 'node:path'
 import { app, shell } from 'electron'
 import { execFile } from 'node:child_process'
@@ -210,11 +210,13 @@ export async function listDir(dir: string): Promise<DirListing> {
 }
 
 /** Folder names only (folder tree, path completion). */
-export async function listSubdirs(dir: string): Promise<string[]> {
+/** The folders in `dir` (the tree, the breadcrumb's › menu). `showHidden`: hidden ones too, as the list shows them
+ *  then — but never hidden + system ones (protected OS folders), as in Explorer. */
+export async function listSubdirs(dir: string, showHidden = false): Promise<string[]> {
   if (host.available()) {
     try {
       const r = await host.call<{ entries: Array<[string, number, number, number, number, number]> }>('list', { path: dir, dirsOnly: true }, 30_000)
-      return r.entries.filter((e) => !(e[1] & A_HIDDEN)).map((e) => e[0])
+      return r.entries.filter((e) => !(e[1] & A_HIDDEN) || (showHidden && !(e[1] & A_SYSTEM))).map((e) => e[0])
     } catch (err) {
       if (!host.isHostFailure(err)) throw err
     }
@@ -312,16 +314,35 @@ function driveTypeLabel(type: number): string {
 }
 
 let driveCache: { at: number; drives: DriveInfo[] } | null = null
+/** drive root ("C:\") → GetDriveType (2 removable, 3 fixed, 4 network…), from the last listing */
+const driveTypes = new Map<string, number>()
+
+/** `p` is on a fixed disk: the kind whose recycle bin keeps what is deleted (a USB stick or a network share deletes
+ *  outright). Not known (no helper): false. */
+export async function isFixedDrive(p: string): Promise<boolean> {
+  const m = /^([A-Za-z]):/.exec(p)
+  if (!m) return false
+  const root = m[1].toUpperCase() + ':\\'
+  if (!driveTypes.has(root)) await listDrives().catch(() => undefined)
+  return driveTypes.get(root) === 3
+}
+
+/** A drive came or went (WM_DEVICECHANGE): the next listing asks Windows again. */
+export function forgetDrives(): void {
+  driveCache = null
+}
 
 export async function listDrives(): Promise<DriveInfo[]> {
   if (driveCache && Date.now() - driveCache.at < 15_000) return driveCache.drives
   if (host.available()) {
     try {
       const r = await host.call<Array<{ path: string; type: number; label: string; total: number; free: number; ready: boolean }>>('drives', {}, 20_000)
+      driveTypes.clear()
+      for (const d of r) driveTypes.set(d.path.toUpperCase(), Number(d.type))
       // empty card readers / optical drives without media are not worth a row
       const drives = r
         .filter((d) => d.ready || d.type === 4)
-        .map((d) => ({ path: d.path, label: d.label || driveTypeLabel(d.type), total: d.total, free: d.free }))
+        .map((d) => ({ path: d.path, label: d.label || driveTypeLabel(d.type), total: d.total, free: d.free, type: Number(d.type) }))
       driveCache = { at: Date.now(), drives }
       return drives
     } catch (err) {
@@ -343,7 +364,7 @@ export async function listDrives(): Promise<DriveInfo[]> {
     )
   ).filter((p): p is string => !!p)
 
-  const info = new Map<string, { label: string; total: number; free: number }>()
+  const info = new Map<string, { label: string; total: number; free: number; type: number }>()
   try {
     const json = await runPowerShell(
       "Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID,VolumeName,Size,FreeSpace,DriveType | ConvertTo-Json -Compress"
@@ -354,7 +375,8 @@ export async function listDrives(): Promise<DriveInfo[]> {
       info.set(`${d.DeviceID}\\`, {
         label: d.VolumeName || driveTypeLabel(Number(d.DriveType)),
         total: Number(d.Size) || 0,
-        free: Number(d.FreeSpace) || 0
+        free: Number(d.FreeSpace) || 0,
+        type: Number(d.DriveType) || 0
       })
     }
   } catch {
@@ -362,8 +384,10 @@ export async function listDrives(): Promise<DriveInfo[]> {
   }
   const drives = present.map((p) => {
     const i = info.get(p)
-    return { path: p, label: i?.label || t('ローカル ディスク'), total: i?.total ?? 0, free: i?.free ?? 0 }
+    return { path: p, label: i?.label || t('ローカル ディスク'), total: i?.total ?? 0, free: i?.free ?? 0, ...(i?.type ? { type: i.type } : {}) }
   })
+  driveTypes.clear()
+  for (const d of drives) if (d.type) driveTypes.set(d.path.toUpperCase(), d.type)
   driveCache = { at: Date.now(), drives }
   return drives
 }
@@ -409,6 +433,9 @@ export async function recentFiles(limit: number): Promise<RecentFile[]> {
   const ordered = stamped.filter((x): x is { name: string; at: number } => !!x).sort((a, b) => b.at - a.at)
   const out: RecentFile[] = []
   const seen = new Set<string>()
+  // a mapped network drive that is not connected takes ~20 s to fail each stat: 1.5 s per drive, then its other items
+  // are left out of this listing (the home page waited for every one of them in turn)
+  const slow = new Set<string>()
   for (const s of ordered) {
     if (out.length >= limit) break
     let target: string
@@ -418,16 +445,30 @@ export async function recentFiles(limit: number): Promise<RecentFile[]> {
       continue
     }
     if (!target || !/^[A-Za-z]:\\/.test(target) || seen.has(target.toLowerCase())) continue
-    try {
-      const st = await fs.stat(target)
-      seen.add(target.toLowerCase())
-      const isDir = st.isDirectory()
-      out.push({ name: path.basename(target), path: target, isDir, at: s.at, ext: isDir ? '' : path.extname(target).toLowerCase() })
-    } catch {
-      /* target gone */
+    const drive = target.slice(0, 2).toLowerCase()
+    if (slow.has(drive)) continue
+    const st = await statWithin(target, 1500)
+    if (st === 'slow') {
+      slow.add(drive)
+      continue
     }
+    if (!st) continue // target gone
+    seen.add(target.toLowerCase())
+    const isDir = st.isDirectory()
+    out.push({ name: path.basename(target), path: target, isDir, at: s.at, ext: isDir ? '' : path.extname(target).toLowerCase() })
   }
   return out
+}
+
+/** `fs.stat` that gives up after `ms` ('slow'); null when the item is not there. */
+function statWithin(p: string, ms: number): Promise<Stats | null | 'slow'> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve('slow'), ms)
+    fs.stat(p).then(
+      (st) => (clearTimeout(timer), resolve(st)),
+      () => (clearTimeout(timer), resolve(null))
+    )
+  })
 }
 
 export function quickPlaces(): QuickPlace[] {

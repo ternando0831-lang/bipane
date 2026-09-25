@@ -2,7 +2,11 @@
 // zip. It is a look at the content, not a rendering of the layout.
 import { t } from '@shared/i18n'
 import { button, el, type ViewCtx } from './ctx'
-import { attr, elements, find, kid, kids, parseXml, readParts, relationships, relId, tagAttrs, unescapeXml } from './xml'
+import { attr, elements, find, kid, kids, parseXml, readParts, relationships, relId, tagAttrs, unescapeXml, withoutElements } from './xml'
+
+// The parts are read with regexes when they are too big for DOMParser, and the text is the document's (untrusted): a
+// tag's attributes are matched as `[^<>]*`, never `[^>]*` — the latter runs from every unfinished `<t ` to the end of
+// the text (quadratic: a 1 MB sharedStrings.xml of `<si ` held the preview for a minute)
 
 const TEXT_MAX = 300_000
 export const SHEET_ROWS = 200
@@ -26,7 +30,7 @@ export async function docx(ctx: ViewCtx): Promise<void> {
     // too big for DOMParser: the paragraphs' text only
     let length = 0 // (the page's textContent, rebuilt for every paragraph, made this quadratic)
     for (const m of elements(main.text, 'w:p')) {
-      const s = [...m.body.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((x) => unescapeXml(x[1])).join('')
+      const s = [...m.body.matchAll(/<w:t(?:\s[^<>]*)?>([^<]*)<\/w:t>/g)].map((x) => unescapeXml(x[1])).join('')
       if (s) page.append(el('p', '', s))
       length += s.length
       if (length > TEXT_MAX) break
@@ -109,9 +113,9 @@ export async function xlsx(ctx: ViewCtx): Promise<void> {
   const rels = relationships(parts['xl/_rels/workbook.xml.rels']?.text, 'xl/workbook.xml')
   const strings = sharedStrings(parts['xl/sharedStrings.xml']?.text)
   const dates = dateStyles(parts['xl/styles.xml']?.text)
-  const date1904 = /<(\w+:)?workbookPr\b[^>]*date1904="(1|true)"/.test(wb)
+  const date1904 = /<(\w+:)?workbookPr\b[^<>]*date1904="(1|true)"/.test(wb)
   const sheets: Sheet[] = []
-  for (const m of wb.matchAll(/<(\w+:)?sheet\b[^>]*>/g)) {
+  for (const m of wb.matchAll(/<(\w+:)?sheet\b[^<>]*>/g)) {
     const a = tagAttrs(m[0])
     const target = rels.get(relId(a) ?? '')
     if (!target || a['state'] === 'hidden' || a['state'] === 'veryHidden') continue
@@ -193,9 +197,9 @@ function sharedStrings(xml: string | undefined): string[] {
   const out: string[] = []
   if (!xml) return out
   for (const m of elements(xml, 'si')) {
-    const body = m.body.replace(/<(\w+:)?rPh\b[\s\S]*?<\/(\w+:)?rPh>/g, '')
+    const body = withoutElements(m.body, 'rPh')
     let s = ''
-    for (const x of body.matchAll(/<(\w+:)?t(?:\s[^>]*)?>([^<]*)<\/(\w+:)?t>/g)) s += x[2]
+    for (const x of body.matchAll(/<(\w+:)?t(?:\s[^<>]*)?>([^<]*)<\/(\w+:)?t>/g)) s += x[2]
     out.push(unescapeXml(s))
   }
   return out
@@ -208,19 +212,20 @@ function dateStyles(xml: string | undefined): Map<number, 'date' | 'datetime' | 
   const map = new Map<number, 'date' | 'datetime' | 'time'>()
   if (!xml) return map
   const custom = new Map<number, string>()
-  for (const m of xml.matchAll(/<(\w+:)?numFmt\b[^>]*>/g)) {
+  for (const m of xml.matchAll(/<(\w+:)?numFmt\b[^<>]*>/g)) {
     const a = tagAttrs(m[0])
     custom.set(Number(a['numFmtId']), a['formatCode'] ?? '')
   }
-  const xfs = /<(\w+:)?cellXfs\b[^>]*>([\s\S]*?)<\/(\w+:)?cellXfs>/.exec(xml)?.[2] ?? ''
+  const xfs = elements(xml, 'cellXfs').next().value?.body ?? ''
   let i = 0
-  for (const m of xfs.matchAll(/<(\w+:)?xf\b[^>]*>/g)) {
+  for (const m of xfs.matchAll(/<(\w+:)?xf\b[^<>]*>/g)) {
     const id = Number(tagAttrs(m[0])['numFmtId'] ?? 0)
     const code = custom.get(id)
     let kind: 'date' | 'datetime' | 'time' | null = null
     if (code !== undefined) {
       // quoted text, escapes, colors and conditions out; [h] (elapsed hours) is a time
-      const bare = code.replace(/"[^"]*"|\\.|\[(?![hms]\])[^\]]*\]/gi, '')
+      // (a bracket stops at the next "[" too: `[[[[…` with no "]" read to the end from every one of them)
+      const bare = code.replace(/"[^"]*"|\\.|\[(?![hms]\])[^\][]*\]/gi, '')
       const d = /[yd]|(^|[^h])m{3,}/i.test(bare) || /[年月日]/.test(code)
       const tm = /[hs]|AM\/PM/i.test(bare)
       if (/[ymdhs]/i.test(bare) && !/^[#0,.%E+\-\s?/]*$/.test(bare)) kind = d && tm ? 'datetime' : tm ? 'time' : 'date'
@@ -262,7 +267,7 @@ function sheetRows(xml: string, strings: string[], dates: Map<number, 'date' | '
           s = strings[Number(v)] ?? ''
           break
         case 'inlineStr':
-          s = unescapeXml([...inner.matchAll(/<(\w+:)?t(?:\s[^>]*)?>([^<]*)<\/(\w+:)?t>/g)].map((x) => x[2]).join(''))
+          s = unescapeXml([...inner.matchAll(/<(\w+:)?t(?:\s[^<>]*)?>([^<]*)<\/(\w+:)?t>/g)].map((x) => x[2]).join(''))
           break
         case 'b':
           s = v === '1' ? 'TRUE' : 'FALSE'
@@ -295,7 +300,7 @@ export async function pptx(ctx: ViewCtx): Promise<void> {
   const pres = parts['ppt/presentation.xml']?.text
   if (!pres) return unreadable(ctx, parts['ppt/presentation.xml']?.tooBig)
   const rels = relationships(parts['ppt/_rels/presentation.xml.rels']?.text, 'ppt/presentation.xml')
-  const order = [...pres.matchAll(/<(\w+:)?sldId\b[^>]*>/g)].map((m) => rels.get(relId(tagAttrs(m[0])) ?? '')).filter((x): x is string => !!x)
+  const order = [...pres.matchAll(/<(\w+:)?sldId\b[^<>]*>/g)].map((m) => rels.get(relId(tagAttrs(m[0])) ?? '')).filter((x): x is string => !!x)
   ctx.row(t('スライド'), String(order.length))
   const shown = order.slice(0, 100)
   const slides = shown.length ? await readParts(ctx.e.path, shown, 4 * 1024 * 1024) : {}
@@ -315,7 +320,7 @@ export async function pptx(ctx: ViewCtx): Promise<void> {
     for (const p of elements(xml, 'a:p')) {
       // runs (<a:t>, also with xml:space and other attributes) and line breaks, in order
       let s = ''
-      for (const r of p.body.matchAll(/<a:t(?:\s[^>]*)?>([^<]*)<\/a:t>|<a:br\b[^>]*\/>/g)) s += r[1] === undefined ? '\n' : unescapeXml(r[1])
+      for (const r of p.body.matchAll(/<a:t(?:\s[^<>]*)?>([^<]*)<\/a:t>|<a:br\b[^<>]*\/>/g)) s += r[1] === undefined ? '\n' : unescapeXml(r[1])
       if (s.trim()) sec.append(el('p', '', s))
     }
     page.append(sec)

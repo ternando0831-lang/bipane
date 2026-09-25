@@ -30,7 +30,7 @@ const api: ExploreApi = {
     exists: (p) => invoke('fs:exists', p),
     stat: (p) => invoke('fs:stat', p),
     listNames: (d) => invoke('fs:listNames', d),
-    subdirs: (d) => invoke('fs:subdirs', d),
+    subdirs: (d, h) => invoke('fs:subdirs', d, h),
     resolve: (i, b, literal) => invoke('fs:resolve', i, b, !!literal),
     readHead: (p, n) => invoke('fs:readHead', p, n),
     mkdir: (p) => invoke('fs:mkdir', p),
@@ -44,13 +44,16 @@ const api: ExploreApi = {
     hash: (req) => invoke('fs:hash', req),
     newFileTypes: () => invoke('fs:newFileTypes'),
     createFromTemplate: (ext, p) => invoke('fs:createFromTemplate', ext, p),
-    photoDates: (ps) => invoke('fs:photoDates', ps),
+    photoDates: (ps, key) => invoke('fs:photoDates', ps, key),
+    photoDatesCancel: (keys) => invoke('fs:photoDatesCancel', keys),
     run: (req: OpRequest) => invoke('fs:run', req),
     cancel: (id) => invoke('fs:cancel', id),
+    busy: (id, on) => ipcRenderer.send('fs:busy', id, on),
     watch: (p) => invoke('fs:watch', p),
     unwatch: (p) => invoke('fs:unwatch', p),
     onProgress: on<OpProgress>('fs:progress'),
     onChanged: on<string>('fs:changed'),
+    onDrivesChanged: on<void>('fs:drivesChanged'),
     dirSize: (req) => invoke('fs:dirSize', req),
     onDirSize: on<DirSizeProgress>('fs:dirSize')
   },
@@ -72,8 +75,8 @@ const api: ExploreApi = {
     details: (req) => invoke('inspect:details', req),
     image: (req) => invoke('inspect:image', req),
     imageExts: () => invoke('inspect:imageExts'),
-    exe: (p) => invoke('inspect:exe', p),
-    certs: (p) => invoke('inspect:certs', p),
+    exe: (req) => invoke('inspect:exe', req),
+    certs: (req) => invoke('inspect:certs', req),
     shortcut: (p) => invoke('inspect:shortcut', p),
     bytes: (p, n) => invoke('inspect:bytes', p, n)
   },
@@ -93,7 +96,9 @@ const api: ExploreApi = {
     copyText: (t) => invoke('shell:copyText', t),
     readShortcut: (p) => invoke('shell:readShortcut', p),
     startDrag: (ps) => ipcRenderer.send('shell:startDrag', ps),
-    nativeMenu: (req) => invoke('shell:nativeMenu', req)
+    nativeMenu: (req) => invoke('shell:nativeMenu', req),
+    canEject: (root) => invoke('shell:canEject', root),
+    eject: (root) => invoke('shell:eject', root)
   },
   win: {
     minimize: () => ipcRenderer.send('win:minimize'),
@@ -104,6 +109,7 @@ const api: ExploreApi = {
     onSystemTheme: on<boolean>('win:systemTheme'),
     hasMica: () => invoke('win:hasMica'),
     hideExtensions: () => invoke('win:hideExtensions'),
+    compColor: () => invoke('win:compColor'),
     onMica: on<boolean>('win:mica'),
     accent: () => invoke('win:accent'),
     onAccent: on<string>('win:accent')
@@ -113,7 +119,9 @@ const api: ExploreApi = {
     list: (z) => invoke('archive:list', z),
     unzip: (req) => invoke('archive:unzip', req),
     entries: (req) => invoke('archive:entries', req),
-    readParts: (p, names, n) => invoke('archive:readParts', p, names, n)
+    readParts: (p, names, n) => invoke('archive:readParts', p, names, n),
+    openItem: (p) => invoke('archive:openItem', p),
+    clipFolder: () => invoke('archive:clipFolder')
   },
   app: {
     launchPaths: () => invoke('app:launchPaths'),
@@ -122,6 +130,8 @@ const api: ExploreApi = {
     version: () => invoke('app:version'),
     isDefaultFileManager: () => invoke('app:isDefaultFileManager'),
     setDefaultFileManager: (on) => invoke('app:setDefaultFileManager', on),
+    isWinE: () => invoke('app:isWinE'),
+    setWinE: (on) => invoke('app:setWinE', on),
     updateState: () => invoke('app:updateState'),
     checkForUpdates: () => invoke('app:checkForUpdates'),
     onUpdateState: on<UpdateState>('app:updateState'),

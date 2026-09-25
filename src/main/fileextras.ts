@@ -8,19 +8,31 @@ import { t } from '@shared/i18n'
 import * as host from './shellhost'
 import { registerJob } from './fsops'
 
-/** Undo of a delete: each item back where it was, from the recycle bin (`since`: when it was sent there). */
-export async function restoreTrash(items: Array<{ path: string; since: number }>): Promise<RestoreResult> {
+/**
+ * Undo of a delete: each item back where it was, from the recycle bin (`since` / `until`: when the delete began and
+ * ended — the bin's record of that delete lies between them, not a later one of the same path). Asked 5000 at a time.
+ */
+export async function restoreTrash(items: Array<{ path: string; since: number; until?: number }>): Promise<RestoreResult> {
   const list = (Array.isArray(items) ? items : [])
     .filter((i) => i && typeof i.path === 'string' && typeof i.since === 'number')
-    .slice(0, 5000)
-  if (!list.length) return { restored: [], missing: [], blocked: [], failed: [] }
+    .map((i) => ({ path: i.path, since: i.since, ...(typeof i.until === 'number' ? { until: i.until } : {}) }))
+  const out: RestoreResult = { restored: [], missing: [], blocked: [], failed: [] }
+  if (!list.length) return out
   if (!host.available()) throw new Error(t('補助プロセスが動いていないため、ごみ箱から戻せません'))
-  try {
-    return await host.call<RestoreResult>('restoreTrash', { items: list }, 120_000)
-  } catch (err) {
-    if (host.isHostFailure(err)) throw new Error(t('補助プロセスが動いていないため、ごみ箱から戻せません'))
-    throw err
+  for (let i = 0; i < list.length; i += 5000) {
+    let r: RestoreResult
+    try {
+      r = await host.call<RestoreResult>('restoreTrash', { items: list.slice(i, i + 5000) }, 120_000)
+    } catch (err) {
+      if (host.isHostFailure(err)) throw new Error(t('補助プロセスが動いていないため、ごみ箱から戻せません'))
+      throw err
+    }
+    out.restored.push(...r.restored)
+    out.missing.push(...r.missing)
+    out.blocked.push(...r.blocked)
+    out.failed.push(...r.failed)
   }
+  return out
 }
 
 let newTypes: { at: number; list: NewFileType[] } | null = null
@@ -51,17 +63,30 @@ export async function createFromTemplate(ext: string, p: string): Promise<void> 
   await fs.writeFile(p, '', { flag: 'wx' }) // no helper: an empty file of that name
 }
 
-/** 撮影日時 (ms) per path, 0 when there is none; online-only files are answered from what Windows has cached. */
-export async function photoDates(paths: string[]): Promise<number[]> {
+/**
+ * 撮影日時 (ms) per path, 0 when there is none; online-only files are answered from what Windows has cached. null when
+ * the request was withdrawn (photoDatesCancel with its `key`: the folder was left). Rejects when it could not be read
+ * at all (no helper, a timeout) — the caller must not remember "no date" for those.
+ */
+export async function photoDates(paths: string[], key?: string): Promise<number[] | null> {
   const list = (Array.isArray(paths) ? paths : []).filter((p) => typeof p === 'string').slice(0, 2000)
-  if (!list.length || !host.available()) return list.map(() => 0)
-  try {
-    const r = await host.call<Array<{ path: string; taken: number }>>('photoDates', { paths: list }, 120_000)
-    const by = new Map(r.map((x) => [x.path.toLowerCase(), x.taken]))
-    return list.map((p) => by.get(p.toLowerCase()) ?? 0)
-  } catch {
-    return list.map(() => 0)
-  }
+  if (!list.length) return []
+  if (!host.available()) throw new Error('photoDates: helper unavailable')
+  const r = await host.call<Array<{ path: string; taken: number }> | { cancelled: true }>(
+    'photoDates',
+    { paths: list, ...(typeof key === 'string' && key ? { key } : {}) },
+    120_000
+  )
+  if (!Array.isArray(r)) return null
+  const by = new Map(r.map((x) => [x.path.toLowerCase(), x.taken]))
+  return list.map((p) => by.get(p.toLowerCase()) ?? 0)
+}
+
+/** Withdraw the photoDates requests made with these keys (still queued, or the rest of the one being read). */
+export async function photoDatesCancel(keys: string[]): Promise<void> {
+  const list = (Array.isArray(keys) ? keys : []).filter((k) => typeof k === 'string' && k)
+  if (!list.length || !host.available()) return
+  await host.call('photoDatesCancel', { keys: list }, 5000).catch(() => undefined)
 }
 
 /** SHA-256 of a file, hex. `fs.cancel(id)` stops it (rejects). */

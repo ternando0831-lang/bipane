@@ -23,6 +23,9 @@ interface Job {
   overwrite?: boolean
   /** exact archive paths to leave out (links, encrypted items) */
   exclude?: string[]
+  /** extract: only these archive paths (as the listing printed them). 7-Zip takes them as wildcards: a name with * or
+   *  ? may bring others along — the caller picks what it asked for out of what arrived */
+  include?: string[]
   /** list: keep the full lines of the first this many items only, and count the rest (an ISO's install.wim or a big
    *  source tarball holds a million items: every line of them would go to the main process to be parsed there) */
   maxItems?: number
@@ -34,6 +37,7 @@ interface FSStream {
   fd: number
   path?: string
   flags: number
+  node?: FSNode
 }
 interface FSNode {
   name: string
@@ -49,6 +53,7 @@ interface SevenZip {
     chdir(p: string): void
     writeFile(p: string, data: string): void
     close(s: FSStream): void
+    open: (...args: unknown[]) => FSStream
     write: (...args: unknown[]) => number
     read: (...args: unknown[]) => number
     streams: (FSStream | null)[]
@@ -185,6 +190,23 @@ async function main(): Promise<void> {
       return orig.apply(FS, args)
     }
   }
+  // every file it opens for writing under the destination, by its real path (as NODEFS resolved it — names made
+  // Windows-safe, ".." already gone): the main process marks exactly these (Mark of the Web). Mapping 7-Zip's printed
+  // item names back to files missed the ones whose names 7-Zip rewrote on the way ("a*/../x.exe" → "a_\x.exe")
+  const written = new Set<string>()
+  const open = FS.open
+  FS.open = (...args: unknown[]): FSStream => {
+    const s = open.apply(FS, args)
+    if (s && s.flags & 3 && s.node && job.dest) {
+      try {
+        const real = sz.NODEFS.realPath(s.node)
+        if (inside(real, job.dest)) written.add(real)
+      } catch {
+        /* not a NODEFS file (the exclusion list in memory) */
+      }
+    }
+    return s
+  }
   const mounts: string[] = []
   const mount = (root: string, at: string): void => {
     FS.mkdir(at)
@@ -236,20 +258,25 @@ async function main(): Promise<void> {
     }
     mount(job.dest!, '/d')
     const args = ['x', '-y', '-bb1', '-bsp0', '-sccUTF-8', job.overwrite ? '-aoa' : '-aos', '-o/d']
+    if (job.exclude?.length || job.include?.length) args.push('-scsUTF-8')
     if (job.exclude?.length) {
       FS.writeFile('/exclude.txt', job.exclude.join('\n'))
-      args.push('-scsUTF-8', '-x@/exclude.txt')
+      args.push('-x@/exclude.txt')
+    }
+    if (job.include?.length) {
+      FS.writeFile('/include.txt', job.include.join('\n'))
+      args.push('-i@/include.txt')
     }
     args.push(arc)
     const rc = sz.callMain(args)
     cleanup()
-    post({ type: 'done', rc, out, err: err.map((l) => l.split(src + '/').join('')), done, extracted })
+    post({ type: 'done', rc, out, err: err.map((l) => l.split(src + '/').join('')), done, extracted, written: [...written] })
   } catch (e) {
     const partial = cleanup()
     const errs = err.map((l) => l.split(src + '/').join(''))
     // what it wrote before stopping is on the disk all the same: the caller still marks it (Mark of the Web)
-    if (e instanceof Cancelled) post({ type: 'done', cancelled: true, out, err: errs, done, partial, extracted })
-    else post({ type: 'done', rc: 2, out, err: [...errs, e instanceof Error ? e.message : String(e)], done, partial, extracted })
+    if (e instanceof Cancelled) post({ type: 'done', cancelled: true, out, err: errs, done, partial, extracted, written: [...written] })
+    else post({ type: 'done', rc: 2, out, err: [...errs, e instanceof Error ? e.message : String(e)], done, partial, extracted, written: [...written] })
   }
 }
 

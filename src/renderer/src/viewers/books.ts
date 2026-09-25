@@ -35,7 +35,7 @@ export async function odf(ctx: ViewCtx): Promise<void> {
     const page = el('div', 'pv-doc pv-page')
     let length = 0 // (the page's textContent, rebuilt for every paragraph, made this quadratic)
     for (const m of elements(content.text, 'text:(?:p|h)')) {
-      const s = unescapeXml(m.body.replace(/<[^>]+>/g, ''))
+      const s = unescapeXml(m.body.replace(/<[^<>]+>/g, '')) // (not [^>]+: from every "<" to the end when none closes)
       if (s.trim()) page.append(el('p', '', s))
       length += s.length
       if (length > TEXT_MAX) break

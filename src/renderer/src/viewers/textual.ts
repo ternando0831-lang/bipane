@@ -114,14 +114,21 @@ export async function csv(ctx: ViewCtx): Promise<void> {
 
 // ---------- JSON ----------
 
-/** Whether objects / arrays nest more than `max` levels (walked with a stack of its own, not recursion). */
-function nestedDeeper(value: unknown, max: number): boolean {
+/**
+ * Whether the indented text would be unreasonable: objects / arrays nesting more than `maxDepth` levels (a deep value
+ * overflows the stack), or indentation alone passing `maxIndent` characters — every value is written on a line of
+ * its own indented by its depth, so 1 MB of `[[[…]]]` 63 deep became 63 MB. Walked with a stack of its own.
+ */
+function tooDeepToIndent(value: unknown, maxDepth: number, maxIndent: number): boolean {
   const stack: Array<[unknown, number]> = [[value, 0]]
+  let indent = 0
   while (stack.length) {
     const [v, d] = stack.pop()!
+    indent += 2 * d
+    if (indent > maxIndent) return true
     if (!v || typeof v !== 'object') continue
-    if (d >= max) return true
-    for (const x of Array.isArray(v) ? v : Object.values(v)) if (x && typeof x === 'object') stack.push([x, d + 1])
+    if (d >= maxDepth) return true
+    for (const x of Array.isArray(v) ? v : Object.values(v)) stack.push([x, d + 1])
   }
   return false
 }
@@ -137,9 +144,10 @@ export async function json(ctx: ViewCtx): Promise<boolean> {
     return false // JSON with comments, a partial read: plain text
   }
   encodingRow(ctx, r)
-  // indenting grows with the square of the depth ("[[[[…]]]]" of 8 KB became 32 MB) and very deep values overflow
-  // the stack: past a sane depth the text is shown as it is
-  const pretty = el('pre', 'pv-text', nestedDeeper(value, 64) ? r.text : JSON.stringify(value, null, 2))
+  // indenting grows with the depth of every value ("[[[[…]]]]" of 8 KB became 32 MB) and very deep values overflow
+  // the stack: past a sane depth or size the text is shown as it is
+  const indentable = !tooDeepToIndent(value, 64, Math.max(3 * r.text.length, 2_000_000))
+  const pretty = el('pre', 'pv-text', indentable ? JSON.stringify(value, null, 2) : r.text)
   const src = source(r.text)
   ctx.stage.append(pretty, src)
   ctx.toggle(pretty, src)

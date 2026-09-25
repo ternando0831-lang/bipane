@@ -1,11 +1,13 @@
 import type { DriveInfo, QuickPlace } from '@shared/types'
 import { t } from '@shared/i18n'
 import { api } from './api'
+import { existsCached, forgetExists } from './exists'
 import { HOME_PATH, isHomePath, isInsideOf, isSamePath, joinPath, stubEntry } from './format'
 import { iconEl } from './icons'
 import { showMenu, type MenuItem } from './menu'
 import { dropEffectFor } from './pane'
 import { confirm, prompt } from './dialog'
+import { ejectable, ejectDrive, probeEject } from './eject'
 import { settings } from './state'
 import type { TrayPanel } from './tray'
 import { LABEL_COLORS, LABEL_HEX, LABEL_NAME, labelCounts, onLabelsChanged, type LabelColor } from './labels'
@@ -49,6 +51,10 @@ export const ICON_TRAY = 'M2 9v4h12V9M2 9l2-6h8l2 6M2 9h3.5l1 2h3l1-2H14'
 const ICON_PC = 'M1.5 2.5h13v8.5h-13zM5.5 14h5M8 11v3'
 const ICON_PIN = 'M9.5 2 14 6.5l-3 1.5-2.5 4.5-5-5L8 5z M5.5 10.5 2 14'
 const CHEVRON = 'M6 3.5 10.5 8 6 12.5'
+/** three dots: the rest of a long list of folders */
+const ICON_MORE = 'M3.5 8h.01M8 8h.01M12.5 8h.01'
+/** subfolders drawn under one folder of the tree at most */
+const TREE_KIDS_MAX = 500
 /** the virtual root of the drive tree */
 const PC_PATH = 'pc:'
 
@@ -133,9 +139,16 @@ export class Sidebar {
       })
       .catch(() => undefined)
     void this.loadDrives()
-    // drives come and go (USB sticks, network): poll slowly, and refresh when the window regains focus
+    // drives come and go (USB sticks, network): Windows says so when a device arrives or leaves (main.ts
+    // WM_DEVICECHANGE); a slow poll and the window regaining focus catch the rest (the pins are looked at afresh then
+    // too: a folder may have come back or gone while the app was in the background)
+    api.fs.onDrivesChanged(() => void this.loadDrives())
     setInterval(() => void this.loadDrives(), 60_000)
-    window.addEventListener('focus', () => void this.loadDrives())
+    window.addEventListener('focus', () => {
+      forgetExists()
+      void this.loadDrives()
+      this.markMissing(this.pinned)
+    })
   }
 
   get driveList(): DriveInfo[] {
@@ -159,7 +172,8 @@ export class Sidebar {
     row.title = path === HOME_PATH ? t('ホーム') : path === PC_PATH ? t('PC') : path
     row.dataset['path'] = path
     if (opts.depth !== undefined) {
-      row.style.paddingLeft = 10 + opts.depth * 14 + 'px'
+      // steps narrow past the fourth level: 14 px a level left a name 3 px wide at depth 10 in a 216 px pane
+      row.style.paddingLeft = 10 + Math.min(opts.depth, 4) * 14 + Math.max(0, opts.depth - 4) * 6 + 'px'
       const chev = el('side-chevron' + (opts.expandable ? '' : ' leaf'))
       chev.append(icon(CHEVRON))
       chev.addEventListener('click', (e) => {
@@ -243,9 +257,10 @@ export class Sidebar {
             {
               label: t('名前の変更…'),
               action: () =>
-                void prompt(t('ピン留めの名前'), f.name).then((n) => {
-                  if (!n) return
-                  settings.favorites = settings.favorites.map((x) => (isPin(x) ? { ...x, name: n } : x))
+                void prompt(t('ピン留めの名前'), f.name, undefined, (v) => (v.trim() ? null : t('名前を入力してください'))).then((n) => {
+                  const name = n?.trim()
+                  if (!name) return // (spaces only made an empty row in the sidebar, the home page and the palette)
+                  settings.favorites = settings.favorites.map((x) => (isPin(x) ? { ...x, name } : x))
                   this.host.listsChanged()
                 })
             },
@@ -376,12 +391,13 @@ export class Sidebar {
     this.labelGroup.replaceChildren(...rows)
   }
 
-  /** Pinned folders that no longer exist get dimmed (not removed: a network drive may just be offline). */
+  /** Pinned folders that no longer exist get dimmed (not removed: a network drive may just be offline). Asked through
+   *  existsCached: this runs on every folder change, and a pin to a sleeping NAS answered only after ~20 s each time. */
   private markMissing(group: HTMLElement): void {
     for (const row of group.querySelectorAll<HTMLElement>('.side-item')) {
       const p = row.dataset['path']
       if (!p || p === HOME_PATH) continue
-      void api.fs.exists(p).then((ok) => row.classList.toggle('missing', !ok))
+      void existsCached(p).then((ok) => row.classList.toggle('missing', !ok))
     }
   }
 
@@ -391,12 +407,25 @@ export class Sidebar {
     } catch {
       return
     }
+    // (which of them offer 取り出す: asked once per drive, in the background)
+    void probeEject(this.drives).then((found) => found && this.renderTree())
     // rebuilding the rows mid-drag would swallow a drop: only touch the DOM when something changed
     const sig = JSON.stringify(this.drives.map((d) => d.path + d.label))
     if (sig === this.driveSig) return
     this.driveSig = sig
+    // a drive that went away, or came back as another one under the same letter (the next USB stick): what the tree
+    // knew of it (folders read, branches open) was the old one's — its names led nowhere
+    const now = new Map(this.drives.map((d) => [d.path.toLowerCase(), d.label]))
+    for (const [root, label] of this.driveLabels) {
+      if (now.get(root) === label) continue
+      for (const k of [...this.children.keys()]) if (isInsideOf(k, root)) this.children.delete(k)
+      for (const k of [...this.expanded]) if (k !== PC_PATH && isInsideOf(k, root)) this.expanded.delete(k)
+    }
+    this.driveLabels = now
     this.renderTree()
   }
+  /** each drive's label as last seen (root lower-cased → label) */
+  private driveLabels = new Map<string, string>()
 
   private toggle(path: string): void {
     const key = path.toLowerCase()
@@ -414,7 +443,7 @@ export class Sidebar {
     if (this.children.has(key)) this.renderTree()
     const before = JSON.stringify(this.children.get(key) ?? null)
     void api.fs
-      .subdirs(path)
+      .subdirs(path, settings.showHidden)
       .then((names) => this.children.set(key, names))
       .catch(() => this.children.set(key, []))
       .then(() => {
@@ -430,13 +459,14 @@ export class Sidebar {
     if (pcOpen) {
       for (const d of this.drives) {
         const label = `${d.label} (${d.path.slice(0, 2)})`
-        this.addNode(rows, d.path, label, 1, iconEl(stubEntry(d.path, true, 0, true), 16))
+        const menu: MenuItem[] | undefined = ejectable(d) ? [{ label: t('取り出す'), action: () => void ejectDrive(d.path) }] : undefined
+        this.addNode(rows, d.path, label, 1, iconEl(stubEntry(d.path, true, 0, true), 16), menu)
       }
     }
     this.tree.replaceChildren(...rows)
   }
 
-  private addNode(rows: HTMLElement[], path: string, label: string, depth: number, ic?: Element): void {
+  private addNode(rows: HTMLElement[], path: string, label: string, depth: number, ic?: Element, menu?: MenuItem[]): void {
     const key = path.toLowerCase()
     const open = this.expanded.has(key)
     const kids = this.children.get(key)
@@ -446,10 +476,34 @@ export class Sidebar {
         expandable: !kids || kids.length > 0,
         expanded: open,
         folderDrop: true,
-        onToggle: () => this.toggle(path)
+        onToggle: () => this.toggle(path),
+        ...(menu ? { menu } : {})
       })
     )
-    if (open && kids) for (const name of kids) this.addNode(rows, joinPath(path, name), name, depth + 1)
+    if (open && kids) {
+      // a folder of tens of thousands of folders (C:\Windows\WinSxS) became as many rows, and everything below the
+      // tree (workspaces, labels, the tray) a long way off: the first ones, then a row that opens the folder itself
+      for (const name of kids.slice(0, TREE_KIDS_MAX)) this.addNode(rows, joinPath(path, name), name, depth + 1)
+      if (kids.length > TREE_KIDS_MAX) {
+        const more = this.item(t('ほか {n} 個のフォルダー…', { n: kids.length - TREE_KIDS_MAX }), path, icon(ICON_MORE), { depth: depth + 1 })
+        more.classList.add('side-more')
+        delete more.dataset['path'] // (not "the current folder" when that one is open)
+        rows.push(more)
+      }
+    }
+  }
+
+  /** 隠しファイル shown / hidden: the open branches are read again (hidden folders come or go with it). */
+  refreshTree(): void {
+    const open = [...this.expanded].filter((k) => k !== PC_PATH)
+    void Promise.all(
+      open.map((k) =>
+        api.fs.subdirs(k, settings.showHidden).then(
+          (names) => void this.children.set(k, names),
+          () => void this.children.set(k, [])
+        )
+      )
+    ).then(() => this.renderTree())
   }
 
   /** Open the tree down to `path` (for "show in the navigation pane"). */
@@ -461,7 +515,7 @@ export class Sidebar {
     const parts = path.slice(drive.path.length).split('\\').filter(Boolean)
     for (const part of parts) {
       const key = cur.toLowerCase()
-      if (!this.children.has(key)) this.children.set(key, await api.fs.subdirs(cur).catch(() => []))
+      if (!this.children.has(key)) this.children.set(key, await api.fs.subdirs(cur, settings.showHidden).catch(() => []))
       this.expanded.add(key)
       cur = joinPath(cur, part)
     }

@@ -1,10 +1,12 @@
+import { execFile } from 'node:child_process'
 import { constants as fsConstants, promises as fs, watch as fsWatch, FSWatcher, type Stats } from 'node:fs'
 import path from 'node:path'
 import { shell, WebContents } from 'electron'
 import type { ConflictInfo, ConflictPolicy, OpProgress, OpRequest, OpResultItem } from '@shared/types'
 import { t } from '@shared/i18n'
-import { describeError } from './listing'
+import { describeError, isFixedDrive } from './listing'
 import * as host from './shellhost'
+import { system32 } from './winpaths'
 
 // ---- cancellable jobs (copy / move, archives, folder sizes) ----
 interface Job {
@@ -59,8 +61,13 @@ async function pathExists(p: string): Promise<boolean> {
   }
 }
 
-/** The names already taken at `destDir`, with both sides' size and date for the conflict dialog to compare. */
-export async function checkConflicts(sources: string[], destDir: string): Promise<ConflictInfo[]> {
+/** The names already taken at `destDir`, with both sides' size and date for the conflict dialog to compare. An
+ *  incoming item inside an archive is described from the archive (`statOf`). */
+export async function checkConflicts(
+  sources: string[],
+  destDir: string,
+  statOf?: (p: string) => Promise<ConflictInfo['src'] | null>
+): Promise<ConflictInfo[]> {
   const side = (st: Stats): ConflictInfo['src'] => ({ isDir: st.isDirectory(), size: st.isDirectory() ? 0 : st.size, mtime: st.mtimeMs })
   const hits = await Promise.all(
     sources.map(async (src): Promise<ConflictInfo | null> => {
@@ -72,7 +79,8 @@ export async function checkConflicts(sources: string[], destDir: string): Promis
         return null
       }
       const s = await fs.lstat(src).catch(() => null)
-      return { name, src: s ? side(s) : { isDir: false, size: 0, mtime: 0 }, dest: side(d) }
+      const inArchive = s ? null : await statOf?.(src)
+      return { name, src: s ? side(s) : (inArchive ?? { isDir: false, size: 0, mtime: 0 }), dest: side(d) }
     })
   )
   return hits.filter((n): n is ConflictInfo => n !== null)
@@ -130,23 +138,105 @@ interface Ctx {
   policy: ConflictPolicy
   /** `n` items finished, `bytes` of them copied */
   tick: (n?: number, bytes?: number) => void
-  /** bytes of the file being copied so far */
-  partial: (bytes: number) => void
+  /** bytes of the file being copied so far (`send` false: noted, not reported) */
+  partial: (bytes: number, send?: boolean) => void
   /** items left alone on purpose (links) and items that failed, reported at the end */
   notes: string[]
   /** the folder the operation's names are shown relative to */
   base: string
   /** stops the file being copied right now (the helper's copy), while one is */
   stopCurrent: (() => void) | null
+  /** the largest file the destination's file system keeps (FAT32: 4 GB less a byte), and its name */
+  maxFile: { bytes: number; fs: string }
+  /** 上書きした側をごみ箱へ: a file replaced goes to the recycle bin first */
+  binReplaced: boolean
+  /** the files that did (resolved, lower-cased) and when */
+  binned: Map<string, { since: number; until: number }>
+}
+
+const NO_LIMIT = { bytes: Infinity, fs: '' }
+/** One answer within `ms`, else null (a share that stopped answering must not hold the operation up: the copy itself
+ *  finds out). */
+function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  return Promise.race([p.catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), ms))])
+}
+function sameRoot(a: string, b: string): boolean {
+  return path.parse(path.resolve(a)).root.toLowerCase() === path.parse(path.resolve(b)).root.toLowerCase()
+}
+/**
+ * Bytes the operation will certainly add at its destination: what arrives under a name not taken there (a copy, or a
+ * move from another drive). What replaces or merges into an item already there may need no room at all — a backup
+ * copied over its older self — so it is not counted: the check must never stop a copy that would have fitted.
+ */
+async function bytesNeeded(req: OpRequest, counts: Tally[], fromArchive: Set<number>): Promise<number> {
+  const each = await Promise.all(
+    req.sources.map(async (src, i) => {
+      if (fromArchive.has(i)) return 0 // taken out already (its room was asked for then); what is left is a rename
+      const target = req.targets?.[i] ?? path.join(req.destDir, path.basename(src))
+      if (req.kind === 'move' && sameRoot(src, target)) return 0 // a rename
+      if (req.policy !== 'rename' && (await pathExists(target))) return 0
+      return counts[i].bytes
+    })
+  )
+  return each.reduce((a, b) => a + b, 0)
+}
+/** FAT32 (and older FAT) keeps no file of 4 GB or more; exFAT and NTFS have no such limit worth checking. */
+async function fileLimit(dir: string): Promise<{ bytes: number; fs: string }> {
+  if (!host.available()) return NO_LIMIT
+  const fsName = await within(host.call<string>('volumeFs', { path: dir.endsWith('\\') ? dir : dir + '\\' }, 5000), 3000)
+  return fsName && /^FAT(12|16|32)?$/i.test(fsName) ? { bytes: 0xffffffff, fs: fsName } : NO_LIMIT
+}
+function sizeText(bytes: number): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let v = bytes
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i++
+  }
+  return `${i ? v.toFixed(v < 10 ? 1 : 0) : v} ${units[i]}`
+}
+
+/** 書庫をフォルダーのように (archivefs.ts, handed in by index.ts: it reads archives through modules that use this one). */
+export interface ArchiveStager {
+  /** which sources are items inside an archive (no file of their own) */
+  which(sources: string[]): Promise<Set<number>>
+  /** those taken out into `staging`: index → where each is now; null when cancelled */
+  stage(
+    sources: string[],
+    which: Set<number>,
+    staging: string,
+    ctl: { cancelled: boolean; stop?: () => void },
+    notes: string[],
+    progress: (done: number, total: number, current: string) => void,
+    maxFile: { bytes: number; fs: string }
+  ): Promise<Map<number, string> | null>
+}
+let stager: ArchiveStager | null = null
+export function setArchiveStager(s: ArchiveStager): void {
+  stager = s
+}
+/**
+ * A folder for items taken out of an archive, inside the destination (hidden): putting them in place is then a rename,
+ * and they already have the destination's permissions — a file moved in from %TEMP% would keep %TEMP%'s (only its
+ * owner may read it), which in a shared folder locks the others out.
+ */
+async function stagingFolder(destDir: string): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(destDir, '~exploreme-'))
+  await new Promise<void>((resolve) => execFile(system32('attrib.exe'), ['+h', dir], { windowsHide: true, timeout: 3000 }, () => resolve()))
+  return dir
 }
 
 export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
   const state = { cancelled: false }
+  const stageCtl: { cancelled: boolean; stop?: () => void } = { cancelled: false }
   let ctx: Ctx | null = null
   const unregister = registerJob(
     req.id,
     () => {
       state.cancelled = true
+      stageCtl.cancelled = true
+      stageCtl.stop?.()
       ctx?.stopCurrent?.() // a big file stops where it is, not when it is done
     },
     true
@@ -156,12 +246,51 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
   }
   const results: OpResultItem[] = []
   const errors: string[] = []
+  let staging: string | null = null
+  // (gone before the end is announced: the destination is listed again then, and the folder may be in it)
+  const dropStaging = async (): Promise<void> => {
+    const s = staging
+    staging = null
+    if (s) await fs.rm(s, { recursive: true, force: true }).catch(() => undefined)
+  }
   try {
     send({ current: t('項目を数えています…') })
+    // where things go: the destination — or, for an undo / redo (a target named for each item, no destination), the
+    // folder of the first target (they come from one operation: one folder, or at least one drive)
+    const whereTo = req.destDir || (req.targets?.length ? path.dirname(req.targets[0]) : '')
+    const maxFile = whereTo ? await fileLimit(whereTo) : NO_LIMIT
+    // items inside an archive (書庫をフォルダーのように): taken out first, into a folder on the destination's drive; from
+    // there each goes in as a move — a rename — would, with the same questions answered. The archive stays as it was
+    const sources = [...req.sources]
+    const fromArchive = stager ? await stager.which(req.sources) : new Set<number>()
+    if (fromArchive.size && stager) {
+      const first = [...fromArchive][0]
+      staging = await stagingFolder(req.targets?.[first] ? path.dirname(req.targets[first]) : whereTo)
+      send({ current: t('書庫から取り出しています…') })
+      const staged = await stager.stage(req.sources, fromArchive, staging, stageCtl, errors, (done, total, current) => send({ done, total, current }), maxFile)
+      if (!staged) {
+        await dropStaging()
+        send({ finished: true, cancelled: true, results, errors })
+        return
+      }
+      for (const [i, p] of staged) sources[i] = p
+    }
     const counts: Tally[] = []
-    for (const s of req.sources) counts.push(await countFiles(s, state))
+    for (const s of sources) counts.push(await countFiles(s, state))
     const total = counts.reduce((a, b) => a + b.n, 0)
     const bytesTotal = counts.reduce((a, b) => a + b.bytes, 0)
+    // room at the destination, asked before anything is written: a copy that cannot fit used to fail at its end, on a
+    // half-written file, after all the waiting
+    if (!state.cancelled && whereTo) {
+      const need = await bytesNeeded(req, counts, fromArchive)
+      const st = need > 0 ? await within(fs.statfs(whereTo), 3000) : null
+      const free = st ? st.bavail * st.bsize : null
+      if (free !== null && need > free)
+        throw new Error(t('コピー先の空き容量が足りません（必要: {need}、空き: {free}）', { need: sizeText(need), free: sizeText(free) }))
+    }
+    // 上書きした側をごみ箱へ: only where a recycle bin keeps what goes in (a fixed disk)
+    const binReplaced = !!req.binReplaced && req.policy !== 'skip' && host.available() && !!whereTo && (await isFixedDrive(whereTo))
+    const binned = new Map<string, { since: number; until: number }>()
     // targets this operation already produced: two sources with the same name (search hits from different
     // folders) must not land on one another — the second would silently replace the first
     const claimed = new Set<string>()
@@ -182,24 +311,30 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
       bytesCurrent = 0
       report(done >= total)
     }
-    const partial = (b: number): void => {
+    const partial = (b: number, sendNow = true): void => {
       bytesCurrent = b
-      report()
+      if (sendNow) report()
     }
     report(true)
 
     for (let i = 0; i < req.sources.length; i++) {
       if (state.cancelled) break
-      const src = req.sources[i]
+      const src = sources[i]
+      /** what the result names: the item inside the archive, not where it was taken out to */
+      const asked = req.sources[i]
+      // an item taken out of an archive goes in from where it was taken out to: a move, whichever was asked
+      const moving = req.kind === 'move' || fromArchive.has(i)
       const name = path.basename(src)
       current = name
       const base = { done, bytes: bytesDone }
       try {
+        // a drive or a share has no name of its own: it would be copied onto the destination folder itself
+        if (isRootPath(src) || !name) throw new Error(t('ドライブやネットワークの共有そのものはコピー・移動できません: {name}', { name: src }))
         let target = req.targets?.[i] ?? path.join(req.destDir, name)
         const st = await fs.lstat(src)
         const srcIsDir = st.isDirectory()
-        if (req.kind === 'move' && samePath(target, src)) {
-          results.push({ src, dest: target, overwrote: false, skipped: true })
+        if (moving && samePath(target, src)) {
+          results.push({ src: asked, dest: target, overwrote: false, skipped: true })
           continue
         }
         if (srcIsDir && isInside(path.dirname(target), src)) {
@@ -211,11 +346,11 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
         if (claimed.has(path.resolve(target).toLowerCase())) {
           target = await uniqueName(target, srcIsDir)
         } else if (there) {
-          if (req.kind === 'copy' && samePath(target, src)) {
+          if (!moving && samePath(target, src)) {
             // copying into its own folder: always make a sibling copy (Explorer's "- コピー")
             target = await uniqueName(target, srcIsDir)
           } else if (req.policy === 'skip') {
-            results.push({ src, dest: target, overwrote: false, skipped: true })
+            results.push({ src: asked, dest: target, overwrote: false, skipped: true })
             continue
           } else if (req.policy === 'rename') {
             target = await uniqueName(target, srcIsDir)
@@ -224,7 +359,7 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
             if (there.isDirectory() !== srcIsDir) throw new Error(t('種類が異なる同名の項目があります'))
             // 新しい方だけ: an older (or the same) file stays; a folder merges and decides file by file
             if (req.policy === 'newer' && !srcIsDir && !isNewer(st, there)) {
-              results.push({ src, dest: target, overwrote: false, skipped: true })
+              results.push({ src: asked, dest: target, overwrote: false, skipped: true })
               continue
             }
             overwrote = true
@@ -232,11 +367,24 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
           }
         }
         claimed.add(path.resolve(target).toLowerCase())
-        ctx = { state, policy: req.policy, tick, partial, notes: errors, base: path.dirname(src), stopCurrent: null }
+        ctx = { state, policy: req.policy, tick, partial, notes: errors, base: path.dirname(src), stopCurrent: null, maxFile, binReplaced, binned }
         const c = ctx
-        if (req.kind === 'move') await releaseWatches([src], () => moveOne(src, target, c, counts[i]))
+        if (fromArchive.has(i)) await moveOne(src, target, c, counts[i])
+        else if (moving) await releaseWatches([src], () => moveOne(src, target, c, counts[i]))
         else await copyOne(src, target, c, false)
-        results.push({ src, dest: target, overwrote, skipped: false, ...(merged ? { merged } : {}) })
+        // a folder moved to another drive that did not all go (中止 part-way, a file that failed) is partly still here:
+        // what follows the move (labels, pins, tabs) must follow only what arrived, and its undo cannot move it back
+        const inPart = req.kind === 'move' && !fromArchive.has(i) && srcIsDir && !merged && (await pathExists(src))
+        const bin = binned.get(path.resolve(target).toLowerCase())
+        results.push({
+          src: asked,
+          dest: target,
+          overwrote,
+          skipped: false,
+          ...(merged ? { merged } : {}),
+          ...(inPart ? { partial: true } : {}),
+          ...(bin ? { binned: bin } : {})
+        })
       } catch (err) {
         if (!state.cancelled) errors.push(`${name}: ${await explain(err, src)}`)
       } finally {
@@ -249,10 +397,13 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
         }
       }
     }
+    await dropStaging()
     send({ done, total, current: '', finished: true, cancelled: state.cancelled, results, errors, bytesDone: Math.min(bytesDone, bytesTotal), bytesTotal })
   } catch (err) {
+    await dropStaging()
     send({ finished: true, error: describeError(err), results, errors })
   } finally {
+    await dropStaging()
     unregister()
   }
 }
@@ -262,13 +413,19 @@ function display(ctx: Ctx, p: string): string {
   return path.relative(ctx.base, p) || path.basename(p)
 }
 
-/** What went wrong with `p`, and when a file is in use, which program has it open (Restart Manager). */
+/**
+ * What went wrong with `p`, and when a file is in use, which program has it open (Restart Manager). The error's own
+ * paths are asked about too: replacing a file fails on the file being replaced (a rename's `dest`), not on the one
+ * coming in — an Excel sheet open under the name being overwritten.
+ */
 export async function explain(err: unknown, p: string): Promise<string> {
   const msg = describeError(err)
-  const code = (err as NodeJS.ErrnoException | null)?.code
+  const e = err as (NodeJS.ErrnoException & { dest?: string }) | null
+  const code = e?.code
   if ((code === 'EBUSY' || code === 'EPERM') && host.available()) {
+    const paths = [...new Set([p, e?.path, e?.dest].filter((x): x is string => typeof x === 'string' && !!x && !/\.part$/i.test(x)))]
     try {
-      const who = await host.call<Array<{ app: string }>>('whoLocks', { paths: [p] }, 5000)
+      const who = await host.call<Array<{ app: string }>>('whoLocks', { paths }, 5000)
       const apps = [...new Set(who.map((w) => w.app).filter(Boolean))]
       if (apps.length) return msg + t('（{apps} が使用中）', { apps: apps.join(t('、')) })
     } catch {
@@ -314,9 +471,10 @@ async function copyOne(src: string, target: string, ctx: Ctx, deleteAfter: boole
     return
   }
   if (deleteAfter) {
-    // same device: a rename is instant and atomic
+    // same device: a rename is instant and atomic (another drive's refuses with EXDEV before touching anything; the
+    // file it would replace goes to the bin only when the swap can happen here)
     try {
-      if (existing) await replaceFile(src, target)
+      if (existing) await (sameRoot(src, target) ? swapIn(src, target, ctx) : replaceFile(src, target))
       else await fs.rename(src, target)
       ctx.tick(1, st.size)
       return
@@ -324,9 +482,20 @@ async function copyOne(src: string, target: string, ctx: Ctx, deleteAfter: boole
       if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
     }
   }
+  // (left out at once, with a note, instead of failing once 4 GB of it were written)
+  if (st.size > ctx.maxFile.bytes) throw new Error(t('ファイルが大きすぎて、コピー先のファイル システム ({fs}) に置けません（上限 4 GB）', { fs: ctx.maxFile.fs }))
   await copyFileTo(src, target, !!existing, ctx)
   if (deleteAfter) await fs.unlink(src)
   ctx.tick(1, st.size)
+}
+
+/**
+ * The name a replacement is written under before it takes the place of `target`: beside it (same volume, so the swap
+ * is a rename) and short. Built from the target's name it went past Windows' 255 characters for a name when the
+ * target's own was near that (a 240-character name could not be replaced at all).
+ */
+export function partPath(target: string): string {
+  return path.join(path.dirname(target), `~em${process.pid.toString(36)}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}.part`)
 }
 
 /**
@@ -334,13 +503,16 @@ async function copyOne(src: string, target: string, ctx: Ctx, deleteAfter: boole
  * half-way leaves the file that was there as it was, instead of neither of the two.
  */
 async function copyFileTo(src: string, target: string, replacing: boolean, ctx: Ctx): Promise<void> {
-  const into = replacing ? `${target}.${process.pid}-${Date.now().toString(36)}.part` : target
+  const into = replacing ? partPath(target) : target
   try {
     await copyBytes(src, into, ctx)
-    if (replacing) await replaceFile(into, target)
+    if (replacing) await swapIn(into, target, ctx)
   } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
     // what this copy wrote (never the file it replaces; nor one that turned up under the name meanwhile)
-    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') await fs.rm(into, { force: true }).catch(() => undefined)
+    if (code !== 'EEXIST') await fs.rm(into, { force: true }).catch(() => undefined)
+    // the old file stays until the new one is complete: for that moment both need room. Say so — the old one is kept
+    if (replacing && code === 'ENOSPC') throw new Error(t('ディスクの空き容量が足りません（上書きでは、新しいファイルが書き終わるまで古いファイルも残すため、両方の容量が要ります）'))
     throw err
   }
 }
@@ -358,6 +530,8 @@ async function copyBytes(src: string, dst: string, ctx: Ctx): Promise<void> {
       'copyCancel'
     )
     ctx.stopCurrent = run.cancel
+    // 中止 pressed while this file was being looked at (before there was a copy to stop): stop it now
+    if (ctx.state.cancelled) run.cancel()
     try {
       await run.result
       return
@@ -367,10 +541,36 @@ async function copyBytes(src: string, dst: string, ctx: Ctx): Promise<void> {
       await fs.rm(dst, { force: true }).catch(() => undefined)
     } finally {
       ctx.stopCurrent = null
-      ctx.partial(0)
+      // back to 0 without a report: sent now, the bar would dip by this file until tick() adds it to the done bytes
+      ctx.partial(0, false)
     }
   }
   await fs.copyFile(src, dst, fsConstants.COPYFILE_EXCL)
+}
+
+/**
+ * Put `from` in place of `to` — with 上書きした側をごみ箱へ, `to` goes to the recycle bin first, and back out of it if
+ * the swap then fails: the old file must never end up nowhere. A file the bin cannot take (a path too long for it, or
+ * no helper) is replaced as before.
+ */
+async function swapIn(from: string, to: string, ctx: Ctx): Promise<void> {
+  if (!ctx.binReplaced || to.length >= 260) return replaceFile(from, to)
+  const since = Date.now()
+  try {
+    const r = await host.call<{ aborted?: boolean } | null>('trash', { paths: [to], silent: true }, 120_000)
+    if (r?.aborted) return replaceFile(from, to) // (it stayed where it was)
+  } catch (err) {
+    if (host.isHostFailure(err)) return replaceFile(from, to)
+    throw err // in use, no permission: the replace would stop on the same
+  }
+  const until = Date.now()
+  try {
+    await fs.rename(from, to)
+  } catch (err) {
+    await host.call('restoreTrash', { items: [{ path: to, since, until }] }, 120_000).catch(() => undefined)
+    throw err
+  }
+  ctx.binned.set(path.resolve(to).toLowerCase(), { since, until })
 }
 
 /** Put `from` in place of `to`. A read-only `to` refuses to be replaced: lift that first (Explorer's "replace"
@@ -399,7 +599,7 @@ async function moveOne(src: string, target: string, ctx: Ctx, tally: Tally): Pro
   if (!existing || !st.isDirectory()) {
     // new name, or file over file (rename replaces the target atomically on Windows)
     try {
-      if (existing) await replaceFile(src, target)
+      if (existing) await (sameRoot(src, target) ? swapIn(src, target, ctx) : replaceFile(src, target))
       else await fs.rename(src, target)
       ctx.tick(tally.n, tally.bytes)
       return
@@ -470,6 +670,10 @@ interface WatchRec {
   mtime: number
   /** held off by an operation on this folder or above it */
   suspended: number
+  /** checking that the folder answers before watching it */
+  opening: boolean
+  /** a poll's stat is still out (a share that stopped answering takes ~20 s to fail) */
+  polling: boolean
 }
 const watchers = new Map<string, WatchRec>()
 const changeListeners = new Set<(dir: string) => void>()
@@ -491,20 +695,41 @@ function changed(rec: WatchRec): void {
   }, 250)
 }
 
+/** Whether `dir` answers within `ms`, asked on the thread pool. */
+function answers(dir: string, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms)
+    fs.stat(dir).then(
+      () => (clearTimeout(timer), resolve(true)),
+      () => (clearTimeout(timer), resolve(false))
+    )
+  })
+}
+
+/**
+ * Start watching. fs.watch opens the folder on the main thread: on a share whose server stopped answering (a VPN
+ * that dropped, a NAS asleep) that froze the whole app for ~20 s every time the window came to the front. A stat on
+ * the thread pool goes first; a folder that does not answer in time is not watched (its pane cannot list it either).
+ */
 function open(rec: WatchRec): void {
-  if (rec.w || !foreground || rec.suspended) return
-  try {
-    const w = fsWatch(rec.dir, { persistent: false }, () => changed(rec))
-    w.on('error', () => {
-      // the folder went away (deleted, drive removed): stop holding it; the pane finds out on its next listing
-      w.close()
-      if (rec.w === w) rec.w = null
-      changed(rec)
-    })
-    rec.w = w
-  } catch {
-    /* unwatchable (e.g. drive root without permission) */
-  }
+  if (rec.w || rec.opening || !foreground || rec.suspended) return
+  rec.opening = true
+  void answers(rec.dir, 2000).then((ok) => {
+    rec.opening = false
+    if (!ok || rec.w || !foreground || rec.suspended || watchers.get(rec.dir.toLowerCase()) !== rec) return
+    try {
+      const w = fsWatch(rec.dir, { persistent: false }, () => changed(rec))
+      w.on('error', () => {
+        // the folder went away (deleted, drive removed): stop holding it; the pane finds out on its next listing
+        w.close()
+        if (rec.w === w) rec.w = null
+        changed(rec)
+      })
+      rec.w = w
+    } catch {
+      /* unwatchable (e.g. drive root without permission) */
+    }
+  })
 }
 function close(rec: WatchRec): void {
   rec.w?.close()
@@ -520,8 +745,12 @@ async function statMtime(dir: string): Promise<number> {
 }
 function poll(): void {
   for (const rec of watchers.values()) {
-    if (rec.suspended) continue
+    // one stat at a time per folder: on a share that stopped answering, a new one every 1.5 s piled up and took the
+    // whole thread pool (4 threads) — every other file operation of the app waited behind them
+    if (rec.suspended || rec.polling) continue
+    rec.polling = true
     void statMtime(rec.dir).then((m) => {
+      rec.polling = false
       if (rec.mtime !== m) {
         rec.mtime = m
         changed(rec)
@@ -558,7 +787,7 @@ export function watchDir(dir: string, wc: WebContents): void {
     cur.wc = wc // a reloaded renderer must keep receiving events
     return
   }
-  const rec: WatchRec = { dir, w: null, refs: 1, timer: null, wc, mtime: -1, suspended: 0 }
+  const rec: WatchRec = { dir, w: null, refs: 1, timer: null, wc, mtime: -1, suspended: 0, opening: false, polling: false }
   watchers.set(key, rec)
   open(rec)
   if (!foreground) void statMtime(dir).then((m) => (rec.mtime = m))

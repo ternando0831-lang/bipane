@@ -20,10 +20,43 @@
   DeleteRegKey /ifempty HKCU "Software\Classes\${CLS}"
 !macroend
 
+; Win+E back to Explorer if "Win+E opens Explore Me" is on (native/exploreme-shell/WinE.cs writes the same keys): the
+; command and DelegateExecute from before ours come back from where they were kept (none kept: there were none).
+!define EM_WINE_CLSID "Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}"
+!define EM_WINE "${EM_WINE_CLSID}\shell\opennewwindow"
+!macro exploreMeRestoreWinE
+  ReadRegStr $0 HKCU "${EM_WINE}" "ExploreMe"
+  ${If} $0 == "1"
+    ClearErrors
+    ReadRegStr $1 HKCU "${EM_WINE}" "ExploreMePreviousCommand"
+    ${If} ${Errors}
+      DeleteRegValue HKCU "${EM_WINE}\command" ""
+    ${Else}
+      WriteRegStr HKCU "${EM_WINE}\command" "" $1
+    ${EndIf}
+    ClearErrors
+    ReadRegStr $2 HKCU "${EM_WINE}" "ExploreMePreviousDelegate"
+    ${If} ${Errors}
+      DeleteRegValue HKCU "${EM_WINE}\command" "DelegateExecute"
+    ${Else}
+      WriteRegStr HKCU "${EM_WINE}\command" "DelegateExecute" $2
+    ${EndIf}
+    DeleteRegValue HKCU "${EM_WINE}" "ExploreMe"
+    DeleteRegValue HKCU "${EM_WINE}" "ExploreMePreviousCommand"
+    DeleteRegValue HKCU "${EM_WINE}" "ExploreMePreviousDelegate"
+    ; turning it on created these (HKCU has none of them by default); only removed when nothing else is there
+    DeleteRegKey /ifempty HKCU "${EM_WINE}\command"
+    DeleteRegKey /ifempty HKCU "${EM_WINE}"
+    DeleteRegKey /ifempty HKCU "${EM_WINE_CLSID}\shell"
+    DeleteRegKey /ifempty HKCU "${EM_WINE_CLSID}"
+  ${EndIf}
+!macroend
+
 !macro customUnInstall
   ${ifNot} ${isUpdated}
     !insertmacro exploreMeRestoreFolders "Directory"
     !insertmacro exploreMeRestoreFolders "Drive"
+    !insertmacro exploreMeRestoreWinE
     ; SHCNE_ASSOCCHANGED: Explorer drops its cached verbs
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
     ; electron-updater's downloads (a copy of the installer for differential updates, a pending one): ~160 MB that

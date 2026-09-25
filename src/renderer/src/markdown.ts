@@ -183,8 +183,10 @@ export function renderMarkdown(src: string, o: MarkdownOptions, depth = 0): HTML
       root.append(q)
       continue
     }
-    // pipe table: header, separator, rows
-    if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+    // pipe table: header, separator, rows. (The separator's pattern has one run of spaces before the "|" and one
+    // after it, never two runs side by side: `^\s*\|?\s*` split a line of spaces between them in every way —
+    // quadratic, 36 s for a 256 KB line of spaces)
+    if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*(?:\|\s*)?:?-{2,}/.test(lines[i + 1])) {
       flushPara()
       const cells = (l: string): string[] =>
         l

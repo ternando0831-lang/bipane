@@ -8,7 +8,7 @@ import { inTray, settings, trayAdd, trayRemove } from './state'
 
 export interface TrayHost {
   /** move / copy these into the active pane's folder */
-  transfer(kind: 'copy' | 'move', paths: string[]): void
+  transfer(kind: 'copy' | 'move', paths: string[]): Promise<void> | void
   /** show the item where it lives (navigate the active pane, put the cursor on it) */
   reveal(path: string): void
   /** the parked list changed: persist */
@@ -31,6 +31,8 @@ export class TrayPanel {
   private head = el('side-head tray-head')
   private count = document.createElement('span')
   private list = el('side-group tray-list')
+  /** what the tray's own 移動 is moving right now (lower-cased): only those leave the tray when they have moved */
+  private moving = new Set<string>()
   private missing = new Set<string>()
   private isDir = new Map<string, boolean>()
 
@@ -46,8 +48,8 @@ export class TrayPanel {
       return b
     }
     actions.append(
-      mk(t('移動'), t('アクティブなペインのフォルダーへ移動'), () => this.host.transfer('move', this.validPaths())),
-      mk(t('コピー'), t('アクティブなペインのフォルダーへコピー'), () => this.host.transfer('copy', this.validPaths())),
+      mk(t('移動'), t('アクティブなペインのフォルダーへ移動'), () => this.transfer('move')),
+      mk(t('コピー'), t('アクティブなペインのフォルダーへコピー'), () => this.transfer('copy')),
       mk(t('クリア'), t('すべて外す'), () => this.clear())
     )
     this.root.append(this.head, actions, this.list)
@@ -69,16 +71,28 @@ export class TrayPanel {
         if (paths.length) this.add(paths)
       })
     }
-    // a successful move takes the moved items out of the tray automatically
+    // the tray's own 移動 takes what it moved out of the tray; items moved any other way (a drag, a paste) stay parked
+    // and follow to where they went (main.ts followMoves)
     onOpCompleted((r) => {
       if (r.kind !== 'move' || !r.progress.results) return
-      const moved = r.progress.results.filter((x) => !x.skipped).map((x) => x.src)
+      const moved = r.progress.results.filter((x) => !x.skipped && this.moving.has(x.src.toLowerCase())).map((x) => x.src)
       if (moved.some((p) => inTray(p))) this.remove(moved)
     })
     api.fs.onChanged((dir) => {
       if (settings.tray.some((p) => (parentOf(p) ?? '').toLowerCase() === dir.toLowerCase())) void this.validate()
     })
     void this.validate()
+  }
+
+  /** 移動 / コピー: everything parked into the active pane's folder (the buttons, and the command palette). What the move
+   *  took along leaves the tray (see onOpCompleted above). */
+  transfer(kind: 'move' | 'copy'): void {
+    const paths = this.validPaths()
+    if (kind === 'copy') return void this.host.transfer('copy', paths)
+    for (const p of paths) this.moving.add(p.toLowerCase())
+    void Promise.resolve(this.host.transfer('move', paths)).finally(() => {
+      for (const p of paths) this.moving.delete(p.toLowerCase())
+    })
   }
 
   /** Returns how many were newly added. */
@@ -144,7 +158,9 @@ export class TrayPanel {
       row.dataset['path'] = p
       row.append(iconEl(stubEntry(p, isDir)))
       const text = el('side-text')
-      text.append(el('side-label', baseName(p)), el('side-sub', parentOf(p) ?? ''))
+      // the folder is written right-to-left so a long one keeps its end (the "…" goes in front); the marks keep the
+      // path itself left-to-right — without them "D:\" came out as "\:D" and "\\nas\share" as "\nas\share\\"
+      text.append(el('side-label', baseName(p)), el('side-sub', '\u200e' + (parentOf(p) ?? '') + '\u200e'))
       row.append(text)
       const x = document.createElement('button')
       x.className = 'tray-x'

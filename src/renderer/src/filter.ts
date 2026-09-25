@@ -6,8 +6,6 @@ import { formatKind } from '@shared/formats'
 
 export type Matcher = (e: Entry) => boolean
 
-const DAY = 86_400_000
-
 /** kind: words (English and Japanese) → what they cover */
 const KINDS: Array<{ words: string[]; test: (e: Entry) => boolean }> = [
   { words: ['folder', 'フォルダー', 'フォルダ'], test: (e) => e.isDir },
@@ -53,63 +51,100 @@ function compare(op: string, a: number, b: number): boolean {
   }
 }
 
-/** A named span of days (today, 今週…) as [from, to) ms, or a date "2024-01-31" / "2024/1/31" as that day. */
+/**
+ * A named span of days (today, 今週…) as [from, to) ms, or a date "2024-01-31" / "2024/1/31" as that day. Days are
+ * counted on the calendar, not as 24 hours: the day the clocks change is 23 or 25 hours long, and 24-hour steps put
+ * the boundaries an hour off from then on. A date that does not exist (2024-13-45, 2024-02-30) is no date.
+ */
 function dateRange(word: string, now: number): [number, number] | null {
   const today = new Date(now)
-  today.setHours(0, 0, 0, 0)
-  const d0 = today.getTime()
+  const y0 = today.getFullYear()
+  const m0 = today.getMonth()
+  const dd = today.getDate()
+  const day = (offset: number): number => new Date(y0, m0, dd + offset).getTime()
+  const d0 = day(0)
   const w = word.toLowerCase()
-  const weekStart = d0 - today.getDay() * DAY
-  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1).getTime()
-  const yearStart = new Date(today.getFullYear(), 0, 1).getTime()
+  const dow = today.getDay()
+  const monthStart = new Date(y0, m0, 1).getTime()
+  const yearStart = new Date(y0, 0, 1).getTime()
   switch (w) {
     case 'today':
     case '今日':
-      return [d0, d0 + DAY]
+      return [d0, day(1)]
     case 'yesterday':
     case '昨日':
-      return [d0 - DAY, d0]
+      return [day(-1), d0]
     case 'thisweek':
     case '今週':
-      return [weekStart, weekStart + 7 * DAY]
+      return [day(-dow), day(7 - dow)]
     case 'lastweek':
     case '先週':
-      return [weekStart - 7 * DAY, weekStart]
+      return [day(-dow - 7), day(-dow)]
     case 'thismonth':
     case '今月':
-      return [monthStart, new Date(today.getFullYear(), today.getMonth() + 1, 1).getTime()]
+      return [monthStart, new Date(y0, m0 + 1, 1).getTime()]
     case 'lastmonth':
     case '先月':
-      return [new Date(today.getFullYear(), today.getMonth() - 1, 1).getTime(), monthStart]
+      return [new Date(y0, m0 - 1, 1).getTime(), monthStart]
     case 'thisyear':
     case '今年':
-      return [yearStart, new Date(today.getFullYear() + 1, 0, 1).getTime()]
+      return [yearStart, new Date(y0 + 1, 0, 1).getTime()]
     case 'lastyear':
     case '昨年':
     case '去年':
-      return [new Date(today.getFullYear() - 1, 0, 1).getTime(), yearStart]
+      return [new Date(y0 - 1, 0, 1).getTime(), yearStart]
   }
   const m = /^(\d{4})[-/.](\d{1,2})(?:[-/.](\d{1,2}))?$/.exec(word)
   if (!m) return null
   const y = Number(m[1])
   const mo = Number(m[2]) - 1
+  if (mo < 0 || mo > 11) return null
   if (m[3] === undefined) return [new Date(y, mo, 1).getTime(), new Date(y, mo + 1, 1).getTime()] // a month
-  const from = new Date(y, mo, Number(m[3])).getTime()
-  return [from, from + DAY]
+  const d = Number(m[3])
+  const from = new Date(y, mo, d)
+  if (from.getFullYear() !== y || from.getMonth() !== mo || from.getDate() !== d) return null // rolled over: no such day
+  return [from.getTime(), new Date(y, mo, d + 1).getTime()]
 }
 
-/** `*` and `?` as in Windows: the whole name must match. */
+/**
+ * `*` and `?` as in Windows: the whole name must match, case aside. Matched by walking both strings and going back
+ * only to the last `*` — a regex made of `.*` pieces backtracks through every split of the name (`*a*a*a*a*a*a*b`
+ * against a long name of a's ran for minutes).
+ */
 function globMatcher(pattern: string): Matcher {
-  const re = new RegExp('^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'is')
-  return (e) => re.test(e.name)
+  const p = Array.from(pattern.toLowerCase())
+  return (e) => wildMatch(p, Array.from(e.name.toLowerCase()))
+}
+function wildMatch(p: string[], s: string[]): boolean {
+  let i = 0 // in the pattern
+  let j = 0 // in the name
+  let star = -1 // the last * seen
+  let mark = 0 // where in the name that * began to stand for characters
+  while (j < s.length) {
+    if (i < p.length && (p[i] === '?' || (p[i] !== '*' && p[i] === s[j]))) {
+      i++
+      j++
+    } else if (i < p.length && p[i] === '*') {
+      star = i++
+      mark = j
+    } else if (star >= 0) {
+      i = star + 1
+      j = ++mark
+    } else return false
+  }
+  while (i < p.length && p[i] === '*') i++
+  return i === p.length
 }
 
 /** One term → a matcher. */
 function term(raw: string, now: number): Matcher {
-  const colon = raw.indexOf(':')
+  // the condition is read in its NFKC form: typed with the IME on, `種類：画像` / `サイズ：＞１０ＭＢ` come with full-width
+  // characters (the Japanese keys cannot even be typed with it off). Text to find in names is taken as it is
+  const norm = raw.normalize('NFKC')
+  const colon = norm.indexOf(':')
   if (colon > 0) {
-    const key = raw.slice(0, colon).toLowerCase()
-    const arg = raw.slice(colon + 1)
+    const key = norm.slice(0, colon).toLowerCase()
+    const arg = norm.slice(colon + 1)
     switch (key) {
       case 'ext':
       case '拡張子': {

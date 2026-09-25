@@ -77,8 +77,8 @@ export const page: Record<string, Phrase> = {
   '名前の変更（その場で編集、Tab で次へ）。複数選択は連番・置換・前後追加のまとめて変更':
     'Rename (edit in place; Tab for the next item). With multiple items selected, rename them all at once — numbering, find and replace, or add a prefix/suffix',
   'ごみ箱へ / 完全に削除': 'To the Recycle Bin / delete permanently',
-  '元に戻す / やり直す（移動・コピー・名前変更・新規作成・圧縮・展開。ごみ箱は対象外）':
-    "Undo / redo (move, copy, rename, create, compress, and extract; Recycle Bin actions aren't included)",
+  '元に戻す / やり直す（移動・コピー・名前変更・新規作成・圧縮・展開・ごみ箱への削除）':
+    'Undo / redo (move, copy, rename, create, compress, extract, and moving to the Recycle Bin)',
   ドラッグ: 'Drag',
   '同じドライブ内は移動、別ドライブはコピー（Ctrl でコピー、Shift で移動）': 'Same drive moves, different drive copies (Ctrl to copy, Shift to move)',
   // help dialog: right-click menu

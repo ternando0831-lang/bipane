@@ -1,0 +1,462 @@
+// 書庫をフォルダーのように開く (read-only). An archive file is a folder whose items are its entries — C:\dl\a.zip\docs\x.txt,
+// as Explorer shows a zip. Only a listing that failed (the path is not a folder) looks for an archive above it, so
+// ordinary folders pay nothing. An archive is read once into a tree (again when the file changes); a few are kept.
+//
+// Nothing here writes into an archive. Taking items out goes through the copy engine (fsops.ts runOp): they are
+// extracted into a folder on the destination's drive first, then go in as a move would — the conflict questions, the
+// undo and 上書きした側をごみ箱へ come along. Opening one takes it out into a folder of its own under %TEMP%.
+import { createHash } from 'node:crypto'
+import { promises as fs, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import type { DirListing, Entry } from '@shared/types'
+import { isArchiveExt, safeName, STREAM_EXTS } from '@shared/archives'
+import { t } from '@shared/i18n'
+import { extractZipItems, zipItems } from './archive'
+import { build, find, normParts, walk, type Node } from './archivetree'
+import { describeError, typeNamesFor } from './listing'
+import { extract7zItems, isNotArchive, list7zItems, unwrapStream, type Run } from './sevenzip'
+import { markFromInternet, zoneOf } from './zone'
+
+/** past this many items an archive is not opened as a folder (a disc image of a million files): extract it instead */
+const MAX_ITEMS = 200_000
+/** archives whose trees are kept */
+const KEEP = 4
+
+interface Tree {
+  file: string
+  /** size and time of the file when it was read: another answer means it was replaced */
+  stamp: string
+  root: Node
+  /** what takes items out: yauzl, or 7-Zip (every other format, and a zip with a method yauzl cannot decode) */
+  reader: 'zip' | '7z'
+  /** the file the reader opens: the archive, or the .tar a compressed tarball was unwrapped into */
+  source: string
+  /** the folder that .tar is in: removed with the tree, once nothing is reading it */
+  unwrapped?: string
+  users: number
+  dropped: boolean
+}
+
+class TooMany extends Error {}
+
+const trees = new Map<string, Tree>()
+const reading = new Map<string, Promise<Tree>>()
+
+function tooMany(count: number): void {
+  if (count > MAX_ITEMS) throw new TooMany(t('項目が多すぎるため（{n} 件）、フォルダーとしては開けません。展開してから開いてください', { n: count.toLocaleString() }))
+}
+
+const hash = (s: string): string => createHash('sha1').update(s).digest('hex').slice(0, 16)
+const tmpRoot = (kind: string): string => path.join(os.tmpdir(), kind)
+
+async function read(file: string, stamp: string): Promise<Tree> {
+  const base = { file, stamp, users: 0, dropped: false }
+  const ext = path.extname(file).toLowerCase()
+  if (ext === '.zip') {
+    try {
+      const z = await zipItems(file, MAX_ITEMS)
+      tooMany(z.count)
+      return { ...base, root: build(z.items), reader: z.needs7z ? '7z' : 'zip', source: file }
+    } catch (err) {
+      if (err instanceof TooMany) throw err
+      // not a zip yauzl can read (a self-extracting one, a split one, another format named .zip): 7-Zip tries
+    }
+  }
+  const l = await list7zItems(file, MAX_ITEMS)
+  if (!l) throw new Error(t('中止しました'))
+  tooMany(l.count)
+  // a compressed tarball (x.tar.gz): its one item is the .tar — taken off once, and the tar is what is shown
+  const one = l.items.length === 1 ? l.items[0] : null
+  if (STREAM_EXTS.has(ext) && one && !one.isDir && /\.tar$/i.test(one.path) && normParts(one.path)) {
+    const into = path.join(tmpRoot('exploreme-arch'), hash(file.toLowerCase() + '|' + stamp))
+    await fs.rm(into, { recursive: true, force: true }).catch(() => undefined)
+    await fs.mkdir(into, { recursive: true })
+    try {
+      const tar = await unwrapStream(file, one.path, into)
+      if (!tar) throw new Error(t('中止しました'))
+      const inner = await list7zItems(tar, MAX_ITEMS)
+      if (!inner) throw new Error(t('中止しました'))
+      tooMany(inner.count)
+      return { ...base, root: build(inner.items), reader: '7z', source: tar, unwrapped: into }
+    } catch (err) {
+      await fs.rm(into, { recursive: true, force: true }).catch(() => undefined)
+      if (!isNotArchive(err)) throw err
+      // named .tar but not one: the outer layer's one file is what there is to show
+    }
+  }
+  return { ...base, root: build(l.items), reader: '7z', source: file }
+}
+
+function drop(tree: Tree): void {
+  if (trees.get(tree.file.toLowerCase()) === tree) trees.delete(tree.file.toLowerCase())
+  tree.dropped = true
+  if (!tree.users && tree.unwrapped) void fs.rm(tree.unwrapped, { recursive: true, force: true }).catch(() => undefined)
+}
+
+/** The archive's tree: kept while the file stays the same (size and time), read again when it changed. */
+async function treeOf(file: string): Promise<Tree> {
+  const st = await fs.stat(file)
+  const stamp = `${st.size}|${st.mtimeMs}`
+  const key = file.toLowerCase()
+  const have = trees.get(key)
+  if (have && have.stamp === stamp) {
+    trees.delete(key)
+    trees.set(key, have) // the most recently used last
+    return have
+  }
+  const pending = reading.get(key + '|' + stamp)
+  if (pending) return pending
+  const p = read(file, stamp)
+    .then((tree) => {
+      const old = trees.get(key)
+      if (old) drop(old)
+      trees.set(key, tree)
+      while (trees.size > KEEP) drop(trees.values().next().value as Tree)
+      return tree
+    })
+    .finally(() => reading.delete(key + '|' + stamp))
+  reading.set(key + '|' + stamp, p)
+  return p
+}
+
+/**
+ * Where `p` is in an archive: the archive and the item's path in it (the parts as the app names them), or null. The
+ * first real file with an archive's extension on the way up is the archive; an archive inside it (a.zip\b.zip\…) is an
+ * item like any other — opening it takes it out first.
+ */
+export async function locate(p: string): Promise<{ file: string; inner: string[] } | null> {
+  let cur = path.resolve(p)
+  const inner: string[] = []
+  for (;;) {
+    if (isArchiveExt(path.extname(cur).toLowerCase())) {
+      const st = await fs.stat(cur).catch(() => null)
+      if (st?.isFile()) return { file: cur, inner: inner.reverse() }
+      if (st) return null // a real folder of that name: had it the item, it would have been listed
+    }
+    const up = path.dirname(cur)
+    if (up === cur) return null
+    inner.push(path.basename(cur))
+    cur = up
+  }
+}
+
+
+/** What went wrong reading an archive, in words for the pane. */
+function readError(err: unknown): string {
+  if (err instanceof TooMany) return err.message
+  const msg = err instanceof Error ? err.message : describeError(err)
+  return msg || t('書庫として開けませんでした（壊れているか、対応していない形式です）')
+}
+
+function toEntry(dir: string, n: Node): Entry {
+  return {
+    name: n.name,
+    path: path.join(dir, n.name),
+    isDir: n.isDir,
+    isLink: n.link,
+    hidden: false,
+    size: n.isDir ? 0 : n.size,
+    mtime: n.mtime,
+    birthtime: 0,
+    ext: n.isDir ? '' : path.extname(n.name).toLowerCase(),
+    attrs: '',
+    attr: 0,
+    system: false,
+    cloud: 0,
+    virt: true,
+    packed: n.packed,
+    ...(n.encrypted ? { encrypted: true } : {})
+  }
+}
+
+/** The listing of a folder inside an archive; null when `p` is not inside one (the caller's error stands then). */
+export async function listArchive(p: string): Promise<DirListing | null> {
+  const at = await locate(p)
+  if (!at) return null
+  const archive = { file: at.file, inner: at.inner.join('\\') }
+  let tree: Tree
+  try {
+    tree = await treeOf(at.file)
+  } catch (err) {
+    return { path: p, entries: [], error: readError(err), archive }
+  }
+  const node = find(tree.root, at.inner)
+  if (!node) return { path: p, entries: [], error: t('パスが見つかりません'), archive }
+  if (!node.isDir) return { path: p, entries: [], error: t('フォルダではありません'), archive }
+  const entries = [...node.kids!.values()].map((n) => toEntry(p, n))
+  return { path: p, entries, types: await typeNamesFor(entries), archive }
+}
+
+/** The folders in a folder inside an archive (the breadcrumb's › menu); null when `p` is not inside one. */
+export async function archiveSubdirs(p: string): Promise<string[] | null> {
+  const at = await locate(p)
+  if (!at) return null
+  const node = find((await treeOf(at.file)).root, at.inner)
+  if (!node?.isDir) return null
+  return [...node.kids!.values()].filter((n) => n.isDir).map((n) => n.name)
+}
+
+/** What `p` is inside an archive (the address bar, the conflict question); null when it is not an item of one. */
+export async function archiveStat(p: string): Promise<{ isDir: boolean; size: number; mtime: number } | null> {
+  const at = await locate(p)
+  if (!at) return null
+  try {
+    const node = find((await treeOf(at.file)).root, at.inner)
+    return node ? { isDir: node.isDir, size: node.isDir ? 0 : node.size, mtime: node.mtime } : null
+  } catch {
+    return null
+  }
+}
+
+interface Ctl {
+  cancelled: boolean
+  /** stops what is being taken out right now */
+  stop?: () => void
+}
+
+/**
+ * Take `nodes` (with everything in them) out of the archive into `dest`, each at its full path in the archive
+ * (dest\docs\x.txt). Password-protected items and links stay in, with a note. False when cancelled.
+ */
+async function takeOut(
+  tree: Tree,
+  nodes: Node[],
+  dest: string,
+  ctl: Ctl,
+  notes: string[],
+  progress: (done: number, total: number, current: string) => void,
+  maxFile: { bytes: number; fs: string }
+): Promise<boolean> {
+  const all: Node[] = []
+  for (const n of nodes) walk(n, all)
+  const files = all.filter((n) => !n.isDir)
+  const skip = new Set<Node>()
+  for (const f of files) {
+    const name = f.parts.join('/')
+    if (f.encrypted) notes.push(t('{name}: パスワード付きの項目は展開できません', { name }))
+    else if (f.link) notes.push(t('{name}: シンボリック リンクは展開しません', { name }))
+    else if (f.size > maxFile.bytes) notes.push(`${name}: ${t('ファイルが大きすぎて、コピー先のファイル システム ({fs}) に置けません（上限 4 GB）', { fs: maxFile.fs })}`)
+    else continue
+    skip.add(f)
+  }
+  // folders come along even when empty
+  for (const n of all) if (n.isDir) await fs.mkdir(path.join(dest, ...n.parts.map(safeName)), { recursive: true })
+  const want = files.filter((f) => !skip.has(f))
+  const total = want.length
+  let done = 0
+  const zone = await zoneOf(tree.file)
+  tree.users++
+  try {
+    if (tree.reader === 'zip') {
+      const keys = new Set(want.map((f) => f.parts.map(safeName).join('\\').toLowerCase()))
+      const written = await extractZipItems(
+        tree.source,
+        dest,
+        (parts) => keys.has(parts.map(safeName).join('\\').toLowerCase()),
+        ctl,
+        (name) => progress(++done, total, name),
+        notes
+      )
+      if (!written) return false
+      await markFromInternet(zone, written)
+      return true
+    }
+    // 7-Zip takes the names it listed. A name it reads as a wildcard (* ?) may bring others along — only the ones asked
+    // for are moved on from here; one that did not come out (a name the list could not express) is taken with a full
+    // extraction after all
+    let run: Run | null = null
+    ctl.stop = () => run?.cancel()
+    // the full extraction leaves out what cannot come out anywhere in the archive: a password-protected item would stop
+    // it at "Enter password" (no terminal), failing the items asked for with it
+    const never = walk(tree.root)
+      .filter((n) => !n.isDir && (n.encrypted || n.link))
+      .map((n) => n.raw)
+    const once = async (include: string[] | undefined): Promise<boolean> => {
+      const r = await extract7zItems(
+        tree.source,
+        dest,
+        include ?? [],
+        (n, name) => progress(Math.min(n, total), total, name),
+        (x) => {
+          run = x
+          if (ctl.cancelled) x.cancel()
+        },
+        include ? [] : never
+      )
+      if (!r) return false
+      await markFromInternet(zone, r.written)
+      for (const e of r.errors) notes.push(e)
+      return true
+    }
+    if (!want.length) return true
+    if (!(await once(want.map((f) => f.raw)))) return false
+    const missing = []
+    for (const f of want) if (!(await fs.lstat(path.join(dest, ...f.parts.map(safeName))).catch(() => null))) missing.push(f)
+    if (missing.length && !ctl.cancelled) {
+      if (!(await once(undefined))) return false
+    }
+    return !ctl.cancelled
+  } finally {
+    ctl.stop = undefined
+    tree.users--
+    if (tree.dropped && !tree.users && tree.unwrapped) void fs.rm(tree.unwrapped, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+/** One of the folders above `p` is named as an archive is (a.zip\…): only then can `p` be an item inside one. */
+function archiveAbove(p: string): boolean {
+  const parts = path.resolve(p).split(path.sep)
+  parts.pop()
+  return parts.some((s) => isArchiveExt(path.extname(s).toLowerCase()))
+}
+
+/**
+ * For the copy engine: which of `sources` are items inside an archive. A path that exists is itself (a zip file copied
+ * is the zip file); one that does not and has an archive above it is an item of that archive.
+ */
+export async function archiveSources(sources: string[]): Promise<Set<number>> {
+  const out = new Set<number>()
+  await Promise.all(
+    sources.map(async (s, i) => {
+      // only a path with an archive's name among the folders above it can be an item of one: the rest are not asked
+      // about (a paste of thousands of files would look at each of them once more)
+      if (!archiveAbove(s)) return
+      if (await fs.lstat(s).then(() => true, () => false)) return
+      const at = await locate(s)
+      if (at && at.inner.length) out.add(i)
+    })
+  )
+  return out
+}
+
+/**
+ * For the copy engine: take the archive items among `sources` (the indexes in `which`) out into `staging` (a folder
+ * on the destination's drive). index → the real path the item is at now; an item that could not be found is left
+ * out (the engine reports it). Throws when there is no room for them; resolves null when cancelled.
+ */
+export async function stageArchiveItems(
+  sources: string[],
+  which: Set<number>,
+  staging: string,
+  ctl: Ctl,
+  notes: string[],
+  progress: (done: number, total: number, current: string) => void,
+  maxFile: { bytes: number; fs: string }
+): Promise<Map<number, string> | null> {
+  const out = new Map<number, string>()
+  // one pass per archive (a selection is from one folder, so nearly always one archive)
+  const groups = new Map<string, Array<{ i: number; node: Node }>>()
+  const treesOf = new Map<string, Tree>()
+  for (const i of which) {
+    const at = await locate(sources[i])
+    if (!at) continue
+    const tree = await treeOf(at.file)
+    const node = find(tree.root, at.inner)
+    if (!node) continue
+    const key = at.file.toLowerCase()
+    treesOf.set(key, tree)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key)!.push({ i, node })
+  }
+  // room for what comes out, asked before any of it is written
+  let need = 0
+  for (const g of groups.values()) {
+    const all: Node[] = []
+    for (const { node } of g) walk(node, all)
+    for (const n of all) if (!n.isDir) need += n.size
+  }
+  const st = await Promise.race([fs.statfs(staging).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 3000))])
+  if (st && need > st.bavail * st.bsize) throw new Error(t('コピー先の空き容量が足りません（必要: {need}、空き: {free}）', { need: sizeText(need), free: sizeText(st.bavail * st.bsize) }))
+  let n = 0
+  for (const [key, g] of groups) {
+    const tree = treesOf.get(key)!
+    // each archive in a folder of its own inside the staging one: two archives may hold items of one name
+    const dest = path.join(staging, String(n++))
+    await fs.mkdir(dest, { recursive: true })
+    if (!(await takeOut(tree, g.map((x) => x.node), dest, ctl, notes, progress, maxFile))) return null
+    for (const { i, node } of g) {
+      const at = path.join(dest, ...node.parts.map(safeName))
+      if (await fs.lstat(at).then(() => true, () => false)) out.set(i, at)
+    }
+  }
+  return out
+}
+
+function sizeText(bytes: number): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let v = bytes
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i++
+  }
+  return `${i ? v.toFixed(v < 10 ? 1 : 0) : v} ${units[i]}`
+}
+
+/**
+ * Opening an item inside an archive: it is taken out into a folder of its own under %TEMP% (once for as long as the
+ * archive stays the same) and that file's path comes back — the page opens it, or goes into it when it is an archive
+ * itself. A downloaded archive's mark comes along (SmartScreen, Protected View).
+ */
+export async function takeOutToOpen(p: string): Promise<string> {
+  const at = await locate(p)
+  if (!at || !at.inner.length) throw new Error(t('パスが見つかりません'))
+  const tree = await treeOf(at.file)
+  const node = find(tree.root, at.inner)
+  if (!node) throw new Error(t('パスが見つかりません'))
+  const dir = path.join(tmpRoot('exploreme-open'), hash(at.file.toLowerCase() + '|' + tree.stamp + '|' + at.inner.join('\\').toLowerCase()))
+  const target = path.join(dir, ...node.parts.map(safeName))
+  if (await fs.lstat(target).then(() => true, () => false)) return target
+  const work = dir + '.part'
+  await fs.rm(work, { recursive: true, force: true }).catch(() => undefined)
+  await fs.mkdir(work, { recursive: true })
+  const notes: string[] = []
+  try {
+    const ok = await takeOut(tree, [node], work, { cancelled: false }, notes, () => undefined, { bytes: Infinity, fs: '' })
+    const got = path.join(work, ...node.parts.map(safeName))
+    if (!ok || !(await fs.lstat(got).then(() => true, () => false))) throw new Error(notes[0] ?? t('書庫から取り出せませんでした'))
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined)
+    await fs.rename(work, dir)
+    return target
+  } finally {
+    await fs.rm(work, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+/** A fresh folder for what Ctrl+C takes out of an archive (the clipboard gets its items). */
+export async function clipFolder(): Promise<string> {
+  const root = tmpRoot('exploreme-clip')
+  await fs.mkdir(root, { recursive: true })
+  return fs.mkdtemp(path.join(root, 'c'))
+}
+
+/**
+ * At start-up: what was taken out for opening or copying more than a day ago, and unwrapped tarballs left by a run that
+ * did not get to remove them. By age, not all of them: a test copy of the app (a profile of its own) shares %TEMP%
+ * with the one in use.
+ */
+export async function sweepTemp(): Promise<void> {
+  const dayAgo = Date.now() - 24 * 3600_000
+  for (const kind of ['exploreme-open', 'exploreme-clip', 'exploreme-arch']) {
+    const root = tmpRoot(kind)
+    for (const name of await fs.readdir(root).catch((): string[] => [])) {
+      const p = path.join(root, name)
+      const st = await fs.stat(p).catch(() => null)
+      if (st && st.mtimeMs < dayAgo) await fs.rm(p, { recursive: true, force: true }).catch(() => undefined)
+    }
+  }
+}
+
+/** On quit: the unwrapped tarballs of the trees kept (they can be big; one file each, so this is quick). */
+export function dropTrees(): void {
+  for (const tr of trees.values()) {
+    if (!tr.unwrapped) continue
+    try {
+      rmSync(tr.unwrapped, { recursive: true, force: true })
+    } catch {
+      /* in use: the next start's sweep takes it */
+    }
+  }
+  trees.clear()
+}

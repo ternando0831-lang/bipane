@@ -8,6 +8,8 @@ export interface MenuItem {
   checked?: boolean
   /** 16px line icon (SVG path in a 16×16 box) in the icon column */
   icon?: string
+  /** a ready element for the icon column instead (a folder's own Windows icon); a check mark still wins */
+  img?: Element
   action?: () => void
   /** a row of color dots instead of a command (カラーラベル); `on` marks the current one */
   swatches?: Array<{ color: string; title: string; on?: boolean; action: () => void }>
@@ -39,18 +41,47 @@ function onDocDown(ev: MouseEvent): void {
   if (current && !current.contains(ev.target as Node)) closeMenu()
 }
 
+/** letters typed into an open menu (jump to the item that starts with them), and when the last one came */
+let typed = ''
+let typedAt = 0
+
 function onDocKey(ev: KeyboardEvent): void {
   if (!current) return
   const items = Array.from(current.querySelectorAll<HTMLElement>('.menu-item:not(.disabled), .menu-iconbtn:not(:disabled), .menu-swatch'))
   const idx = items.findIndex((i) => i.classList.contains('hover'))
+  // the highlighted item is kept in view: a menu taller than the window scrolls, and ↓ went on out of sight
+  const highlight = (next: number): void => {
+    items.forEach((i, n) => i.classList.toggle('hover', n === next))
+    items[next]?.scrollIntoView({ block: 'nearest' })
+  }
   if (ev.key === 'Escape') {
     closeMenu()
   } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
     ev.preventDefault()
     const fwd = ev.key === 'ArrowDown' || ev.key === 'ArrowRight'
     // nothing highlighted yet: ↓ starts at the first item, ↑ at the last
-    const next = fwd ? (idx + 1) % items.length : idx < 0 ? items.length - 1 : (idx - 1 + items.length) % items.length
-    items.forEach((i, n) => i.classList.toggle('hover', n === next))
+    highlight(fwd ? (idx + 1) % items.length : idx < 0 ? items.length - 1 : (idx - 1 + items.length) % items.length)
+  } else if (ev.key === 'Home' || ev.key === 'End' || ev.key === 'PageDown' || ev.key === 'PageUp') {
+    ev.preventDefault()
+    const last = items.length - 1
+    const at = Math.max(0, idx)
+    highlight(ev.key === 'Home' ? 0 : ev.key === 'End' ? last : ev.key === 'PageDown' ? Math.min(last, at + 10) : Math.max(0, at - 10))
+  } else if (ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey && ev.key !== ' ') {
+    // typing a name's first letters goes to it, as in Windows' menus (a folder's › list holds hundreds)
+    ev.preventDefault()
+    const now = performance.now()
+    typed = now - typedAt < 1000 ? typed + ev.key.toLowerCase() : ev.key.toLowerCase()
+    typedAt = now
+    const label = (el: HTMLElement): string => (el.querySelector('.menu-label')?.textContent ?? '').toLowerCase()
+    // a new first letter looks from the item after the highlighted one (pressing it again walks through them)
+    const from = typed.length === 1 ? idx + 1 : Math.max(0, idx)
+    for (let k = 0; k < items.length; k++) {
+      const n = (from + k) % items.length
+      if (label(items[n]).startsWith(typed)) {
+        highlight(n)
+        break
+      }
+    }
   } else if (ev.key === 'Enter') {
     ev.preventDefault()
     items[idx]?.click()
@@ -106,7 +137,7 @@ export function showMenu(x: number, y: number, items: MenuItem[], iconRow?: Menu
     }
     m.append(row)
   }
-  const hasIcons = items.some((it) => it.icon || it.checked !== undefined)
+  const hasIcons = items.some((it) => it.icon || it.img || it.checked !== undefined)
   for (const it of items) {
     if (it.separator) {
       m.append(Object.assign(document.createElement('div'), { className: 'menu-sep' }))
@@ -146,6 +177,7 @@ export function showMenu(x: number, y: number, items: MenuItem[], iconRow?: Menu
       const ic = document.createElement('span')
       ic.className = 'menu-icon'
       if (it.checked) ic.append(svgIcon(CHECK))
+      else if (it.img) ic.append(it.img)
       else if (it.icon) ic.append(svgIcon(it.icon))
       row.append(ic)
     }
@@ -178,6 +210,10 @@ export function showMenu(x: number, y: number, items: MenuItem[], iconRow?: Menu
   const py = y + r.height > window.innerHeight - 8 ? Math.max(4, Math.min(y - r.height, window.innerHeight - r.height - 8)) : y
   m.style.left = px + 'px'
   m.style.top = py + 'px'
+  // a menu that scrolls opens at its checked item (the folder you are in, in a › list of hundreds)
+  const checked = m.querySelector<HTMLElement>('.menu-item[aria-checked="true"]')
+  if (checked && m.scrollHeight > m.clientHeight) m.scrollTop = checked.offsetTop - (m.clientHeight - checked.offsetHeight) / 2
+  typed = ''
   current = m
   setTimeout(() => {
     document.addEventListener('mousedown', onDocDown, true)

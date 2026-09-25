@@ -6,7 +6,10 @@ import { api } from './api'
 import { setWicExts } from '@shared/formats'
 import { loadNewFileTypes } from './newtypes'
 import { isDialogOpen } from './dialog'
-import { copyOrMove, onOpCompleted, onRenamed, setFileHolder, whenOpsIdle } from './ops'
+import { inArchive, readOnlyNotice } from './archives'
+import { setEjectHooks } from './eject'
+import { forgetExists } from './exists'
+import { checkClipboard, copyOrMove, onClipboardState, onOpCompleted, onRenamed, setFileHolder, whenOpsIdle } from './ops'
 import { applyColumnStyles, PaneView, type PaneHost } from './pane'
 import { Preview } from './preview'
 import { Sidebar } from './sidebar'
@@ -35,6 +38,7 @@ import {
   remapPaths,
   rememberFolderView,
   savePersisted,
+  setDownloadsFolder,
   settings,
   system,
   toggleFavorite,
@@ -44,7 +48,7 @@ import {
 import { FEATURE_KEYS, sanitizePatch, sanitizePrefs, type Prefs } from './prefs'
 import { setFormatPrefs } from './format'
 import { EASE, motionOk } from './motion'
-import { actionToast, alert, confirm, infoToast, prompt } from './dialog'
+import { actionToast, alert, confirm, dismissUndoToast, infoToast, prompt, undoToast } from './dialog'
 import { allLabeledPaths, batchLabelChanges, exportLabels, importLabels, onLabelsChanged } from './labels'
 import {
   exportWorkspaces,
@@ -56,13 +60,13 @@ import {
   workspaces,
   type Workspace
 } from './workspaces'
-import { redo, undo } from './undo'
+import { isLatestUndo, onUndoPushed, redo, undo, type UndoEntry } from './undo'
 import { TrayPanel } from './tray'
 import { CommandBar } from './commandbar'
 import { QuickLook } from './quicklook'
 import { isPaletteOpen, openPalette } from './palette'
 import { commandList, commandReady, paletteSource, type CommandContext } from './commands'
-import { comboOf, sameCombo } from './keys'
+import { comboOf, keyLabel, sameCombo, withKey } from './keys'
 import { isMenuOpen } from './menu'
 
 const app = document.getElementById('app')!
@@ -155,6 +159,8 @@ const host: PaneHost = {
     persist()
   },
   visited: (p) => {
+    // (a folder inside an archive is not one Windows or the home page can open again as such)
+    if (inArchive(p)) return
     noteRecent(p)
     listsChanged()
     void pruneRecent()
@@ -166,6 +172,8 @@ const host: PaneHost = {
     listsChanged()
   },
   trayToggle: (paths) => {
+    // items inside an archive have no files to park (read-only; they come out by a copy)
+    if (paths.some(inArchive)) return readOnlyNotice()
     const r = tray.toggle(paths)
     // what really went in: the tray holds TRAY_MAX, and items already parked are not counted twice
     if (r.kind === 'added') {
@@ -215,6 +223,8 @@ function commandContext(): CommandContext {
     redo: () => void doUndo(true),
     quickLook: openQuickLook,
     trayToggle: (paths) => host.trayToggle(paths),
+    trayTransfer: (kind) => tray.transfer(kind),
+    trayClear: () => tray.clear(),
     toggleFavorite: doToggleFavorite,
     revealInNav: (p) => void sidebar.reveal(p),
     places: () => sidebar.placesList,
@@ -268,6 +278,7 @@ async function syncOther(p: PaneView, from: string, to: string): Promise<void> {
 
 function doToggleFavorite(p: string): void {
   if (isHomePath(p)) return
+  if (inArchive(p)) return infoToast(t('書庫の中のフォルダーはピン留めできません'))
   const r = toggleFavorite(p, baseName(p) || p)
   const name = baseName(p) || p
   if (r === 'full') {
@@ -298,6 +309,7 @@ function listsChanged(): void {
 
 /** Ctrl+Z / Ctrl+Y: run the journal, then re-list both panes (the change may touch either side). */
 async function doUndo(isRedo: boolean): Promise<void> {
+  dismissUndoToast() // (what it offered is what this undoes, or no longer the latest)
   // the step may move or bin the file the preview is playing (it would hold it open): let go first, and pick it up
   // again afterwards when it is still there (nothing undone, or a step about other files)
   preview.releaseMedia()
@@ -306,6 +318,30 @@ async function doUndo(isRedo: boolean): Promise<void> {
   for (const p of panes) void p.refresh()
   void preview.resumeIfPresent()
 }
+/** What a step did, said for its 元に戻す toast. Only the ones that are easy to regret: a delete, a move or copy (a
+ *  drag dropped on the wrong folder), a batch rename. A new folder or a single rename shows itself in the list. */
+function undoOfferText(e: UndoEntry): string | null {
+  const one = (p: string): string => baseName(p)
+  switch (e.kind) {
+    case 'trash':
+      return e.paths.length === 1 ? t('{name} をごみ箱に移動しました', { name: one(e.paths[0]) }) : t('{n} 個の項目をごみ箱に移動しました', { n: e.paths.length })
+    case 'move':
+      return e.items.length === 1 ? t('{name} を移動しました', { name: one(e.items[0].from) }) : t('{n} 個の項目を移動しました', { n: e.items.length })
+    case 'copy':
+      return e.items.length === 1 ? t('{name} をコピーしました', { name: one(e.items[0].from) }) : t('{n} 個の項目をコピーしました', { n: e.items.length })
+    case 'rename':
+      return e.items.length > 1 ? t('{n} 個の項目の名前を変更しました', { n: e.items.length }) : null
+    default:
+      return null
+  }
+}
+onUndoPushed((e) => {
+  const text = undoOfferText(e)
+  if (!text) return dismissUndoToast() // (the one it showed is no longer the latest step)
+  undoToast(text, () => {
+    if (isLatestUndo(e)) void doUndo(false)
+  })
+})
 let homePath = 'C:\\'
 
 /** The one place the hidden-files setting changes: keeps the title-bar button, both panes and storage in step. */
@@ -316,6 +352,7 @@ function setShowHidden(on: boolean): void {
     p.invalidateView()
     p.render()
   }
+  sidebar.refreshTree() // (the tree lists hidden folders too while they are shown)
   persist()
 }
 
@@ -351,6 +388,7 @@ function applyPrefs(patch: Partial<Prefs>): void {
   if (changed('theme')) applyTheme()
   if (changed('features')) applyFeatures()
   if (changed('showHidden')) setShowHidden(settings.showHidden)
+  if (changed('keymap')) labelTitleButtons()
   applyListPrefs()
   if ((['extensions', 'density', 'foldersFirst', 'sizeFormat', 'dateFormat', 'checkboxes', 'features'] as const).some(changed)) {
     for (const p of panes) {
@@ -362,6 +400,23 @@ function applyPrefs(patch: Partial<Prefs>): void {
   persist()
 }
 api.prefs.onApply((patch) => applyPrefs(sanitizePatch(patch)))
+
+/** The title bar's buttons name their keys as the user has them (設定 → ショートカット), not the defaults: a moved key
+ *  was still shown as the old one — which then did nothing. */
+function labelTitleButtons(): void {
+  const tips: Array<[string, string, string, string]> = [
+    ['btn-layout', t('1画面 / 2画面の切替'), 'layout', 'Ctrl+Shift+D'],
+    ['btn-sync', t('ペインの同期ナビゲーション'), 'sync', 'Ctrl+Shift+S'],
+    ['btn-hidden', t('隠しファイルを表示 / 隠す'), 'hidden', 'Ctrl+H'],
+    ['btn-preview', t('プレビュー ウィンドウ'), 'preview', 'Alt+P'],
+    ['btn-settings', t('設定'), 'settings', 'Ctrl+,'],
+    ['btn-help', t('キーボードショートカット'), 'help', 'F1']
+  ]
+  for (const [el, label, id, key] of tips) {
+    const b = document.getElementById(el)
+    if (b) b.title = withKey(label, keyLabel(id, key))
+  }
+}
 
 /** Preferences the lists read at render time (formats) or through classes on the page (density, check boxes). */
 function applyListPrefs(): void {
@@ -508,6 +563,21 @@ function active(): PaneView {
   return panes[activeIndex]
 }
 
+// 取り出す: the preview lets go of a playing file first; once the drive is out, panes showing it go to the home page
+// (Explorer's windows go to PC). A drive coming or going redraws the home page's drive cards too
+setEjectHooks({
+  before: () => preview.releaseMedia(),
+  after: (root, gone) => {
+    forgetExists()
+    if (gone) for (const p of panes) if (!p.isHome && isInsideOf(p.tab.path, root)) void p.navigate(HOME_PATH)
+    void preview.resumeIfPresent()
+  }
+})
+api.fs.onDrivesChanged(() => {
+  forgetExists()
+  for (const p of panes) p.refreshHome()
+})
+
 commandBar = new CommandBar(document.getElementById('cmdbar')!, {
   active,
   otherVisible: () => !single,
@@ -525,6 +595,7 @@ function persist(): void {
     panes: panes.map((p) => ({ tabs: p.tabs.map((t) => ({ path: t.path, view: t.view })), active: p.active })),
     activePane: activeIndex,
     splitRatio,
+    sideWidth,
     single,
     preview: preview.visible,
     columns: settings.columns,
@@ -610,6 +681,7 @@ async function boot(): Promise<void> {
   settings.folderSorts = saved?.folderSorts ?? {}
   applyListPrefs()
   applyFeatures()
+  labelTitleButtons()
   // a quiet check a little after startup (the first listing matters more); an installed build with a feed only
   if (settings.autoUpdate) setTimeout(() => void api.app.checkForUpdates(), 8000)
   void api.win.hideExtensions().then((h) => {
@@ -618,6 +690,18 @@ async function boot(): Promise<void> {
     // rows built for the other layout are redone (a pane may not have its tabs yet this early in the boot)
     if (settings.extensions === 'auto') for (const p of panes) if (p.tabs.length && !p.isHome) p.renderList()
   })
+  void api.win.compColor().then((on) => {
+    if (system.compColor === on) return
+    system.compColor = on
+    for (const p of panes) if (p.tabs.length && !p.isHome) p.renderList()
+  })
+  // what the clipboard holds (cut items drawn faded, 貼り付け on or off), and again whenever the window comes back
+  onClipboardState(() => {
+    for (const p of panes) if (p.tabs.length && !p.isHome) p.renderList()
+    commandBar?.update()
+  })
+  void checkClipboard()
+  window.addEventListener('focus', () => void checkClipboard())
   importLabels(saved?.labels)
   importWorkspaces(saved?.workspaces)
   sidebar.renderLabels()
@@ -637,10 +721,13 @@ async function boot(): Promise<void> {
   systemDark = await api.win.systemDark()
   applyTheme()
   splitRatio = Math.min(0.8, Math.max(0.2, saved?.splitRatio ?? 0.5))
+  sideWidth = Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, saved?.sideWidth ?? 216)))
+  applySideWidth()
   applySplit()
   const places = await api.fs.places()
   const home = places.find((p) => p.kind === 'home')?.path ?? 'C:\\'
   homePath = home
+  setDownloadsFolder(places.find((p) => p.kind === 'downloads')?.path)
   for (const i of [0, 1] as const) {
     // default: every launch starts on one home tab per pane. 設定 → 起動時 can bring last session's tabs back
     // (as they were — adding a home tab on top of them made the tab row grow by one per launch).
@@ -686,10 +773,15 @@ async function boot(): Promise<void> {
 
 /** `explore-me <path>` from a shell or a second launch: a folder opens in a new tab, a file is revealed. */
 async function openExternalPath(p: string): Promise<void> {
+  const pane = active()
+  // Win+E while running: a new tab on the home page
+  if (isHomePath(p)) {
+    await pane.openTab(HOME_PATH)
+    return pane.focus()
+  }
   // resolve, not stat: a server's share list (`\\server`) is a place to open but has nothing to stat. Literally:
   // Windows hands over the real path, so a folder named "%TEMP%" or "~" is that folder, not what the text expands to
   const r = await api.fs.resolve(p, homePath, true)
-  const pane = active()
   if (r.kind === 'dir') {
     await pane.openTab(r.path)
   } else if (r.kind === 'file') {
@@ -721,7 +813,7 @@ const tray = new TrayPanel({
       void alert(t('ここには入れられません'), problem)
       return
     }
-    void copyOrMove(kind, paths, dest).then((ok) => {
+    return copyOrMove(kind, paths, dest).then((ok) => {
       if (ok) for (const p of panes) void p.refresh()
     })
   },
@@ -869,8 +961,9 @@ async function followMerged(src: string, dest: string): Promise<void> {
 onOpCompleted((r) => {
   if (r.kind !== 'move' || !r.progress.results) return
   const results = r.progress.results.filter((x) => !x.skipped)
-  followMoves(results.filter((x) => !x.merged).map((x) => ({ from: x.src, to: x.dest })))
-  for (const x of results) if (x.merged) void followMerged(x.src, x.dest)
+  followMoves(results.filter((x) => !x.merged && !x.partial).map((x) => ({ from: x.src, to: x.dest })))
+  // (a folder that moved only in part is followed item by item, as a merged one is: only what is really there)
+  for (const x of results) if (x.merged || x.partial) void followMerged(x.src, x.dest)
 })
 onRenamed((pairs) => host.pathsRenamed(pairs))
 
@@ -896,6 +989,43 @@ splitter.addEventListener('mousedown', (e) => {
 splitter.addEventListener('dblclick', () => {
   splitRatio = 0.5
   applySplit()
+  persist()
+})
+
+// ---- the navigation pane's width: dragged at its edge (double click: back to 216) — at a fixed 216px a deep tree left
+// the names a few pixels, and there was no way to give it more room (Explorer's can be widened) ----
+const SIDE_MIN = 160
+const SIDE_MAX = 480
+let sideWidth = 216
+function applySideWidth(): void {
+  sideEl.style.width = sideWidth + 'px'
+}
+const sideGrip = document.createElement('div')
+sideGrip.id = 'side-grip'
+sideGrip.title = t('ナビゲーション ウィンドウの幅（ダブルクリックで元に戻す）')
+sideEl.after(sideGrip)
+sideGrip.addEventListener('mousedown', (e) => {
+  e.preventDefault()
+  const left = sideEl.getBoundingClientRect().left
+  const move = (ev: MouseEvent): void => {
+    sideWidth = Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, ev.clientX - left)))
+    applySideWidth()
+    for (const p of panes) p.relayout()
+  }
+  const upH = (): void => {
+    window.removeEventListener('mousemove', move)
+    window.removeEventListener('mouseup', upH)
+    document.body.classList.remove('resizing')
+    persist()
+  }
+  document.body.classList.add('resizing')
+  window.addEventListener('mousemove', move)
+  window.addEventListener('mouseup', upH)
+})
+sideGrip.addEventListener('dblclick', () => {
+  sideWidth = 216
+  applySideWidth()
+  for (const p of panes) p.relayout()
   persist()
 })
 

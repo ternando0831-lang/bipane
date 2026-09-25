@@ -60,19 +60,23 @@ export function imageExts(): Promise<string[]> {
   return exts
 }
 
-export async function exe(p: string): Promise<ExeInfo | null> {
-  if (!host.available()) return null
+/** A program's version, kind and signature. `key`: the preview's queue key — moving on to another file withdraws the
+ *  request (checking a signature reads the whole file: selecting installer after installer stacked them up). */
+export async function exe(req: { key: string; path: string }): Promise<ExeInfo | null> {
   try {
-    return await host.call<ExeInfo>('fileInfo', { path: p }, 60_000)
+    const r = await queued<ExeInfo>('fileInfo', { key: req.key, path: req.path }, 60_000)
+    return r === 'cancelled' || r === 'failed' ? null : r
   } catch {
     return null
   }
 }
 
-export async function certs(p: string): Promise<{ certs: CertInfo[]; count: number } | null> {
-  if (!host.available()) return null
+/** The certificates in a file. (They take turns with fileInfo on one worker: a signature being checked may come
+ *  first, hence the long wait.) */
+export async function certs(req: { key: string; path: string }): Promise<{ certs: CertInfo[]; count: number } | null> {
   try {
-    return await host.call<{ certs: CertInfo[]; count: number }>('certs', { path: p }, 15_000)
+    const r = await queued<{ certs: CertInfo[]; count: number }>('certs', { key: req.key, path: req.path }, 30_000)
+    return r === 'cancelled' || r === 'failed' ? null : r
   } catch {
     return null
   }

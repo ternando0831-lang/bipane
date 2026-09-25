@@ -40,6 +40,8 @@ export function otherLanguage(key: string): string[] {
 }
 
 const MRU_KEY = 'explore-me:palette-mru'
+/** rows drawn at most (the commands alone are over 80; tabs, pins, places and drives come on top) */
+const SHOW_MAX = 200
 function loadMru(): string[] {
   try {
     const v = JSON.parse(localStorage.getItem(MRU_KEY) ?? '[]')
@@ -130,7 +132,7 @@ export function openPalette(src: PaletteSource, initial = ''): void {
       return r < 0 ? 0 : 60 - r
     }
     scored.sort((a, b) => b.s + rank(b.it.id) - (a.s + rank(a.it.id)))
-    shown = scored.slice(0, 60).map((x) => x.it)
+    shown = scored.slice(0, SHOW_MAX).map((x) => x.it)
     const p = src.pathItem(input.value.trim())
     if (p) shown.unshift(p)
     sel = Math.min(sel, Math.max(0, shown.length - 1))
@@ -155,6 +157,8 @@ export function openPalette(src: PaletteSource, initial = ''): void {
       row.addEventListener('click', () => run(i))
       list.append(row)
     })
+    // more than fit the list: say so (they were cut off without a word — typing narrows them)
+    if (scored.length > SHOW_MAX) list.append(el('div', 'pal-empty', t('ほか {n} 件（入力して絞り込めます）', { n: scored.length - SHOW_MAX })))
     list.querySelector('.sel')?.scrollIntoView({ block: 'nearest' })
   }
 
@@ -180,7 +184,9 @@ export function openPalette(src: PaletteSource, initial = ''): void {
       e.preventDefault()
       e.stopPropagation()
       if (!shown.length) return
-      sel = (sel + d + shown.length) % shown.length
+      // ↑↓ go round from one end to the other; a page stops at the ends (a jump past an end landed on a row that
+      // did not exist — nothing selected, Enter did nothing — or went round to somewhere unexpected)
+      sel = Math.abs(d) === 1 ? (sel + d + shown.length) % shown.length : Math.max(0, Math.min(shown.length - 1, sel + d))
       render()
     }
     if (e.key === 'Escape') {
