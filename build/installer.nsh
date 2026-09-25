@@ -4,6 +4,30 @@
 ; writes the same keys). Not on an update: electron-builder runs the old uninstaller silently then, and the new
 ; version lands at the same path, so the registration stays valid.
 
+; Delete KEY (under HKCU) only when nothing is left in it: no default value, no named value, no subkey. This NSIS's
+; DeleteRegKey /ifempty looks at subkeys only: a key that still held another program's command (put back just
+; before) went too. The default value is asked for by itself: its name is empty, so EnumRegValue cannot tell it apart
+; from the end of the list.
+!macro exploreMeDeleteIfEmpty KEY
+  Push $R7
+  Push $R8
+  Push $R9
+  ClearErrors
+  ReadRegStr $R7 HKCU "${KEY}" ""
+  ${If} ${Errors}
+    EnumRegValue $R8 HKCU "${KEY}" 0
+    EnumRegKey $R9 HKCU "${KEY}" 0
+    ${If} $R8 == ""
+    ${AndIf} $R9 == ""
+      DeleteRegKey HKCU "${KEY}"
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R9
+  Pop $R8
+  Pop $R7
+!macroend
+
 !macro exploreMeRestoreFolders CLS
   ReadRegStr $0 HKCU "Software\Classes\${CLS}\shell" ""
   ${If} $0 == "ExploreMe"
@@ -16,8 +40,8 @@
   ${EndIf}
   DeleteRegKey HKCU "Software\Classes\${CLS}\shell\ExploreMe"
   ; turning it on may have created these (HKCU has no Drive key by default); only removed when nothing else is there
-  DeleteRegKey /ifempty HKCU "Software\Classes\${CLS}\shell"
-  DeleteRegKey /ifempty HKCU "Software\Classes\${CLS}"
+  !insertmacro exploreMeDeleteIfEmpty "Software\Classes\${CLS}\shell"
+  !insertmacro exploreMeDeleteIfEmpty "Software\Classes\${CLS}"
 !macroend
 
 ; Win+E back to Explorer if "Win+E opens Explore Me" is on (native/exploreme-shell/WinE.cs writes the same keys): the
@@ -25,6 +49,9 @@
 !define EM_WINE_CLSID "Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}"
 !define EM_WINE "${EM_WINE_CLSID}\shell\opennewwindow"
 !macro exploreMeRestoreWinE
+  ; the uninstaller is a 32-bit program, and WOW64 sends a 32-bit one's HKCU\Software\Classes\CLSID elsewhere
+  ; (Wow6432Node): the keys the 64-bit helper wrote are only seen through the 64-bit view
+  SetRegView 64
   ReadRegStr $0 HKCU "${EM_WINE}" "ExploreMe"
   ${If} $0 == "1"
     ClearErrors
@@ -45,11 +72,12 @@
     DeleteRegValue HKCU "${EM_WINE}" "ExploreMePreviousCommand"
     DeleteRegValue HKCU "${EM_WINE}" "ExploreMePreviousDelegate"
     ; turning it on created these (HKCU has none of them by default); only removed when nothing else is there
-    DeleteRegKey /ifempty HKCU "${EM_WINE}\command"
-    DeleteRegKey /ifempty HKCU "${EM_WINE}"
-    DeleteRegKey /ifempty HKCU "${EM_WINE_CLSID}\shell"
-    DeleteRegKey /ifempty HKCU "${EM_WINE_CLSID}"
+    !insertmacro exploreMeDeleteIfEmpty "${EM_WINE}\command"
+    !insertmacro exploreMeDeleteIfEmpty "${EM_WINE}"
+    !insertmacro exploreMeDeleteIfEmpty "${EM_WINE_CLSID}\shell"
+    !insertmacro exploreMeDeleteIfEmpty "${EM_WINE_CLSID}"
   ${EndIf}
+  SetRegView lastused
 !macroend
 
 !macro customUnInstall
