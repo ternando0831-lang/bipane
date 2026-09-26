@@ -153,7 +153,7 @@ To make sure the file is the genuine one, compare its SHA-256 with the value on 
 Get-FileHash .\ExploreMe-Setup-0.7.0.exe -Algorithm SHA256
 ```
 
-VirusTotal: the v0.5.0 installer, [0 / 68 detections](https://www.virustotal.com/gui/file/f557a98aca8ffaeaace8806317d2736561f848a80fcd19062874a7f6544774b1) (scanned on 2026-09-26).
+VirusTotal: the v0.7.0 installer, [0 / 67 detections](https://www.virustotal.com/gui/file/677cee4620ffdb58d03f1ab58b951aca6733bc4b3da6b59b7f6f0f8ebba3eb64) (scanned on 2026-09-27).
 
 ## Updates
 
@@ -348,7 +348,7 @@ Ask questions, share ideas or report bugs in [Discussions](../../discussions). Y
 Get-FileHash .\ExploreMe-Setup-0.7.0.exe -Algorithm SHA256
 ```
 
-VirusTotal での検査結果（v0.5.0 のインストーラー）: [検出 0 / 68](https://www.virustotal.com/gui/file/f557a98aca8ffaeaace8806317d2736561f848a80fcd19062874a7f6544774b1)（2026-09-26 に検査）。
+VirusTotal での検査結果（v0.7.0 のインストーラー）: [検出 0 / 67](https://www.virustotal.com/gui/file/677cee4620ffdb58d03f1ab58b951aca6733bc4b3da6b59b7f6f0f8ebba3eb64)（2026-09-27 に検査）。
 
 ## 更新
 
