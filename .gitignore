@@ -5,3 +5,4 @@ dist/
 .xreview-critique/
 .xreview*/
 resources/exploreme-shell.exe
+scripts/bench/out/

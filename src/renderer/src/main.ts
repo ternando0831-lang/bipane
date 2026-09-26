@@ -1,14 +1,16 @@
 // first: the UI language is fixed before any other module builds its labels
 import { applyStaticText } from './lang'
 import { getLang, t } from '@shared/i18n'
+import { setFoldKana } from '@shared/textmatch'
 import './styles.css'
 import { api } from './api'
+import { benchMark } from './bench'
 import { setWicExts } from '@shared/formats'
 import { loadNewFileTypes } from './newtypes'
 import { isDialogOpen } from './dialog'
 import { inArchive, readOnlyNotice } from './archives'
 import { setEjectHooks } from './eject'
-import { forgetExists } from './exists'
+import { existsCached, forgetExists } from './exists'
 import { checkClipboard, copyOrMove, onClipboardState, onOpCompleted, onRenamed, setFileHolder, whenOpsIdle } from './ops'
 import { applyColumnStyles, PaneView, type PaneHost } from './pane'
 import { Preview } from './preview'
@@ -289,11 +291,22 @@ function doToggleFavorite(p: string): void {
   listsChanged()
 }
 
-/** Drop recent folders that no longer exist (deleted, renamed outside the app, drive gone). */
+/** Drop recent folders that no longer exist (deleted, renamed outside the app) — only when the folder they were in is
+ *  there: a sleeping server and an unplugged drive answer "not there" too, and their folders come back with them (as
+ *  the labels on them do). This runs whenever a folder is opened: through existsCached, a recent folder on a sleeping
+ *  server is asked about once in a while, not each time — every unanswered question held one of the main process's
+ *  four file threads for ~20 s. */
 async function pruneRecent(): Promise<void> {
   const list = [...settings.recent]
-  const ok = await Promise.all(list.map((p) => api.fs.exists(p).catch(() => true)))
-  const gone = new Set(list.filter((_, i) => !ok[i]))
+  const ok = await Promise.all(list.map((p) => existsCached(p)))
+  const missing = list.filter((_, i) => !ok[i])
+  const parentThere = await Promise.all(
+    missing.map((p) => {
+      const parent = parentOf(p)
+      return parent ? existsCached(parent) : Promise.resolve(false)
+    })
+  )
+  const gone = new Set(missing.filter((_, i) => parentThere[i]))
   if (!gone.size) return
   settings.recent = settings.recent.filter((p) => !gone.has(p))
   listsChanged()
@@ -390,7 +403,7 @@ function applyPrefs(patch: Partial<Prefs>): void {
   if (changed('showHidden')) setShowHidden(settings.showHidden)
   if (changed('keymap')) labelTitleButtons()
   applyListPrefs()
-  if ((['extensions', 'density', 'foldersFirst', 'sizeFormat', 'dateFormat', 'checkboxes', 'features'] as const).some(changed)) {
+  if ((['extensions', 'density', 'foldersFirst', 'sizeFormat', 'dateFormat', 'checkboxes', 'features', 'foldKana'] as const).some(changed)) {
     for (const p of panes) {
       p.invalidateView()
       p.render()
@@ -421,6 +434,7 @@ function labelTitleButtons(): void {
 /** Preferences the lists read at render time (formats) or through classes on the page (density, check boxes). */
 function applyListPrefs(): void {
   setFormatPrefs({ size: settings.sizeFormat, date: settings.dateFormat })
+  setFoldKana(settings.foldKana)
   const root = document.documentElement
   root.classList.toggle('density-compact', settings.density === 'compact')
   root.classList.toggle('row-checks', settings.checkboxes)
@@ -1224,4 +1238,7 @@ void boot()
     }
     updateTitle()
   })
-  .then(() => document.getElementById('btn-hidden')!.classList.toggle('on', settings.showHidden))
+  .then(() => {
+    document.getElementById('btn-hidden')!.classList.toggle('on', settings.showHidden)
+    benchMark('em:boot')
+  })

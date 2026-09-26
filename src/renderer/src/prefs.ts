@@ -66,6 +66,8 @@ export interface Prefs {
   backspaceUp: boolean
   /** typing in the list filters it (the filter box) instead of jumping to a name */
   typeToFilter: boolean
+  /** the filter, name jump, palette and search take hiragana = katakana and full = half width (textmatch.ts) */
+  foldKana: boolean
   // 機能
   features: Record<FeatureKey, boolean>
   // ショートカット: command id → key ('' = none); a command absent here keeps its default
@@ -95,6 +97,7 @@ export const DEFAULT_PREFS: Prefs = {
   dblClickUp: false,
   backspaceUp: false,
   typeToFilter: false,
+  foldKana: true,
   features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])) as Record<FeatureKey, boolean>,
   keymap: {},
   autoUpdate: true
@@ -139,6 +142,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
     dblClickUp: bool(s['dblClickUp'], d.dblClickUp),
     backspaceUp: bool(s['backspaceUp'], d.backspaceUp),
     typeToFilter: bool(s['typeToFilter'], d.typeToFilter),
+    foldKana: bool(s['foldKana'], d.foldKana),
     features,
     keymap,
     autoUpdate: bool(s['autoUpdate'], d.autoUpdate)

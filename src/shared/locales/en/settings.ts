@@ -82,6 +82,9 @@ export const settings: Record<string, Phrase> = {
   'エクスプローラーでは、その文字で始まる項目に移動します': 'File Explorer jumps to the item starting with those letters',
   その文字で始まる項目へ移動: 'Jump to a matching name',
   絞り込み欄に入力する: 'Type into the filter box',
+  'ひらがなとカタカナ、全角と半角を区別しない': 'Treat hiragana and katakana, and full-width and half-width characters, as the same',
+  '絞り込み・名前への移動・コマンドパレットで、「ふぁいる」「ファイル」「ﾌｧｲﾙ」を同じものとして探します（サブフォルダーの検索では、Everything や Windows のインデックスを使わずにたどるときだけ）':
+    'The filter, jumping to a name and the command palette find ＡＢＣ with abc, and ファイル with ﾌｧｲﾙ or ふぁいる (in a search through subfolders, only when it walks the folders instead of asking Everything or the Windows index)',
   // 機能
   機能: 'Features',
   '使わない機能はオフにすると、キー・メニュー・コマンドパレット・ナビゲーションから消えます。':

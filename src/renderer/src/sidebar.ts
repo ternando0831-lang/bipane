@@ -1,7 +1,7 @@
 import type { DriveInfo, QuickPlace } from '@shared/types'
 import { t } from '@shared/i18n'
 import { api } from './api'
-import { existsCached, forgetExists } from './exists'
+import { existsCached, forgetExists, noteDrives } from './exists'
 import { HOME_PATH, isHomePath, isInsideOf, isSamePath, joinPath, stubEntry } from './format'
 import { iconEl } from './icons'
 import { showMenu, type MenuItem } from './menu'
@@ -407,6 +407,7 @@ export class Sidebar {
     } catch {
       return
     }
+    noteDrives(this.drives)
     // (which of them offer 取り出す: asked once per drive, in the background)
     void probeEject(this.drives).then((found) => found && this.renderTree())
     // rebuilding the rows mid-drag would swallow a drop: only touch the DOM when something changed

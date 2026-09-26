@@ -28,6 +28,7 @@ import {
 import { archiveSources, archiveStat, archiveSubdirs, clipFolder, dropTrees, listArchive, stageArchiveItems, sweepTemp, takeOutToOpen } from './archivefs'
 import { createFromTemplate, hashFile, newFileTypes, photoDates, photoDatesCancel, restoreTrash } from './fileextras'
 import { cancelSearch, everythingStatus, startSearch } from './search'
+import { LIST_DEADLINE_MS, NetDownError, netCall, noteDrives, serverDown } from './netguard'
 import { cancelThumbs, getIconDataUrl, getThumb } from './icons'
 import * as shellhost from './shellhost'
 import * as shellx from './shellx'
@@ -406,10 +407,20 @@ function wrap<T extends unknown[], R>(fn: (...args: T) => Promise<R> | R) {
 }
 
 /** A folder's listing — or, when the path is not a folder, the folder inside an archive it names (書庫をフォルダーのように:
- *  only a failed listing looks for one, so ordinary folders pay nothing). */
+ *  only a failed listing looks for one, so ordinary folders pay nothing). A folder on a server goes through netguard:
+ *  one that does not answer gets its "no answer" in time, not after a minute. */
 async function listAny(p: string): Promise<DirListing> {
-  const r = await listDir(p)
+  let r: DirListing
+  try {
+    r = await netCall(p, () => listDir(p), LIST_DEADLINE_MS, (x) => !!x.error && !x.denied)
+  } catch (err) {
+    if (err instanceof NetDownError) return { path: p, entries: [], error: err.message }
+    throw err
+  }
   if (!r.error || r.denied) return r
+  // a server that just gave no answer: looking up the path for an archive would ask it again, and wait again (the
+  // "no answer" came after more than a minute and a half)
+  if (serverDown(p)) return r
   return (await listArchive(p).catch(() => null)) ?? r
 }
 
@@ -418,7 +429,14 @@ function registerIpc(): void {
   setArchiveStager({ which: archiveSources, stage: stageArchiveItems })
   // ---- fs ----
   ipc.handle('fs:list', wrap((p: string) => listAny(p)))
-  ipc.handle('fs:drives', wrap(() => listDrives()))
+  ipc.handle(
+    'fs:drives',
+    wrap(async () => {
+      const drives = await listDrives()
+      noteDrives(drives) // (netguard: which letters are mapped network drives)
+      return drives
+    })
+  )
   ipc.handle('fs:places', wrap(() => quickPlaces()))
   ipc.handle(
     'fs:subdirs',
@@ -426,8 +444,10 @@ function registerIpc(): void {
     wrap(async (d: string, showHidden?: boolean) => {
       let names: string[]
       try {
-        names = await listSubdirs(d, showHidden === true)
+        names = await netCall(d, () => listSubdirs(d, showHidden === true), LIST_DEADLINE_MS)
       } catch (err) {
+        // a server that did not answer: looking for an archive up the path would ask it again, unguarded
+        if (err instanceof NetDownError || serverDown(d)) throw err
         const inArchive = await archiveSubdirs(d).catch(() => null)
         if (!inArchive) throw err
         names = inArchive
@@ -440,7 +460,7 @@ function registerIpc(): void {
     'fs:exists',
     wrap(async (p: string) => {
       try {
-        await fs.access(p)
+        await netCall(p, () => fs.access(p))
         return true
       } catch {
         return false
@@ -451,7 +471,7 @@ function registerIpc(): void {
     'fs:stat',
     wrap(async (p: string): Promise<StatInfo | null> => {
       try {
-        const st = await fs.stat(p)
+        const st = await netCall(p, () => fs.stat(p))
         return { isDir: st.isDirectory(), size: st.isDirectory() ? 0 : st.size, mtime: st.mtimeMs, birthtime: st.birthtimeMs }
       } catch {
         return null
@@ -487,7 +507,7 @@ function registerIpc(): void {
       const server = s.match(/^\\\\([^\\?.][^\\]*)\\?$/)
       if (server) {
         const root = '\\\\' + server[1]
-        const l = await listDir(root)
+        const l = await listAny(root)
         return { path: root, kind: !l.error ? 'dir' : l.denied ? 'denied' : 'missing' }
       }
       // relative to a server's share list: path.resolve does not know `\\server` alone (it gives C:\server\…)
@@ -499,11 +519,14 @@ function registerIpc(): void {
       }
       const full = s ? path.resolve(base, s) : base
       try {
-        const st = await fs.stat(full)
+        const st = await netCall(full, () => fs.stat(full))
         return { path: full, kind: st.isDirectory() ? 'dir' : 'file' }
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code
         if (code === 'EPERM' || code === 'EACCES') return { path: full, kind: 'denied' }
+        // a server that does not answer: open the folder anyway, and its listing says so (not "path not found"), without
+        // looking up the path for an archive (that would ask the server again, unguarded)
+        if (err instanceof NetDownError || serverDown(full)) return { path: full, kind: 'dir' }
         // a folder or a file inside an archive (a.zip\docs)
         const inArchive = await archiveStat(full)
         return inArchive ? { path: full, kind: inArchive.isDir ? 'dir' : 'file', virt: true } : { path: full, kind: 'missing' }
@@ -512,21 +535,24 @@ function registerIpc(): void {
   )
   ipc.handle(
     'fs:readHead',
-    wrap(async (p: string, maxBytes: number) => {
-      const fh = await fs.open(p, 'r')
-      try {
-        const want = Number.isFinite(maxBytes) ? maxBytes : 64 * 1024
-        const buf = Buffer.alloc(Math.max(1, Math.min(want, 1024 * 1024)))
-        const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
-        const st = await fh.stat()
-        const slice = buf.subarray(0, bytesRead)
-        const truncated = st.size > bytesRead
-        const decoded = decodeText(slice, truncated)
-        return { ...decoded, truncated }
-      } finally {
-        await fh.close()
-      }
-    })
+    // (open, read and close as one call: on a server past its deadline the file is still closed when the open ends)
+    wrap((p: string, maxBytes: number) =>
+      netCall(p, async () => {
+        const fh = await fs.open(p, 'r')
+        try {
+          const want = Number.isFinite(maxBytes) ? maxBytes : 64 * 1024
+          const buf = Buffer.alloc(Math.max(1, Math.min(want, 1024 * 1024)))
+          const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
+          const st = await fh.stat()
+          const slice = buf.subarray(0, bytesRead)
+          const truncated = st.size > bytesRead
+          const decoded = decodeText(slice, truncated)
+          return { ...decoded, truncated }
+        } finally {
+          await fh.close()
+        }
+      })
+    )
   )
   ipc.handle('fs:mkdir', wrap((p: string) => fs.mkdir(p)))
   ipc.handle('fs:createFile', wrap((p: string) => fs.writeFile(p, '', { flag: 'wx' })))

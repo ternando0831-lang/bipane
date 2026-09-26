@@ -441,6 +441,15 @@ const sections: Section[] = [
             (p) => (p.typeToFilter ? 'filter' : 'jump'),
             (v) => update({ typeToFilter: v === 'filter' })
           )
+        }),
+        card({
+          title: t('ひらがなとカタカナ、全角と半角を区別しない'),
+          desc: t('絞り込み・名前への移動・コマンドパレットで、「ふぁいる」「ファイル」「ﾌｧｲﾙ」を同じものとして探します（サブフォルダーの検索では、Everything や Windows のインデックスを使わずにたどるときだけ）'),
+          keywords: 'kana katakana hiragana width full half search filter',
+          control: toggle(
+            (p) => p.foldKana,
+            (on) => update({ foldKana: on })
+          )
         })
       )
     }

@@ -1,5 +1,6 @@
 import { getLang, t } from '@shared/i18n'
 import { en } from '@shared/locales/en'
+import { fold } from '@shared/textmatch'
 import { closeMenu, svgIcon } from './menu'
 import { isDialogOpen } from './dialog'
 
@@ -109,24 +110,25 @@ export function openPalette(src: PaletteSource, initial = ''): void {
   let shown: PaletteItem[] = []
   let sel = 0
 
+  // the names as they are compared (textmatch.ts fold: ﾌｫﾙﾀﾞｰ finds フォルダー), once per opening
+  const foldedAll = all.map((it) => ({ label: fold(it.label), keys: (it.keywords ?? []).map((k) => fold(k)) }))
   const render = (): void => {
-    const q = input.value.trim().toLowerCase()
+    const q = fold(input.value.trim())
     const scored: Array<{ it: PaletteItem; s: number }> = []
-    for (const it of all) {
+    all.forEach((it, n) => {
       if (!q) {
         scored.push({ it, s: 0 })
-        continue
+        return
       }
       // letters-in-order matching only for names; a path must contain the text as typed (scattered letters
       // turn up somewhere in almost any long path)
-      let best = fuzzy(q, it.label.toLowerCase())
-      for (const h of it.keywords ?? []) {
-        const l = h.toLowerCase()
+      let best = fuzzy(q, foldedAll[n].label)
+      for (const l of foldedAll[n].keys) {
         const s = l.length > 32 || l.includes('\\') ? (l.includes(q) ? fuzzy(q, l) - 200 : -1) : fuzzy(q, l)
         best = Math.max(best, s)
       }
       if (best >= 0) scored.push({ it, s: best })
-    }
+    })
     const rank = (id: string): number => {
       const r = mru.indexOf(id)
       return r < 0 ? 0 : 60 - r

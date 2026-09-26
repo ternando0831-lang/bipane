@@ -164,6 +164,8 @@ export interface SearchRequest {
   useIndex?: boolean
   /** false: do not ask Everything (voidtools) even when it is running */
   useEverything?: boolean
+  /** false: hiragana and katakana, full and half width count as different when the folders are walked (設定 → 操作) */
+  foldKana?: boolean
 }
 
 /** Everything (voidtools): running with its database loaded, starting up, running as administrator (Windows does

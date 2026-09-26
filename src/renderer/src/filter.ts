@@ -3,8 +3,20 @@
 // must hold. Windows names cannot contain * ? " : so none of this can mean a real name. Pure (tests run it in Node).
 import type { Entry } from '@shared/types'
 import { formatKind } from '@shared/formats'
+import { fold, foldKana, wildMatch } from '@shared/textmatch'
 
 export type Matcher = (e: Entry) => boolean
+
+/** An entry's name as it is compared (textmatch.ts fold), kept per entry: the filter tests every row on each key. */
+const folded = new WeakMap<Entry, { on: boolean; name: string }>()
+export function foldedName(e: Entry): string {
+  const on = foldKana()
+  const hit = folded.get(e)
+  if (hit && hit.on === on) return hit.name
+  const name = fold(e.name, on)
+  folded.set(e, { on, name })
+  return name
+}
 
 /** kind: words (English and Japanese) → what they cover */
 const KINDS: Array<{ words: string[]; test: (e: Entry) => boolean }> = [
@@ -106,34 +118,10 @@ function dateRange(word: string, now: number): [number, number] | null {
   return [from.getTime(), new Date(y, mo, d + 1).getTime()]
 }
 
-/**
- * `*` and `?` as in Windows: the whole name must match, case aside. Matched by walking both strings and going back
- * only to the last `*` — a regex made of `.*` pieces backtracks through every split of the name (`*a*a*a*a*a*a*b`
- * against a long name of a's ran for minutes).
- */
+/** `*` and `?` as in Windows: the whole name must match (textmatch.ts wildMatch, folded as fold does). */
 function globMatcher(pattern: string): Matcher {
-  const p = Array.from(pattern.toLowerCase())
-  return (e) => wildMatch(p, Array.from(e.name.toLowerCase()))
-}
-function wildMatch(p: string[], s: string[]): boolean {
-  let i = 0 // in the pattern
-  let j = 0 // in the name
-  let star = -1 // the last * seen
-  let mark = 0 // where in the name that * began to stand for characters
-  while (j < s.length) {
-    if (i < p.length && (p[i] === '?' || (p[i] !== '*' && p[i] === s[j]))) {
-      i++
-      j++
-    } else if (i < p.length && p[i] === '*') {
-      star = i++
-      mark = j
-    } else if (star >= 0) {
-      i = star + 1
-      j = ++mark
-    } else return false
-  }
-  while (i < p.length && p[i] === '*') i++
-  return i === p.length
+  const p = Array.from(fold(pattern))
+  return (e) => wildMatch(p, Array.from(foldedName(e)))
 }
 
 /** One term → a matcher. */
@@ -186,8 +174,8 @@ function term(raw: string, now: number): Matcher {
     }
   }
   if (/[*?]/.test(raw)) return globMatcher(raw)
-  const q = raw.toLowerCase()
-  return (e) => e.name.toLowerCase().includes(q)
+  const q = fold(raw)
+  return (e) => foldedName(e).includes(q)
 }
 
 /**

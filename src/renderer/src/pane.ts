@@ -1,10 +1,13 @@
 import type { Entry, NewFileType, QuickPlace, StatInfo } from '@shared/types'
 import { newFileTypes } from './newtypes'
 import { groupEntries, type Group } from './groups'
-import { compileFilter } from './filter'
+import { compileFilter, foldedName } from './filter'
+import { fold, foldKana } from '@shared/textmatch'
 import { t } from '@shared/i18n'
 import { isArchiveExt } from '@shared/archives'
 import { api } from './api'
+import { benchMark } from './bench'
+import { isNetworkPath } from './exists'
 import { HomeView } from './home'
 import { alert, confirm, infoToast, isDialogOpen, modal, ProgressToast, prompt } from './dialog'
 import { noteArchive, readOnlyNotice } from './archives'
@@ -1153,7 +1156,7 @@ export class PaneView {
   // ---------- tabs ----------
   /** Open `path` in a new tab next to the current one (or after the last, 設定 → 起動とウィンドウ). Resolves once
    *  its listing is loaded. */
-  openTab(path: string, activate = true): Promise<boolean> {
+  async openTab(path: string, activate = true): Promise<boolean> {
     const t = newTab(path, this.tab?.view ?? 'details')
     const at = settings.newTabAtEnd ? this.tabs.length : this.active + 1
     this.tabs.splice(at, 0, t)
@@ -1163,7 +1166,12 @@ export class PaneView {
       this.renderTabs()
       this.host.persist() // a background tab (middle click, Ctrl+Shift+Enter) is part of the session too
     }
-    return this.load(t)
+    const ok = await this.load(t)
+    // a new tab takes the keyboard, as Explorer's does: Ctrl+T left it on <body>, where the arrows and Enter did
+    // nothing on its Home page until a click. Always, not only when the focus has left the pane: the list or the filter
+    // box that had it is hidden now, and Chromium moves the focus off a hidden element only after this runs
+    if (ok && activate && t === this.tab && this.host.isActive(this)) this.focus()
+    return ok
   }
   /** Remember the list's scroll position on the current tab (before the tab set is rearranged). */
   saveScroll(): void {
@@ -1489,6 +1497,7 @@ export class PaneView {
       this.scroller.classList.remove('enter')
       void this.scroller.offsetWidth
       this.scroller.classList.add('enter')
+      benchMark('em:listed', { path: t.path, n: t.entries.length })
     }
   }
 
@@ -1716,7 +1725,8 @@ export class PaneView {
       content: this.searchContent,
       // 設定 → 機能: Everything and Windows' index can each be left out (with both off, every search walks)
       useEverything: !walkAll && feature('everything'),
-      useIndex: !walkAll && feature('indexSearch')
+      useIndex: !walkAll && feature('indexSearch'),
+      foldKana: foldKana()
     })
   }
   /** 中身も検索: match file contents too (Windows' index only) */
@@ -2749,12 +2759,13 @@ export class PaneView {
     const buf = this.typeBuf + ch.toLowerCase()
     this.typeBuf = buf
     const cycling = buf.length > 1 && [...buf].every((c) => c === buf[0])
-    const prefix = cycling ? buf[0] : buf
+    // (folded as the filter box folds: ＡＢＣ.txt answers to "abc")
+    const prefix = fold(cycling ? buf[0] : buf)
     // a new first letter / a cycle continues after the cursor; a longer prefix may match the cursor item itself
     const start = buf.length === 1 || cycling ? this.tab.cursor + 1 : Math.max(0, this.tab.cursor)
     for (let n = 0; n < v.length; n++) {
       const i = (start + n) % v.length
-      if (v[i].name.toLowerCase().startsWith(prefix)) {
+      if (foldedName(v[i]).startsWith(prefix)) {
         this.selectOnly(i)
         this.scrollIntoView(i)
         return
@@ -3581,9 +3592,9 @@ export class PaneView {
       if (isLinkLike(e)) thumb.classList.add('link')
       if (settings.checkboxes) row.append(h('span', 'chk'))
       // 設定 → 機能 → サムネイル off: icons only (Explorer's 「常にアイコンを表示し、縮小版は表示しない」). Folders too, as
-      // Windows 11 draws them (the folder with a look at what is inside) — not on a network share (it would read into
-      // every folder) and not links
-      const folderPeek = e.isDir && !e.isLink && !e.path.startsWith('\\\\')
+      // Windows 11 draws them (the folder with a look at what is inside) — not on a network share or a mapped network
+      // drive (it would read into every folder) and not links
+      const folderPeek = e.isDir && !e.isLink && !isNetworkPath(e.path)
       // (an item inside an archive has no file of its own to make a picture of: its icon stays)
       if ((!e.isDir || folderPeek) && !e.virt && feature('thumbnails')) {
         // fades in when it arrives later; one already cached shows at once (fading every row in again while

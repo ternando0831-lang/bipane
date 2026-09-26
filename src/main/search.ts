@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs'
 import { WebContents } from 'electron'
 import type { Entry, EverythingStatus, SearchRequest } from '@shared/types'
+import { nameMatcher } from '@shared/textmatch'
 import { describeError, entryFromRow, listDir, typeNamesFor } from './listing'
 import * as host from './shellhost'
 
@@ -13,15 +14,11 @@ export function cancelSearch(id: string): void {
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '$recycle.bin', 'system volume information', 'windows.old'])
 
-/** Case-insensitive match. Supports `*` and `?` wildcards; otherwise substring. */
-function makeMatcher(query: string): (name: string) => boolean {
-  const q = query.trim().toLowerCase()
-  if (!q) return () => false
-  if (q.includes('*') || q.includes('?')) {
-    const re = new RegExp('^' + q.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$')
-    return (n) => re.test(n.toLowerCase())
-  }
-  return (n) => n.toLowerCase().includes(q)
+/** The walk's test of a name: textmatch.ts's (the filter box's rules). It used to turn `*` into `.*` in a RegExp run
+ *  on the main process's thread — `*a*a*a*a*a*b` against a long name of a's backtracked for minutes and froze the whole
+ *  app. */
+function makeMatcher(req: SearchRequest): (name: string) => boolean {
+  return nameMatcher(req.query, req.foldKana !== false)
 }
 
 /**
@@ -117,7 +114,7 @@ async function fromIndex(req: SearchRequest, wc: WebContents, state: { cancelled
 
 async function walk(req: SearchRequest, wc: WebContents, state: { cancelled: boolean }): Promise<void> {
   const flat = req.mode === 'flat'
-  const match = flat ? (): boolean => true : makeMatcher(req.query)
+  const match = flat ? (): boolean => true : makeMatcher(req)
   let batch: Entry[] = []
   let scanned = 0
   let found = 0

@@ -17,6 +17,8 @@ export const main: Record<string, Phrase> = {
   ドライブをまたぐ操作に失敗しました: 'The operation failed across drives',
   デバイスの準備ができていません: 'The device is not ready',
   '応答がありません（ネットワークや外付けドライブを確認してください）': 'Not responding (check the network or an external drive)',
+  // netguard.ts
+  '{server} から応答がありません': '{server} is not responding',
   'ごみ箱に移動できませんでした ({code})': 'Could not move to the Recycle Bin ({code})',
   // drive type labels (listing.ts)
   'リムーバブル ディスク': 'Removable disk',

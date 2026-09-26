@@ -3,6 +3,7 @@
 // question holds one of the main process's four file threads: a few folder changes in a row filled them all and
 // everything else (the address bar, text previews) waited. So: one question per path at a time, and the answer kept
 // for a while (longer for network paths).
+import type { DriveInfo } from '@shared/types'
 import { api } from './api'
 
 const LOCAL_MS = 30_000
@@ -10,7 +11,25 @@ const NETWORK_MS = 120_000
 const known = new Map<string, { ok: boolean; at: number }>()
 const asking = new Map<string, Promise<boolean>>()
 
-const isNetwork = (p: string): boolean => p.startsWith('\\\\')
+/** The letters of mapped network drives ("Z:"), from the last drive list the navigation pane read (sidebar.ts). */
+const networkDrives = new Set<string>()
+
+/** A drive list came in: remember which drives are mapped network drives (GetDriveType 4). */
+export function noteDrives(drives: DriveInfo[]): void {
+  networkDrives.clear()
+  for (const d of drives) if (d.type === 4) networkDrives.add(d.path.slice(0, 2).toUpperCase())
+}
+
+/** On another computer: a UNC path (\\?\UNC\… too), or one on a mapped network drive (Z:\… answers as slowly as
+ *  \\server\… does). A long local path (\\?\C:\…) and a device (\\.\…) are this PC's (main's netguard serverOf reads
+ *  them the same way). */
+export function isNetworkPath(p: string): boolean {
+  if (/^\\\\\?\\UNC\\/i.test(p)) return true
+  const s = p.startsWith('\\\\?\\') || p.startsWith('\\\\.\\') ? p.slice(4) : p
+  return s.startsWith('\\\\') || (s[1] === ':' && networkDrives.has(s.slice(0, 2).toUpperCase()))
+}
+
+const isNetwork = isNetworkPath
 
 /** Whether `path` exists, from the recent answer when there is one. */
 export function existsCached(path: string): Promise<boolean> {
