@@ -1303,8 +1303,11 @@ export class PaneView {
       this.host.visited(p)
       if (push) this.host.navigated(this, from, p)
     }
-    // leaving the home page (or a hidden list) can strand the keyboard focus on <body>
-    if (ok && t === this.tab && this.host.isActive(this) && !this.root.contains(document.activeElement)) this.focus()
+    // leaving the home page (or a hidden list) can strand the keyboard focus on <body>. A home card that had it (the
+    // address bar gives it back to the page it opened on, a card is clicked) is still "in" this pane right now:
+    // Chromium moves the focus off a hidden element only later — to <body> (7 times in 10 from the address bar)
+    const had = document.activeElement
+    if (ok && t === this.tab && this.host.isActive(this) && (!this.root.contains(had) || (!this.isHome && this.home.root.contains(had)))) this.focus()
   }
   back(): void {
     const t = this.tab
