@@ -43,9 +43,19 @@ export const main: Record<string, Phrase> = {
   '{name}: 展開先の外を指しているため展開しません': '{name}: not extracted, it points outside the destination folder',
   '{name}: パスワード付きの項目は展開できません': '{name}: password-protected items cannot be extracted',
   '{name}: シンボリック リンクは展開しません': '{name}: symbolic links are not extracted',
+  '{name}: 読んでいる間に変わったため、書庫の中のこのファイルは途中までか、読み始めたときの大きさまでです':
+    '{name}: it changed while it was being read, so the archive holds it only up to the size it had when reading began',
+  '{name}: 見つかりません': '{name}: not found',
+  圧縮できる項目がありませんでした: 'There was nothing that could be compressed',
+  '{name}: パスワードが違います': '{name}: the password is incorrect',
+  パスワードが違います: 'The password is incorrect',
+  'パスワードが違うか、中身が壊れています': 'The password is incorrect, or the contents are damaged',
+  // archivefs.ts
+  'パスワードで保護されています（名前も暗号化されています）': 'Password-protected (the names are encrypted too)',
   // sevenzip.ts
   '書庫を読んでいます…': 'Reading the archive…',
-  パスワード付きの書庫は展開できません: 'Password-protected archives cannot be extracted',
+  パスワードが必要です: 'A password is needed',
+  '{name}: 読み取れなかったため含めていません（{reason}）': '{name}: not included, it could not be read ({reason})',
   '書庫として開けませんでした（壊れているか、対応していない形式です）': 'Could not open it as an archive (it is damaged or in a format that is not supported)',
   書庫が壊れています: 'The archive is damaged',
   ディスクの空き容量が足りません: 'There is not enough free disk space',

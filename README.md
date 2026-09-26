@@ -53,8 +53,12 @@ src/main/      メインプロセス（IPC ハンドラ）
   listing.ts   一覧取得（補助プロセス、失敗時は readdir + stat + attrib.exe）・ドライブ・クイックアクセス・最近使ったファイル
   fsops.ts     コピー／移動／削除／監視、キャンセル可能なジョブ登録、失敗の記録と検証（filetools.ts: 比較・空フォルダーの片付け）
   netguard.ts  ほかの PC のパスへの呼び出し（サーバーごとの同時数・期限・応答しないサーバーを休ませる）
-  archive.ts   zip 圧縮・展開（yazl / yauzl。tar.exe は範囲外の名前で落ちるため使わない）
-  sevenzip.ts  zip 以外の展開（7-Zip の WebAssembly 版を sevenzip-worker.ts のスレッドで実行）
+  archive.ts   圧縮（zip は yazl、tar・tar.gz は tarwriter.ts、7z は sevenzip.ts へ）・zip の展開（yauzl。tar.exe は範囲外の名前で落ちるため使わない）
+  zipcrypto.ts パスワード付き zip の復号（ZipCrypto と WinZip AES。名前は yauzl のまま読むので Shift_JIS も化けない）
+  tarwriter.ts tar の書き出し（名前は PAX の見出しに UTF-8 で）
+  passwords.ts 入力された書庫のパスワード（main のメモリだけ、15 分）
+  sevenzip.ts  zip 以外の展開と 7z の作成（7-Zip の WebAssembly 版を sevenzip-worker.ts のスレッドで実行。出力の読み取りは sevenzip-text.ts）
+  archivefs.ts / archivetree.ts 書庫をフォルダーのように開く（読み取り専用）
   dirsize.ts   フォルダーサイズ集計
   search.ts    再帰検索（Everything → Windows のインデックス → 幅優先でたどる。バッチ送信・キャンセル可）
   shellx.ts    シェル連携（プロパティ・クリップボード・ターミナル・ショートカット解決）
@@ -72,6 +76,7 @@ src/renderer/  UI（フレームワーク不使用の TypeScript）
   journal.ts   操作の履歴の保存（前のセッションの分も）。history-panel.ts がその一覧と「このフォルダーで削除した項目」
   comparemode.ts フォルダーの比較（Shift+F2）の状態。判定は src/shared/compare.ts
   quicklook.ts クイックルック（写真の選別: Delete・1〜7 のラベル。companions.ts が RAW＋JPEG などの組）
+  pack-dialog.ts その他の形式で圧縮（7z・zip・tar・tar.gz、強さ、7z のパスワード）
   settings-dialog.ts / rename-dialog.ts（renamepattern.ts: {date}）/ dirsize.ts / thumbs.ts / dialog.ts / menu.ts / icons.ts / format.ts / state.ts
 src/shared/    型定義（IPC の契約）、compare.ts（「新しい」の 2 秒と比較の判定）
 design/        旧デザイン（Claude Design「新UI」）の記録。現在の見た目の基準は Windows 11 のエクスプローラー

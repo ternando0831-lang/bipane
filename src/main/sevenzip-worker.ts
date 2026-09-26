@@ -7,28 +7,46 @@
 // can hold (safeName — no "\" or ":" left to escape with), links are never created, and a real path outside the
 // mounted folder is refused. The name-based exclusion list the main process sends is on top of that, not instead.
 //
+// Making a 7z (op `add`): each item the user picked is mounted under the name it gets at the top of the archive
+// (/i/<k>/<name>, a file or a folder), and those mounts are read-only; links and junctions inside them are not shown to
+// 7-Zip at all (a junction loop would never end, and one pointing elsewhere would pull in what was not picked).
+//
 // The RAR decoder inside comes from unRAR. The unRAR source code may not be used to develop a RAR (WinRAR)
-// compatible archiver; this app only extracts.
+// compatible archiver; this app only extracts (and makes 7z).
 import { parentPort, workerData } from 'node:worker_threads'
-import { readFileSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
-import { safeName } from '@shared/archives'
+import { diskName, safeName } from '@shared/archives'
 
 interface Job {
   moduleDir: string
-  op: 'list' | 'extract'
+  op: 'list' | 'extract' | 'test' | 'add'
+  /** list / extract / test: the archive */
   archive: string
   dest?: string
   overwrite?: boolean
   /** exact archive paths to leave out (links, encrypted items) */
   exclude?: string[]
-  /** extract: only these archive paths (as the listing printed them). 7-Zip takes them as wildcards: a name with * or
-   *  ? may bring others along — the caller picks what it asked for out of what arrived */
+  /** extract / test: only these archive paths (as the listing printed them). 7-Zip takes them as wildcards: a name with
+   *  * or ? may bring others along — the caller picks what it asked for out of what arrived */
   include?: string[]
   /** list: keep the full lines of the first this many items only, and count the rest (an ISO's install.wim or a big
    *  source tarball holds a million items: every line of them would go to the main process to be parsed there) */
   maxItems?: number
+  /** the archive's password (never printed: 7-Zip does not echo its arguments, and the lines are masked anyway) */
+  password?: string
+  /** extract: names put together as they go on the disk (a Mac's decomposed names, 設定 → Mac の付属ファイルを除く) */
+  nfc?: boolean
+  /** add: the items, each with the name it gets at the top of the archive */
+  inputs?: Array<{ real: string; top: string }>
+  /** add: where the archive is written (a folder of its own) and its name there */
+  outDir?: string
+  outName?: string
+  /** add: -mx level (1 fast, 5 normal, 9 best) */
+  level?: number
+  /** add, with a password: the names are encrypted too (-mhe) */
+  encryptNames?: boolean
   /** Int32Array over it: [0] = 1 once cancelled */
   cancel: SharedArrayBuffer
 }
@@ -41,6 +59,7 @@ interface FSStream {
 }
 interface FSNode {
   name: string
+  mode: number
   parent: FSNode
   mount: { opts: { root: string } }
 }
@@ -56,10 +75,11 @@ interface SevenZip {
     open: (...args: unknown[]) => FSStream
     write: (...args: unknown[]) => number
     read: (...args: unknown[]) => number
+    getPath(node: FSNode): string
     streams: (FSStream | null)[]
     ErrnoError: new (errno: number) => Error
   }
-  NODEFS: { realPath(node: FSNode): string; node_ops: NodeOps }
+  NODEFS: { realPath(node: FSNode): string; node_ops: NodeOps; stream_ops: NodeOps }
   callMain(args: string[]): number
 }
 type Factory = (opts: Record<string, unknown>) => Promise<SevenZip>
@@ -75,6 +95,8 @@ const flag = new Int32Array(job.cancel)
 const cancelled = (): boolean => Atomics.load(flag, 0) === 1
 
 const post = (m: Record<string, unknown>): void => parentPort!.postMessage(m)
+/** a line of 7-Zip's output as it may leave this thread: without the password, should it ever be in one */
+const clean = (l: string): string => (job.password && job.password.length >= 4 ? l.split(job.password).join('***') : l)
 
 /** a real path inside `root` (or root itself), whatever the case */
 function inside(p: string, root: string): boolean {
@@ -83,35 +105,93 @@ function inside(p: string, root: string): boolean {
   return q === r || q.startsWith(r.endsWith(path.sep) ? r : r + path.sep)
 }
 
+const mountRoot = (node: FSNode): string => {
+  let root = node
+  while (root.parent !== root) root = root.parent
+  return root.mount.opts.root
+}
+
 function guardNodefs(sz: SevenZip): void {
   const { FS, NODEFS } = sz
   const ops = NODEFS.node_ops
   const realPath = NODEFS.realPath.bind(NODEFS)
   NODEFS.realPath = (node: FSNode): string => {
     const p = realPath(node)
-    let root = node
-    while (root.parent !== root) root = root.parent
-    if (!inside(p, root.mount.opts.root)) throw new FS.ErrnoError(EACCES)
+    if (!inside(p, mountRoot(node))) throw new FS.ErrnoError(EACCES)
     return p
   }
-  // the name a node operation is handed goes into the real path as it is (joined after the parent's real path):
-  // make it one Windows can hold before it gets there
-  const renameArg = (op: string, at: number): void => {
-    const orig = ops[op]
-    if (!orig) return
-    ops[op] = (...args: unknown[]): unknown => {
-      if (typeof args[at] === 'string') args[at] = safeName(args[at] as string)
-      return orig(...args)
+  // what is written: every name made one Windows can hold before it goes into the real path (joined after the
+  // parent's real path as it is) — and put together (NFC) when asked. Only for the destination: names read from the
+  // disk (op `add`) are the real ones already
+  if (job.op === 'extract') {
+    const name = (s: string): string => safeName(diskName(s, !!job.nfc))
+    const renameArg = (op: string, at: number): void => {
+      const orig = ops[op]
+      if (!orig) return
+      ops[op] = (...args: unknown[]): unknown => {
+        if (typeof args[at] === 'string') args[at] = name(args[at] as string)
+        return orig(...args)
+      }
     }
+    renameArg('lookup', 1) // (parent, name)
+    renameArg('mknod', 1) // (parent, name, mode, dev)
+    renameArg('unlink', 1) // (parent, name)
+    renameArg('rmdir', 1) // (parent, name)
+    renameArg('rename', 2) // (oldNode, newDir, newName)
   }
-  renameArg('lookup', 1) // (parent, name)
-  renameArg('mknod', 1) // (parent, name, mode, dev)
-  renameArg('unlink', 1) // (parent, name)
-  renameArg('rmdir', 1) // (parent, name)
-  renameArg('rename', 2) // (oldNode, newDir, newName)
   // a link in an archive can point anywhere: never create one (the main process names them in its report)
   ops['symlink'] = (): never => {
     throw new FS.ErrnoError(EPERM)
+  }
+}
+
+/**
+ * op `add`: the items' mounts are read-only, and links and junctions in them are not there as far as 7-Zip can tell
+ * (each one found is named in `hidden`, as its path in the archive). Only the output folder takes writes.
+ */
+function guardInputs(sz: SevenZip, outDir: string, hidden: string[]): void {
+  const { FS, NODEFS } = sz
+  const ops = NODEFS.node_ops
+  const isInput = (node: FSNode): boolean => path.resolve(mountRoot(node)).toLowerCase() !== path.resolve(outDir).toLowerCase()
+  const isLink = (real: string): boolean => {
+    try {
+      return lstatSync(real).isSymbolicLink() // (a junction is one to Node; a OneDrive placeholder is not)
+    } catch {
+      return false
+    }
+  }
+  const inArchive = (vfs: string): string => vfs.replace(/^\/i\/\d+\//, '')
+  const readdir = ops['readdir']
+  ops['readdir'] = (node: unknown): unknown => {
+    const names = readdir(node) as string[]
+    const n = node as FSNode
+    if (!isInput(n)) return names
+    const dir = NODEFS.realPath(n)
+    return names.filter((k) => {
+      if (k === '.' || k === '..' || !isLink(path.join(dir, k))) return true
+      hidden.push(inArchive(FS.getPath(n) + '/' + k))
+      return false
+    })
+  }
+  const lookup = ops['lookup']
+  ops['lookup'] = (parent: unknown, name: unknown): unknown => {
+    const p = parent as FSNode
+    if (isInput(p) && typeof name === 'string' && isLink(path.join(NODEFS.realPath(p), name))) throw new FS.ErrnoError(44) // ENOENT
+    return lookup(parent, name)
+  }
+  for (const op of ['mknod', 'rename', 'unlink', 'rmdir', 'setattr']) {
+    const orig = ops[op]
+    if (!orig) continue
+    ops[op] = (...args: unknown[]): unknown => {
+      if (isInput(args[0] as FSNode)) throw new FS.ErrnoError(EPERM)
+      return orig(...args)
+    }
+  }
+  const open = NODEFS.stream_ops['open']
+  NODEFS.stream_ops['open'] = (stream: unknown): unknown => {
+    const s = stream as FSStream
+    if (s.flags & 3 && s.node && isInput(s.node)) throw new FS.ErrnoError(EACCES)
+    return open(stream)
   }
 }
 
@@ -121,8 +201,21 @@ async function main(): Promise<void> {
   const out: string[] = []
   const err: string[] = []
   const extracted: string[] = [] // "- name" lines: what it wrote (skipped existing items are not printed)
+  const hidden: string[] = [] // add: links and junctions left out
   let done = 0
   let lastSent = 0
+  // add: how far it is, in bytes read from the items (7-Zip says how many there are before it starts)
+  let bytes = 0
+  let totalBytes = 0
+  let totalFiles = 0
+  let current = ''
+  let lastPost = 0
+  const progress = (force = false): void => {
+    const now = Date.now()
+    if (!force && now - lastPost < 200) return
+    lastPost = now
+    post({ type: 'progress', done, current, bytes, totalBytes, totalFiles })
+  }
   const max = job.op === 'list' && job.maxItems !== undefined ? job.maxItems : -1
   // `l -slt` with a limit: every item counted (and its size, and the names at the top), only the first `max` kept
   const summary = { count: 0, size: 0, tops: new Set<string>() }
@@ -171,8 +264,22 @@ async function main(): Promise<void> {
           lastSent = done
           post({ type: 'progress', done, current: s.slice(2) })
         }
+      } else if (job.op === 'add' && s.startsWith('+ ')) {
+        done++
+        current = s.slice(2)
+        if (cancelled()) throw new Cancelled()
+        progress()
       } else if (max >= 0) listLine(s)
-      else out.push(s)
+      else {
+        out.push(s)
+        // "Add new data to archive: 2 folders, 3 files, 16006 bytes (16 KiB)": what there is to do
+        const m = job.op === 'add' ? /^Add new data to archive:.*?(\d+) files?, (\d+) bytes/.exec(s) : null
+        if (m) {
+          totalFiles = Number(m[1])
+          totalBytes = Number(m[2])
+          progress(true)
+        }
+      }
     },
     printErr: (s: string) => err.push(s),
     // 7-Zip's own exit must not end the thread (or set the process's exit code)
@@ -182,12 +289,18 @@ async function main(): Promise<void> {
   })
   const FS = sz.FS
   guardNodefs(sz)
+  if (job.op === 'add') guardInputs(sz, job.outDir!, hidden)
   // cancel inside a big file too: every read and write checks the flag
   for (const k of ['write', 'read'] as const) {
     const orig = FS[k]
     FS[k] = (...args: unknown[]): number => {
       if (cancelled()) throw new Cancelled()
-      return orig.apply(FS, args)
+      const n = orig.apply(FS, args)
+      if (k === 'read' && job.op === 'add' && (args[0] as FSStream).path?.startsWith('/i/')) {
+        bytes += n
+        progress()
+      }
+      return n
     }
   }
   // every file it opens for writing under the destination, by its real path (as NODEFS resolved it — names made
@@ -236,28 +349,70 @@ async function main(): Promise<void> {
     }
     return partial
   }
+  const errs = (): string[] => err.map(clean)
+  const pw = job.password ? ['-p' + job.password] : []
+
+  if (job.op === 'add') {
+    try {
+      mount(job.outDir!, '/o')
+      FS.mkdir('/i')
+      const list: string[] = []
+      job.inputs!.forEach((it, k) => {
+        FS.mkdir(`/i/${k}`)
+        mount(it.real, `/i/${k}/${it.top}`)
+        list.push(`/i/${k}/${it.top}`)
+      })
+      // a list file rather than the arguments: thousands of items would overflow the program's stack
+      FS.writeFile('/list.txt', list.join('\n'))
+      const args = ['a', '-t7z', `-mx=${job.level ?? 5}`, '-bb1', '-bsp0', '-sccUTF-8', '-scsUTF-8', ...pw]
+      if (pw.length && job.encryptNames) args.push('-mhe=on')
+      args.push('/o/' + job.outName!, '@/list.txt')
+      const rc = sz.callMain(args)
+      cleanup()
+      progress(true)
+      post({ type: 'done', rc, out: out.map(clean), err: errs(), done, hidden })
+    } catch (e) {
+      cleanup()
+      if (e instanceof Cancelled) post({ type: 'done', cancelled: true, out: out.map(clean), err: errs(), done, hidden })
+      else post({ type: 'done', rc: 2, out: out.map(clean), err: [...errs(), e instanceof Error ? e.message : String(e)], done, hidden })
+    }
+    return
+  }
 
   // the archive's folder under a name nothing in an archive can know (it sits beside the destination's mount)
   const src = '/a' + randomBytes(8).toString('hex')
   mount(path.dirname(job.archive), src)
   const arc = src + '/' + path.basename(job.archive)
+  const unmounted = (l: string): string => clean(l.split(src + '/').join(''))
   // every file closed before the answer goes out: the caller may open the result straight away
   try {
     if (job.op === 'list') {
-      const rc = sz.callMain(['l', '-slt', '-sccUTF-8', '-bsp0', arc])
+      const rc = sz.callMain(['l', '-slt', '-sccUTF-8', '-bsp0', ...pw, arc])
       endBlock()
       cleanup()
       post({
         type: 'done',
         rc,
-        out,
-        err: err.map((l) => l.split(src + '/').join('')),
+        out: out.map(clean),
+        err: err.map(unmounted),
         ...(max >= 0 ? { summary: { count: summary.count, size: summary.size, tops: [...summary.tops] } } : {})
       })
       return
     }
+    if (job.op === 'test') {
+      const args = ['t', '-bsp0', '-sccUTF-8', ...pw]
+      if (job.include?.length) {
+        FS.writeFile('/include.txt', job.include.join('\n'))
+        args.push('-scsUTF-8', '-i@/include.txt')
+      }
+      args.push(arc)
+      const rc = sz.callMain(args)
+      cleanup()
+      post({ type: 'done', rc, out: out.map(unmounted), err: err.map(unmounted) })
+      return
+    }
     mount(job.dest!, '/d')
-    const args = ['x', '-y', '-bb1', '-bsp0', '-sccUTF-8', job.overwrite ? '-aoa' : '-aos', '-o/d']
+    const args = ['x', '-y', '-bb1', '-bsp0', '-sccUTF-8', job.overwrite ? '-aoa' : '-aos', '-o/d', ...pw]
     if (job.exclude?.length || job.include?.length) args.push('-scsUTF-8')
     if (job.exclude?.length) {
       FS.writeFile('/exclude.txt', job.exclude.join('\n'))
@@ -270,13 +425,13 @@ async function main(): Promise<void> {
     args.push(arc)
     const rc = sz.callMain(args)
     cleanup()
-    post({ type: 'done', rc, out, err: err.map((l) => l.split(src + '/').join('')), done, extracted, written: [...written] })
+    post({ type: 'done', rc, out: out.map(clean), err: err.map(unmounted), done, extracted, written: [...written] })
   } catch (e) {
     const partial = cleanup()
-    const errs = err.map((l) => l.split(src + '/').join(''))
+    const errs2 = err.map(unmounted)
     // what it wrote before stopping is on the disk all the same: the caller still marks it (Mark of the Web)
-    if (e instanceof Cancelled) post({ type: 'done', cancelled: true, out, err: errs, done, partial, extracted, written: [...written] })
-    else post({ type: 'done', rc: 2, out, err: [...errs, e instanceof Error ? e.message : String(e)], done, partial, extracted, written: [...written] })
+    if (e instanceof Cancelled) post({ type: 'done', cancelled: true, out: out.map(clean), err: errs2, done, partial, extracted, written: [...written] })
+    else post({ type: 'done', rc: 2, out: out.map(clean), err: [...errs2, e instanceof Error ? e.message : String(e)], done, partial, extracted, written: [...written] })
   }
 }
 

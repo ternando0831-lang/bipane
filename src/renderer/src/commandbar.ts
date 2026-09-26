@@ -109,6 +109,7 @@ export class CommandBar {
         { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), disabled: home, action: () => void api.shell.copyText(sel.join('\r\n') || pane.tab.path) },
         ...(ro ? [{ label: t('書庫と同じフォルダーに取り出す'), icon: G.zip, action: () => void pane.unzipSelected(false) }] : []),
         { label: t('圧縮して zip にする'), icon: G.zip, disabled: !sel.length || ro, action: () => void pane.zipSelected() },
+        { label: t('その他の形式で圧縮…'), icon: G.zip, disabled: !sel.length || ro, action: () => void pane.packSelected() },
         { label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: keyLabel('size', 'Alt+S'), disabled: !sel.length || ro, action: () => pane.computeSelectedSizes() },
         { label: t('ターミナルで開く'), icon: G.terminal, shortcut: keyLabel('terminal', 'Ctrl+`'), disabled: home || ro, action: () => void api.shell.openTerminal(pane.tab.path) },
         ...(apps.code ? [{ label: t('{app} で開く', { app: apps.code }), icon: G.code, disabled: home || ro, action: () => openInCode(pane.tab.path) }] : []),

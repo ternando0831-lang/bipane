@@ -34,6 +34,12 @@ export async function archive(ctx: ViewCtx): Promise<void> {
     return
   }
   if (!r || !ctx.alive()) return
+  if (r.locked) {
+    // (the preview asks for nothing: opening the archive does)
+    ctx.row(t('パスワード'), t('パスワード付き（名前も暗号化されています）'))
+    wait.textContent = t('名前も暗号化されているため、パスワードなしでは中身の一覧を表示できません')
+    return
+  }
   ctx.row(t('項目'), t('{n} 個の項目', { n: r.count.toLocaleString() }))
   ctx.row(t('展開後のサイズ'), formatSize(r.totalSize))
   if (r.entries.some((x) => x.encrypted)) ctx.row(t('パスワード'), t('パスワード付きの項目があります'))

@@ -24,6 +24,9 @@ export interface ModalOpts {
   className?: string
   /** hands the body a way to close the dialog itself (a row's 場所を開く in a list), with the value to resolve with */
   controller?: (close: (value: string) => void) => void
+  /** Asked before the dialog closes with a value other than 'cancel' (a button, Enter): false keeps it open (a password
+   *  checked in the main process that did not open the archive). The buttons are off while it answers. */
+  beforeClose?: (value: string) => Promise<boolean> | boolean
 }
 
 /** Open dialogs, bottom first. Only the top one reacts to keys: every dialog listens on `document` in the capture
@@ -55,7 +58,8 @@ export function modal(opts: ModalOpts): Promise<string> {
     // whatever had the keyboard (usually a file list) gets it back when the dialog goes away
     const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     let closed = false
-    const close = (v: string): void => {
+    let checking = false
+    const shut = (v: string): void => {
       if (closed) return
       closed = true
       overlay.remove()
@@ -65,11 +69,29 @@ export function modal(opts: ModalOpts): Promise<string> {
       if (prevFocus?.isConnected && !prevFocus.closest('.dialog')) prevFocus.focus({ preventScroll: true })
       resolve(v)
     }
+    const close = (v: string): void => {
+      // (cancel goes at once, also while a check is running: the user need not wait for it)
+      if (closed || (checking && v !== 'cancel')) return
+      if (!opts.beforeClose || v === 'cancel') return shut(v)
+      checking = true
+      const buttons = [...row.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.dataset['value'] !== 'cancel')
+      const was = buttons.map((b) => b.disabled)
+      for (const b of buttons) b.disabled = true
+      void Promise.resolve()
+        .then(() => opts.beforeClose!(v))
+        .catch(() => false)
+        .then((ok) => {
+          checking = false
+          buttons.forEach((b, i) => (b.disabled = was[i]))
+          if (ok) shut(v)
+        })
+    }
     opts.controller?.(close)
     // Windows order: the primary action comes first, cancel last
     const ordered = [...opts.buttons.filter((b) => b.primary), ...opts.buttons.filter((b) => !b.primary)]
     for (const b of ordered) {
       const btn = el('button', 'btn' + (b.primary ? ' primary' : '') + (b.danger ? ' danger' : ''), b.label)
+      btn.dataset['value'] = b.value
       btn.addEventListener('click', () => close(b.value))
       row.append(btn)
     }
@@ -162,6 +184,70 @@ export async function prompt(
     }
   })
   return r === 'ok' ? input.value : null
+}
+
+/** A password box (what is typed is not shown; no suggestions, no spelling marks) with its label above it. */
+export function passwordField(label: string): { root: HTMLElement; input: HTMLInputElement } {
+  const root = el('label', 'rn-field')
+  const input = el('input', 'input')
+  input.type = 'password'
+  input.autocomplete = 'off'
+  input.spellcheck = false
+  root.append(el('span', 'rn-label', label), input)
+  return { root, input }
+}
+
+/** 「パスワードを表示」: the password boxes show what was typed while it is checked. */
+export function showPasswordToggle(inputs: HTMLInputElement[]): HTMLElement {
+  const row = el('label', 'rn-check')
+  const box = el('input')
+  box.type = 'checkbox'
+  box.addEventListener('change', () => {
+    for (const i of inputs) i.type = box.checked ? 'text' : 'password'
+  })
+  row.append(box, el('span', '', t('パスワードを表示')))
+  return row
+}
+
+/**
+ * The password of an archive, tried (`check`: the main process opens the archive with it) before the dialog closes: a
+ * wrong one is said under the box and the dialog stays. True once one opened it; false when the user gave up.
+ */
+export async function passwordPrompt(title: string, message: string, check: (password: string) => Promise<string | null>): Promise<boolean> {
+  let input!: HTMLInputElement
+  let hint!: HTMLElement
+  const r = await modal({
+    title,
+    body: (c) => {
+      c.append(el('p', 'dialog-text', message))
+      const f = passwordField(t('パスワード'))
+      input = f.input
+      hint = el('div', 'dialog-hint')
+      hint.hidden = true
+      c.append(f.root, showPasswordToggle([input]), hint)
+      input.addEventListener('input', () => (hint.hidden = true))
+    },
+    buttons: [
+      { label: t('キャンセル'), value: 'cancel' },
+      { label: t('OK'), value: 'ok', primary: true }
+    ],
+    isDisabled: (v) => v === 'ok' && !input.value,
+    initialFocus: () => input,
+    beforeClose: async () => {
+      if (!input.value) return false
+      hint.hidden = false
+      hint.classList.add('pending')
+      hint.textContent = t('確かめています…')
+      const problem = await check(input.value)
+      hint.classList.remove('pending')
+      if (!problem) return true
+      hint.textContent = problem
+      input.focus()
+      input.select()
+      return false
+    }
+  })
+  return r === 'ok'
 }
 
 export async function confirm(title: string, message: string, okLabel = t('OK'), danger = false): Promise<boolean> {

@@ -6,7 +6,18 @@ import { fileURLToPath } from 'node:url'
 import { execFile } from 'node:child_process'
 import { resolveLang, setLang, t } from '@shared/i18n'
 import { FEEDBACK_EMAIL, type FeedbackKind } from '@shared/app-info'
-import type { DirListing, IconRequest, NativeMenuRequest, NativeMenuResult, OpRequest, SearchRequest, StatInfo, ThumbRequest } from '@shared/types'
+import type {
+  ArchiveCreateRequest,
+  DirListing,
+  IconRequest,
+  NativeMenuRequest,
+  NativeMenuResult,
+  OpRequest,
+  SearchRequest,
+  StatInfo,
+  ThumbRequest,
+  UnlockResult
+} from '@shared/types'
 import { cloudStates, forgetDrives, listDir, listDrives, listSubdirs, quickPlaces, recentFiles, describeError } from './listing'
 import {
   cancelOp,
@@ -25,7 +36,21 @@ import {
   watchDir,
   writingJobs
 } from './fsops'
-import { archiveSources, archiveStat, archiveSubdirs, clipFolder, dropTrees, listArchive, stageArchiveItems, sweepTemp, takeOutToOpen } from './archivefs'
+import {
+  archivePasswordNeeded,
+  archiveSources,
+  archiveStat,
+  archiveSubdirs,
+  clipFolder,
+  dropAllTrees,
+  dropTrees,
+  listArchive,
+  stageArchiveItems,
+  sweepTemp,
+  takeOutToOpen
+} from './archivefs'
+import { forgetAllPasswords, keepPassword, stampOf } from './passwords'
+import { ansiCodePage, codePageName, decoderLabel, loadCodePages } from './codepages'
 import { createFromTemplate, hashFile, newFileTypes, photoDates, photoDatesCancel, restoreTrash, trashList } from './fileextras'
 import { cancelSearch, everythingStatus, startSearch } from './search'
 import { LIST_DEADLINE_MS, NetDownError, netCall, noteDrives, serverDown } from './netguard'
@@ -35,8 +60,8 @@ import * as shellx from './shellx'
 import * as inspect from './inspect'
 import { loadWindowState, trackWindowState } from './winstate'
 import { dirSize } from './dirsize'
-import { listZip, readZipParts, unzip, zipEntries, zipNeeds7z, zipPaths } from './archive'
-import { entries7z, extract7z, list7z } from './sevenzip'
+import { checkZipPassword, createArchive, listZip, readZipParts, unzip, zipEntries, zipNeeds7z } from './archive'
+import { archiveOptions, check7zPassword, entries7z, extract7z, list7z } from './sevenzip'
 import { SEVEN_ZIP_EXTS } from '@shared/archives'
 import { isDefaultFileManager, isWinE, repairDefaultFileManager, setDefaultFileManager, setWinE } from './defaultfm'
 import { checkForUpdates, initUpdates, installUpdate, updateState } from './updater'
@@ -717,8 +742,54 @@ function registerIpc(): void {
     if (ext !== '.zip' && !SEVEN_ZIP_EXTS.has(ext)) throw new Error(t('対応していない形式です'))
     return ext === '.zip'
   }
-  ipc.handle('archive:zip', (e, req: { id: string; sources: string[]; out: string }) => {
-    void zipPaths(req, e.sender)
+  ipc.handle('archive:create', (e, req: ArchiveCreateRequest) => {
+    const ok =
+      req &&
+      typeof req.id === 'string' &&
+      typeof req.out === 'string' &&
+      Array.isArray(req.sources) &&
+      req.sources.every((s) => typeof s === 'string') &&
+      ['zip', '7z', 'tar', 'tgz'].includes(req.format)
+    if (!ok) throw new Error(t('対応していない形式です'))
+    void createArchive(
+      {
+        id: req.id,
+        sources: req.sources,
+        out: req.out,
+        format: req.format,
+        level: typeof req.level === 'number' ? Math.max(1, Math.min(9, Math.round(req.level))) : undefined,
+        // (7z only: the others have no password here)
+        password: req.format === '7z' && typeof req.password === 'string' && req.password ? req.password : undefined,
+        encryptNames: req.encryptNames === true
+      },
+      e.sender
+    )
+  })
+  // a password typed for an archive: checked against it, then kept in this process only (passwords.ts)
+  ipc.handle(
+    'archive:unlock',
+    wrap(async (file: string, password: string): Promise<UnlockResult> => {
+      if (typeof file !== 'string' || typeof password !== 'string' || !password) return { ok: false, wrong: true }
+      const stamp = await stampOf(file)
+      let ok: boolean | null = null
+      try {
+        if (isZip(file) && !(await zipNeeds7z(file))) ok = await checkZipPassword(file, password).catch(() => null)
+        // (a zip yauzl cannot read, one only 7-Zip decrypts, every other format)
+        if (ok === null) ok = await check7zPassword(file, password)
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : describeError(err) }
+      }
+      if (!ok) return { ok: false, wrong: true }
+      keepPassword(file, stamp, password)
+      return { ok: true }
+    })
+  )
+  ipc.handle('archive:passwordNeeded', wrap((paths: string[]) => archivePasswordNeeded(Array.isArray(paths) ? paths.filter((p) => typeof p === 'string') : [])))
+  ipc.on('archive:setOptions', (_e, opts: { macCleanup?: unknown }) => {
+    const mac = opts?.macCleanup !== false
+    if (mac === archiveOptions.mac) return
+    archiveOptions.mac = mac
+    dropAllTrees()
   })
   ipc.handle('archive:list', wrap((z: string) => (isZip(z) ? listZip(z) : list7z(z))))
   ipc.handle('archive:unzip', (e, req: { id: string; zip: string; destDir: string; overwrite: boolean }) => {
@@ -842,20 +913,12 @@ function registerIpc(): void {
   })
 }
 
-/** Windows' ANSI code page for the system locale (what Notepad reads a file without UTF-8 in as), by language. */
+/** Windows' ANSI code page for the system locale (what Notepad reads a file without UTF-8 in as): codepages.ts reads it
+ *  from Windows — the system locale's, which the display language and the regional format need not be. */
 function legacyCodePage(): { label: string; name: string } {
-  const loc = (app.getSystemLocale?.() || app.getLocale()).toLowerCase()
-  const lang = loc.split('-')[0]
-  if (lang === 'ja') return { label: 'shift_jis', name: 'Shift_JIS' }
-  if (lang === 'zh') return /tw|hk|mo|hant/.test(loc) ? { label: 'big5', name: 'Big5' } : { label: 'gbk', name: 'GBK' }
-  if (lang === 'ko') return { label: 'euc-kr', name: 'EUC-KR' }
-  const cp: Record<string, string> = {
-    ru: '1251', uk: '1251', bg: '1251', sr: '1251', be: '1251', mk: '1251',
-    pl: '1250', cs: '1250', sk: '1250', hu: '1250', ro: '1250', hr: '1250', sl: '1250',
-    el: '1253', tr: '1254', he: '1255', ar: '1256', fa: '1256', lt: '1257', lv: '1257', et: '1257', vi: '1258', th: '874'
-  }
-  const n = cp[lang] ?? '1252'
-  return { label: n === '874' ? 'windows-874' : `windows-${n}`, name: `Windows-${n}` }
+  const cp = ansiCodePage()
+  const label = decoderLabel(cp)
+  return label ? { label, name: codePageName(cp) } : { label: 'windows-1252', name: 'Windows-1252' }
 }
 
 /** Text preview decoding: UTF-8 / UTF-16 by BOM, strict UTF-8, then the system's legacy code page. */
@@ -948,6 +1011,8 @@ app.whenReady().then(() => {
   // until the page says which language it chose (Settings may fix one), follow Windows' display language
   setLang(resolveLang('auto', app.getPreferredSystemLanguages()[0] ?? app.getLocale()))
   Menu.setApplicationMenu(null)
+  // the system locale's code pages (a zip's names, a text file without UTF-8): read before the first listing needs them
+  void loadCodePages()
   shellhost.warmUp() // the first listing should not pay for starting the helper
   // a dialog of the helper (Open with, the recycle bin's warning) disables the window while it is up; if the helper
   // dies meanwhile nothing would enable it again
@@ -965,4 +1030,7 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => app.quit())
 // the tarballs unwrapped to show them as folders can be big: not left behind in %TEMP%
-app.on('will-quit', () => dropTrees())
+app.on('will-quit', () => {
+  dropTrees()
+  forgetAllPasswords()
+})

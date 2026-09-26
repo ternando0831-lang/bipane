@@ -15,7 +15,8 @@ import { t } from '@shared/i18n'
 import { extractZipItems, zipItems } from './archive'
 import { build, find, normParts, walk, type Node } from './archivetree'
 import { describeError, typeNamesFor } from './listing'
-import { extract7zItems, isNotArchive, list7zItems, unwrapStream, type Run } from './sevenzip'
+import { forgetPassword, passwordFor } from './passwords'
+import { ArchiveError, archiveOptions, extract7zItems, isNotArchive, list7zItems, unwrapStream, type Run } from './sevenzip'
 import { markFromInternet, zoneOf } from './zone'
 
 /** past this many items an archive is not opened as a folder (a disc image of a million files): extract it instead */
@@ -50,20 +51,32 @@ function tooMany(count: number): void {
 const hash = (s: string): string => createHash('sha1').update(s).digest('hex').slice(0, 16)
 const tmpRoot = (kind: string): string => path.join(os.tmpdir(), kind)
 
+/** The names are encrypted too, and no password (or not the right one) is kept for the archive. */
+class Locked extends Error {}
+
 async function read(file: string, stamp: string): Promise<Tree> {
   const base = { file, stamp, users: 0, dropped: false }
   const ext = path.extname(file).toLowerCase()
+  const opts = { mac: archiveOptions.mac }
   if (ext === '.zip') {
     try {
       const z = await zipItems(file, MAX_ITEMS)
       tooMany(z.count)
-      return { ...base, root: build(z.items), reader: z.needs7z ? '7z' : 'zip', source: file }
+      return { ...base, root: build(z.items, opts), reader: z.needs7z ? '7z' : 'zip', source: file }
     } catch (err) {
       if (err instanceof TooMany) throw err
       // not a zip yauzl can read (a self-extracting one, a split one, another format named .zip): 7-Zip tries
     }
   }
-  const l = await list7zItems(file, MAX_ITEMS)
+  const password = passwordFor(file, stamp)
+  let l: Awaited<ReturnType<typeof list7zItems>>
+  try {
+    l = await list7zItems(file, MAX_ITEMS, undefined, password)
+  } catch (err) {
+    if (!(err instanceof ArchiveError) || !err.password) throw err
+    if (err.password === 'wrong') forgetPassword(file)
+    throw new Locked(t('パスワードで保護されています（名前も暗号化されています）'))
+  }
   if (!l) throw new Error(t('中止しました'))
   tooMany(l.count)
   // a compressed tarball (x.tar.gz): its one item is the .tar — taken off once, and the tar is what is shown
@@ -78,14 +91,19 @@ async function read(file: string, stamp: string): Promise<Tree> {
       const inner = await list7zItems(tar, MAX_ITEMS)
       if (!inner) throw new Error(t('中止しました'))
       tooMany(inner.count)
-      return { ...base, root: build(inner.items), reader: '7z', source: tar, unwrapped: into }
+      return { ...base, root: build(inner.items, opts), reader: '7z', source: tar, unwrapped: into }
     } catch (err) {
       await fs.rm(into, { recursive: true, force: true }).catch(() => undefined)
       if (!isNotArchive(err)) throw err
       // named .tar but not one: the outer layer's one file is what there is to show
     }
   }
-  return { ...base, root: build(l.items), reader: '7z', source: file }
+  return { ...base, root: build(l.items, opts), reader: '7z', source: file }
+}
+
+/** 設定 → Mac の付属ファイルを除く changed: every tree is read again (with or without them) when next shown. */
+export function dropAllTrees(): void {
+  for (const tr of [...trees.values()]) drop(tr)
 }
 
 function drop(tree: Tree): void {
@@ -179,7 +197,7 @@ export async function listArchive(p: string): Promise<DirListing | null> {
   try {
     tree = await treeOf(at.file)
   } catch (err) {
-    return { path: p, entries: [], error: readError(err), archive }
+    return { path: p, entries: [], error: readError(err), archive, ...(err instanceof Locked ? { locked: true } : {}) }
   }
   const node = find(tree.root, at.inner)
   if (!node) return { path: p, entries: [], error: t('パスが見つかりません'), archive }
@@ -232,9 +250,11 @@ async function takeOut(
   for (const n of nodes) walk(n, all)
   const files = all.filter((n) => !n.isDir)
   const skip = new Set<Node>()
+  // password-protected items come out with the password kept for the archive (typed and checked before this)
+  const password = passwordFor(tree.file, tree.stamp)
   for (const f of files) {
     const name = f.parts.join('/')
-    if (f.encrypted) notes.push(t('{name}: パスワード付きの項目は展開できません', { name }))
+    if (f.encrypted && !password) notes.push(t('{name}: パスワード付きの項目は展開できません', { name }))
     else if (f.link) notes.push(t('{name}: シンボリック リンクは展開しません', { name }))
     else if (f.size > maxFile.bytes) notes.push(`${name}: ${t('ファイルが大きすぎて、コピー先のファイル システム ({fs}) に置けません（上限 4 GB）', { fs: maxFile.fs })}`)
     else continue
@@ -270,7 +290,7 @@ async function takeOut(
     // the full extraction leaves out what cannot come out anywhere in the archive: a password-protected item would stop
     // it at "Enter password" (no terminal), failing the items asked for with it
     const never = walk(tree.root)
-      .filter((n) => !n.isDir && (n.encrypted || n.link))
+      .filter((n) => !n.isDir && ((n.encrypted && !password) || n.link))
       .map((n) => n.raw)
     const once = async (include: string[] | undefined): Promise<boolean> => {
       const r = await extract7zItems(
@@ -282,11 +302,20 @@ async function takeOut(
           run = x
           if (ctl.cancelled) x.cancel()
         },
-        include ? [] : never
+        include ? [] : never,
+        password
       )
       if (!r) return false
       await markFromInternet(zone, r.written)
-      for (const e of r.errors) notes.push(e)
+      let wrong = false
+      for (const e of r.errors) {
+        // "Data Error in encrypted file. Wrong password? : docs/a.txt"
+        const m = /\bWrong password\?? : (.+)$/.exec(e)
+        if (m) wrong = true
+        notes.push(m ? t('{name}: パスワードが違います', { name: m[1] }) : e)
+      }
+      // the password kept does not open them after all: forgotten, the next try asks for it
+      if (wrong) forgetPassword(tree.file)
       return true
     }
     if (!want.length) return true
@@ -302,6 +331,25 @@ async function takeOut(
     tree.users--
     if (tree.dropped && !tree.users && tree.unwrapped) void fs.rm(tree.unwrapped, { recursive: true, force: true }).catch(() => undefined)
   }
+}
+
+/**
+ * Before items inside an archive are taken out (opened, copied, dragged): the archive among `paths` that has password-
+ * protected items there — or inside the folders among them — and no password kept (the page asks for it first). Null
+ * when none does.
+ */
+export async function archivePasswordNeeded(paths: string[]): Promise<string | null> {
+  for (const p of paths) {
+    if (!archiveAbove(p)) continue
+    const at = await locate(p).catch(() => null)
+    if (!at || !at.inner.length) continue
+    // (read already: the pane shows it)
+    const tree = await treeOf(at.file).catch(() => null)
+    if (!tree || passwordFor(tree.file, tree.stamp)) continue
+    const node = find(tree.root, at.inner)
+    if (node && walk(node).some((n) => !n.isDir && n.encrypted)) return tree.file
+  }
+  return null
 }
 
 /** One of the folders above `p` is named as an archive is (a.zip\…): only then can `p` be an item inside one. */

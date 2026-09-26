@@ -1791,6 +1791,31 @@ body.resizing * {
 .list-empty.error {
   color: var(--danger);
 }
+/* an archive whose names are encrypted: not an error, a door — its password opens it */
+.list-empty.error.locked {
+  color: var(--ink-2);
+  align-content: start;
+  row-gap: 12px;
+}
+.list-empty.locked .btn {
+  pointer-events: auto;
+}
+/* その他の形式で圧縮 (pack-dialog.ts): the name with the format's extension after it */
+.pk-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pk-name .input {
+  flex: 1;
+}
+.pk-ext {
+  color: var(--ink-2);
+}
+.pk-lock[hidden],
+.rn-field[hidden] {
+  display: none;
+}
 /* most folders list in well under a quarter second: only a slow one (network, huge folder) says so */
 .list-empty.loading {
   animation: fade 120ms ease 250ms both;
@@ -2158,6 +2183,10 @@ body.resizing * {
 }
 .dialog-hint[hidden] {
   display: none;
+}
+/* 「確かめています…」 while a password is tried: not an error (yet) */
+.dialog-hint.pending {
+  color: var(--ink-3);
 }
 .dialog-list {
   margin: 8px 0 0;

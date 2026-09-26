@@ -77,7 +77,7 @@ function describe(e: UndoEntry): Described {
       }
     case 'archive':
       return {
-        title: e.redo.op === 'zip' ? t('圧縮: {name}', { name: baseName(e.path) }) : t('展開: {name}', { name: baseName(e.redo.zip) }),
+        title: e.redo.op === 'unzip' ? t('展開: {name}', { name: baseName(e.redo.zip) }) : t('圧縮: {name}', { name: baseName(e.path) }),
         detail: dir(e.path),
         icon: G.zip
       }

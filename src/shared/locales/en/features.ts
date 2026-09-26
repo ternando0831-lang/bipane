@@ -403,7 +403,6 @@ export const features: Record<string, Phrase> = {
   書庫のプロパティ: 'Archive properties',
   '書庫の中の項目はドラッグできません。「反対側へコピー」（Shift+F5）かコピー（Ctrl+C）で取り出してください':
     "Items inside an archive can't be dragged. Take them out with Copy to other side (Shift+F5) or Copy (Ctrl+C)",
-  パスワード付きの項目は展開できません: "Password-protected items can't be extracted",
   '書庫の中の項目はコピーします（書庫はそのまま）': 'Items inside an archive are copied (the archive stays as it is)',
   '取り出し: {n} 項目': (v) => `Taking out ${plural(v['n'] ?? '', 'item')}`,
   書庫の中のフォルダーはピン留めできません: "A folder inside an archive can't be pinned",
@@ -455,5 +454,36 @@ export const features: Record<string, Phrase> = {
     'Culling photos in Quick Look: Delete sends one to the Recycle Bin (and shows the next), 1–7 put a color label on it (the same number again takes it off), 0 takes it off, Ctrl+Z undoes',
   '同じ名前のファイル {n} 個（RAW など）も一緒に移動します。': (v) => `The ${plural(v['n'] ?? '', 'file')} of the same name (RAW and the like) go with it.`,
   '同じ名前のファイル {n} 個（RAW など）も一緒に削除します。': (v) => `The ${plural(v['n'] ?? '', 'file')} of the same name (RAW and the like) are deleted with it.`,
-  'クイックルックを閉じるまで、次からは確認しません。': "You won't be asked again until Quick Look closes."
+  'クイックルックを閉じるまで、次からは確認しません。': "You won't be asked again until Quick Look closes.",
+
+  // 書庫: その他の形式で圧縮 (pack-dialog.ts), passwords (dialog.ts, ops.ts)
+  'その他の形式で圧縮…': 'Compress to another format…',
+  その他の形式で圧縮: 'Compress to another format',
+  'その他の形式で圧縮（{n} 項目）': (v) => `Compress to another format (${plural(v['n'] ?? '', 'item')})`,
+  形式: 'Format',
+  圧縮の強さ: 'Compression',
+  高速: 'Fast',
+  最高: 'Best',
+  圧縮: 'Compress',
+  'パスワード（空のままならなし）': 'Password (leave empty for none)',
+  もう一度: 'Once more',
+  パスワードが一致しません: "The passwords don't match",
+  'ファイル名も暗号化する（パスワードなしでは中身の名前も見えない）': "Encrypt the file names too (without the password, not even the names show)",
+  'パスワード付きの 7z は AES-256 で暗号化します。開くには 7-Zip などが要ります（エクスプローラーでは開けません）。':
+    "A 7z with a password is encrypted with AES-256. Opening it takes 7-Zip or the like (File Explorer can't).",
+  '7z は zip より小さくなりますが、作るのに時間がかかります（標準で 1 GB あたり約 4 分、高速なら約 1 分）。':
+    '7z comes out smaller than zip but takes longer to make (about 4 minutes per GB with Normal, about 1 with Fast).',
+  'tar は項目をまとめるだけで、圧縮しません。': "tar only puts the items together; it doesn't compress them.",
+  'tar.gz は Linux や Mac でよく使われる形式です。': 'tar.gz is the format Linux and Mac users often use.',
+  'zip はどの PC でもそのまま開けます。': 'A zip opens on any PC as it is.',
+  パスワードを表示: 'Show password',
+  '確かめています…': 'Checking…',
+  パスワードの入力: 'Enter password',
+  '「{name}」はパスワードで保護されています。': '"{name}" is password-protected.',
+  'パスワードを入力…': 'Enter password…',
+  '「{name}」をパスワード付きで作り直します。パスワードは保存していないため、もう一度入力してください。':
+    "\"{name}\" is made again with a password. Passwords aren't saved: enter it once more.",
+  '完了（Mac 用の付属ファイル {n} 件を除きました）': (v) => `Done (left out ${plural(v['n'] ?? '', 'file')} a Mac adds)`,
+  'パスワード付き（名前も暗号化されています）': 'Password-protected (the names are encrypted too)',
+  '名前も暗号化されているため、パスワードなしでは中身の一覧を表示できません': "The names are encrypted too: what's inside can't be listed without the password"
 }

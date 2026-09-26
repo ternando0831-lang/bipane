@@ -80,6 +80,9 @@ export interface Prefs {
   /** 写真の組 (companions.ts): クイックルック shows a picture once with its raw file, sidecars and Live Photo video, and
    *  deletes / labels them together; まとめて名前を変更's numbering gives them one name */
   rawPairs: boolean
+  /** Mac の付属ファイルを除く: extracting / showing an archive leaves out __MACOSX, .DS_Store and ._name, and puts a
+   *  Mac's decomposed names back together (NFC) */
+  macZipCleanup: boolean
   /** one click opens (Explorer's 「シングルクリックで開く」) */
   singleClick: boolean
   /** double-clicking the empty part of the list goes up a folder */
@@ -117,6 +120,7 @@ export const DEFAULT_PREFS: Prefs = {
   binReplaced: true,
   verifyCopies: false,
   rawPairs: true,
+  macZipCleanup: true,
   singleClick: false,
   dblClickUp: false,
   backspaceUp: false,
@@ -164,6 +168,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
     binReplaced: bool(s['binReplaced'], d.binReplaced),
     verifyCopies: bool(s['verifyCopies'], d.verifyCopies),
     rawPairs: bool(s['rawPairs'], d.rawPairs),
+    macZipCleanup: bool(s['macZipCleanup'], d.macZipCleanup),
     singleClick: bool(s['singleClick'], d.singleClick),
     dblClickUp: bool(s['dblClickUp'], d.dblClickUp),
     backspaceUp: bool(s['backspaceUp'], d.backspaceUp),

@@ -73,6 +73,8 @@ export interface Tab {
   usage?: boolean
   /** the folder shown is inside an archive (書庫をフォルダーのように): read-only; the archive file and the folder in it */
   archive?: { file: string; inner: string } | null
+  /** …whose names are encrypted too: nothing is listed until its password is given (the list offers to ask for it) */
+  locked?: boolean
   /** bumps on every load request; a response for an older request is dropped */
   loadSeq: number
   /** the next load picks the folder's own view (remembered, else guessed from its contents) */

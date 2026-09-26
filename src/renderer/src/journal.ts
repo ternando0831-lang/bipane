@@ -3,7 +3,8 @@
 // one, this session's or an earlier one's; Ctrl+Z keeps to this session's. Pure but for the storage at the end, and it
 // knows undo.ts only by its types: main.ts connects the two.
 import type { LabelColor } from './labels'
-import type { UndoEntry } from './undo'
+import type { PackFormat, PackLevel } from './pack-dialog'
+import type { ArchiveRedo, UndoEntry } from './undo'
 import { normalizePath } from './format'
 
 export type StepState = 'done' | 'undone' | 'gone'
@@ -123,12 +124,25 @@ export function readEntry(v: unknown): UndoEntry | null {
     case 'archive': {
       if (!isStr(e['path']) || typeof e['isDir'] !== 'boolean') return null
       const r = e['redo'] as Record<string, unknown> | null
-      const redo =
-        r?.['op'] === 'zip' && strs(r['sources']).length && isStr(r['dir'])
-          ? { op: 'zip' as const, sources: strs(r['sources']), dir: r['dir'], oneIsDir: r['oneIsDir'] === true }
-          : r?.['op'] === 'unzip' && isStr(r['zip']) && isStr(r['destDir'])
-            ? { op: 'unzip' as const, zip: r['zip'], destDir: r['destDir'] }
-            : null
+      const packable = !!r && strs(r['sources']).length > 0 && isStr(r['dir'])
+      const redo: ArchiveRedo | null =
+        r?.['op'] === 'zip' && packable
+          ? { op: 'zip' as const, sources: strs(r['sources']), dir: r['dir'] as string, oneIsDir: r['oneIsDir'] === true }
+          : r?.['op'] === 'pack' && packable && ['zip', '7z', 'tar', 'tgz'].includes(r['format'] as string)
+            ? {
+                op: 'pack' as const,
+                sources: strs(r['sources']),
+                dir: r['dir'] as string,
+                oneIsDir: r['oneIsDir'] === true,
+                format: r['format'] as PackFormat,
+                level: ([1, 5, 9].includes(r['level'] as number) ? r['level'] : 5) as PackLevel,
+                ...(isStr(r['name']) ? { name: r['name'] } : {}),
+                ...(r['locked'] === true ? { locked: true } : {}),
+                ...(r['encryptNames'] === false ? { encryptNames: false } : {})
+              }
+            : r?.['op'] === 'unzip' && isStr(r['zip']) && isStr(r['destDir'])
+              ? { op: 'unzip' as const, zip: r['zip'], destDir: r['destDir'] }
+              : null
       return redo ? { ...base, kind: 'archive', path: e['path'], isDir: e['isDir'], redo } : null
     }
     case 'trash': {

@@ -5,7 +5,8 @@ import { alert, confirm } from './dialog'
 import { baseName, isInsideOf, uid } from './format'
 import type { StepState } from './journal'
 import { batchLabelChanges, forgetLabels, setLabel, type LabelColor } from './labels'
-import { onOpCompleted, renameAll, runRequest, trashSilently, unzipInto, zipPaths } from './ops'
+import { compressPaths, onOpCompleted, renameAll, runRequest, trashSilently, unzipInto } from './ops'
+import { askNewPassword, PACK_EXT, type PackFormat, type PackLevel } from './pack-dialog'
 import { settings } from './state'
 
 /**
@@ -26,8 +27,13 @@ type Moved = Array<{
   binned?: { since: number; until: number }
   after?: { size: number; mtime: number }
 }>
-/** how to make an archive / extract it again (a redo): the archiver runs again (it may land on a new name) */
-export type ArchiveRedo = { op: 'zip'; sources: string[]; dir: string; oneIsDir: boolean } | { op: 'unzip'; zip: string; destDir: string }
+/** how to make an archive / extract it again (a redo): the archiver runs again (it may land on a new name). `zip` is
+ *  圧縮して zip にする (and what journals before v0.9.0 hold); `pack` その他の形式で圧縮 — `locked`: it had a password, which
+ *  is kept nowhere: the redo asks for one again */
+export type ArchiveRedo =
+  | { op: 'zip'; sources: string[]; dir: string; oneIsDir: boolean }
+  | { op: 'pack'; sources: string[]; dir: string; oneIsDir: boolean; format: PackFormat; level: PackLevel; name?: string; locked?: boolean; encryptNames?: boolean }
+  | { op: 'unzip'; zip: string; destDir: string }
 /** every entry: its own id, when it was done, and what it is called in menus and toasts */
 type Common = { id: string; at: number; label: string }
 export type UndoEntry = Common &
@@ -431,10 +437,22 @@ async function forward(e: UndoEntry): Promise<Outcome> {
     case 'archive': {
       // an empty file / folder under the archive's name would look like the real thing: run the archiver again
       const r = e.redo
-      const out =
-        r.op === 'zip'
-          ? await zipPaths(r.sources, r.dir, r.oneIsDir).then((p) => (p ? { path: p, fresh: true } : null)) // (never over another)
-          : await unzipInto(r.zip, r.destDir).then((x) => (x ? { path: x.folder, fresh: x.fresh } : null))
+      let out: { path: string; fresh: boolean } | null
+      if (r.op === 'unzip') out = await unzipInto(r.zip, r.destDir).then((x) => (x ? { path: x.folder, fresh: x.fresh } : null))
+      else {
+        const pack = r.op === 'zip' ? { format: 'zip' as const, level: undefined, name: undefined } : r
+        // a password is kept nowhere: made with one, it is asked for again
+        const password = r.op === 'pack' && r.locked ? await askNewPassword((r.name ?? baseName(e.path).replace(/\.[^.]+$/, '')) + PACK_EXT[r.format]) : undefined
+        if (password === null) return 'cancelled'
+        const p = await compressPaths(r.sources, r.dir, r.oneIsDir, {
+          format: pack.format,
+          level: pack.level,
+          name: pack.name,
+          password,
+          encryptNames: r.op === 'pack' ? r.encryptNames !== false : undefined
+        })
+        out = p ? { path: p, fresh: true } : null // (never over another)
+      }
       if (!out) return 'cancelled'
       if (!out.fresh) return 'gone' // done, but into what was there: binning it would take those files along
       e.path = out.path

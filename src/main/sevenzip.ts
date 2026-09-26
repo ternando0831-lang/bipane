@@ -9,12 +9,18 @@ import { Worker } from 'node:worker_threads'
 import { app, WebContents } from 'electron'
 import type { ArchiveEntry, ArchiveListing, OpProgress } from '@shared/types'
 import { t } from '@shared/i18n'
-import { safeName, STREAM_EXTS } from '@shared/archives'
+import { diskName, isMacJunk, safeName, STREAM_EXTS } from '@shared/archives'
+import { itemParts } from './archivetree'
 import { describeError } from './listing'
+import { clean, failure, notAnArchive, parseList, passwordState, skippedInputs, type Item } from './sevenzip-text'
 import { registerJob, replaceFile } from './fsops'
+import { forgetPassword, passwordFor, stampOf } from './passwords'
 import { system32 } from './winpaths'
 import { markFromInternet, zoneOf } from './zone'
 import workerPath from './sevenzip-worker?modulePath'
+
+/** 設定 → 操作 → Mac の付属ファイルを除く (the page sends it; archivefs.ts reads it too) */
+export const archiveOptions = { mac: true }
 
 function moduleDir(): string {
   return app.isPackaged ? path.join(process.resourcesPath, '7z') : path.join(app.getAppPath(), 'node_modules', '7z-wasm')
@@ -34,16 +40,27 @@ interface Result {
   written?: string[]
   /** a listing with `maxItems`: every item counted, only the first ones in `out` */
   summary?: { count: number; size: number; tops: string[] }
+  /** making a 7z: the links and junctions among the items that were left out */
+  hidden?: string[]
 }
 
-/** 7-Zip could not read it; `notArchive`: not an archive of any kind it knows (as opposed to a damaged one). */
-class ArchiveError extends Error {
+/** 7-Zip could not read it; `notArchive`: not an archive of any kind it knows (as opposed to a damaged one);
+ *  `password`: it asked for a password it was not given, or the one it was given does not open it. */
+export class ArchiveError extends Error {
   constructor(
     message: string,
-    readonly notArchive: boolean
+    readonly notArchive: boolean,
+    readonly password?: 'needed' | 'wrong'
   ) {
     super(message)
   }
+}
+
+/** What making a 7z reports on the way: files done, the one being read, bytes read of all there are. */
+export interface AddProgress {
+  bytes?: number
+  totalBytes?: number
+  totalFiles?: number
 }
 
 export interface Run {
@@ -51,7 +68,7 @@ export interface Run {
   cancel(): void
 }
 
-function run(job: Record<string, unknown>, onProgress?: (done: number, current: string) => void): Run {
+function run(job: Record<string, unknown>, onProgress?: (done: number, current: string, more: AddProgress) => void): Run {
   const cancelBuf = new SharedArrayBuffer(4)
   const flag = new Int32Array(cancelBuf)
   const w = new Worker(workerPath, { workerData: { ...job, moduleDir: moduleDir(), cancel: cancelBuf } })
@@ -64,8 +81,8 @@ function run(job: Record<string, unknown>, onProgress?: (done: number, current: 
       if (killTimer) clearTimeout(killTimer)
       resolve(r)
     }
-    w.on('message', (m: { type: string; done?: number; current?: string } & Result) => {
-      if (m.type === 'progress') onProgress?.(m.done ?? 0, m.current ?? '')
+    w.on('message', (m: { type: string; done?: number; current?: string } & Result & AddProgress) => {
+      if (m.type === 'progress') onProgress?.(m.done ?? 0, m.current ?? '', { bytes: m.bytes, totalBytes: m.totalBytes, totalFiles: m.totalFiles })
       else if (m.type === 'done') settle(m)
     })
     w.on('error', (err) => settle({ rc: 2, out: [], err: [describeError(err)] }))
@@ -82,112 +99,53 @@ function run(job: Record<string, unknown>, onProgress?: (done: number, current: 
   }
 }
 
-export interface Item {
-  path: string
-  isDir: boolean
-  size: number
-  encrypted: boolean
-  link: boolean
-  packed?: number
-  /** "2026-09-23 21:10:00" (local time, as 7-Zip prints it) → epoch ms */
-  mtime?: number
-}
-
-const modified = (s: string | undefined): number | undefined => {
-  const m = s && /^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)/.exec(s)
-  return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() : undefined
-}
-
-/** `7z l -slt`: one "Key = value" block per item after the "----------" line. */
-function parseList(out: string[]): Item[] {
-  const items: Item[] = []
-  const start = out.indexOf('----------')
-  if (start < 0) return items
-  let cur: Record<string, string> = {}
-  const flush = (): void => {
-    if (cur['Path'] === undefined) return
-    const attr = cur['Attributes'] ?? ''
-    // the POSIX mode after the Windows letters: "D drwxr-xr-x", "A -rw-r--r--", "lrwxrwxrwx" for a link
-    const mode = /(?:^|\s)([-dlcbps][-rwxsStT]{9})/.exec(attr)?.[1] ?? ''
-    items.push({
-      path: cur['Path'],
-      isDir: cur['Folder'] === '+' || /^D/.test(attr) || mode.startsWith('d'),
-      size: Number(cur['Size']) || 0,
-      encrypted: cur['Encrypted'] === '+',
-      link: mode.startsWith('l') || !!cur['Symbolic Link'] || !!cur['Link'] || !!cur['Hard Link'],
-      packed: cur['Packed Size'] ? Number(cur['Packed Size']) || 0 : undefined,
-      mtime: modified(cur['Modified'])
-    })
-    cur = {}
-  }
-  for (const line of out.slice(start + 1)) {
-    if (!line.trim()) {
-      flush()
-      continue
-    }
-    const i = line.indexOf(' = ')
-    if (i > 0) cur[line.slice(0, i)] = line.slice(i + 3)
-  }
-  flush()
-  return items
-}
-
-/** A 7-Zip message with the worker's mount points (/a…/ = the archive's folder, /d/ = the destination) taken out. */
-const clean = (line: string): string => line.replace(/(^|[\s'"])\/(a[0-9a-f]*|d)\//g, '$1').trim()
-
-/** 7-Zip does not recognise the file as an archive at all (rather than finding a damaged one). */
-function notAnArchive(r: Result): boolean {
-  return [...r.err, ...r.out].map(clean).some((l) => /^Open ERROR: Can ?not open the file as (\[[^\]]*\] )?archive/i.test(l) || /^Is not archive$/.test(l))
-}
-
-/**
- * The message 7-Zip gave for a failure, in words the user can act on. Only its own message lines count (anchored at
- * the start): the archive's name and the item names are printed too, and "encrypted-backup.rar" is not a password.
- */
-function failure(r: Result): string {
-  const lines = [...r.err, ...r.out].map(clean)
-  const has = (re: RegExp): boolean => lines.some((l) => re.test(l))
-  // no terminal to type into: a password prompt ends the run ("Enter password:", then an exception)
-  if (has(/^Enter password/) || has(/^ERROR: Wrong password\b/) || has(/^Open ERROR: Can ?not open encrypted archive/i))
-    return t('パスワード付きの書庫は展開できません')
-  if (notAnArchive(r)) return t('書庫として開けませんでした（壊れているか、対応していない形式です）')
-  if (has(/^ERROR: (CRC Failed|Data Error|Unexpected end of data|Headers Error)\b/) || has(/^(Unexpected end of archive|There are data after the end of archive|Headers Error)$/))
-    return t('書庫が壊れています')
-  if (has(/No space left on device|ENOSPC/)) return t('ディスクの空き容量が足りません')
-  const line = lines.find((l) => /^(Open )?ERROR:\s*\S/.test(l) && !/^ERROR: (.+) : \1$/.test(l)) ?? r.err.map(clean).find((l) => l && !/^\d+$/.test(l))
-  return line?.replace(/^(Open )?ERROR:\s*/, '') || t('7-Zip がエラーを返しました（{rc}）', { rc: r.rc ?? '?' })
-}
-
 const unsafe = (p: string): boolean => p.replace(/\\/g, '/').split('/').includes('..')
 const topOf = (p: string): string => p.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '').replace(/^\/+/, '').split('/')[0]
-/** where an item lands: its name as the worker writes it (safeName per part) under `dir` */
-const landing = (dir: string, item: string): string => path.join(dir, ...item.split('/').filter((s) => s && s !== '.').map(safeName))
+/** where an item lands: its name as the worker writes it (safeName per part, put together when `nfc`) under `dir` */
+const landing = (dir: string, item: string, nfc = false): string =>
+  path.join(dir, ...item.split('/').filter((s) => s && s !== '.').map((s) => safeName(diskName(s, nfc))))
 
 /** The archive's items; null when the listing was cancelled. `track` gets the run (its cancel stops it). */
-async function listItems(archive: string, track?: (r: Run) => void): Promise<Item[] | null> {
-  const r = await listRun(archive, undefined, track)
+async function listItems(archive: string, track?: (r: Run) => void, password?: string): Promise<Item[] | null> {
+  const r = await listRun(archive, undefined, track, password)
   return r && parseList(r.out)
 }
 
 /** `l -slt`, the first `maxItems` in full (all of them when undefined) and a count of the rest; null when cancelled. */
-async function listRun(archive: string, maxItems: number | undefined, track?: (r: Run) => void): Promise<Result | null> {
-  const run1 = run({ op: 'list', archive, ...(maxItems !== undefined ? { maxItems } : {}) })
+async function listRun(archive: string, maxItems: number | undefined, track?: (r: Run) => void, password?: string): Promise<Result | null> {
+  const run1 = run({ op: 'list', archive, ...(maxItems !== undefined ? { maxItems } : {}), ...(password ? { password } : {}) })
   track?.(run1)
   const r = await run1.result
   if (r.cancelled) return null
-  if (r.rc !== 0 && r.rc !== 1) throw new ArchiveError(failure(r), notAnArchive(r))
+  if (r.rc !== 0 && r.rc !== 1) throw new ArchiveError(failure(r), notAnArchive(r), passwordState(r) ?? undefined)
   return r
 }
 
 /** Names at the top of the archive and the number of items (the same answer listZip gives). */
 export async function list7z(archive: string): Promise<{ names: string[]; count: number }> {
-  const r = await listRun(archive, 0)
+  const r = await listRun(archive, 0, undefined, await keptPassword(archive))
   return { names: r?.summary?.tops ?? [], count: r?.summary?.count ?? 0 }
 }
 
-/** The items for the preview: the first `max`, and the totals; null when cancelled (`track` gets the run). */
+/** The password kept for the archive (passwords.ts), if any. */
+async function keptPassword(archive: string): Promise<string | undefined> {
+  try {
+    return passwordFor(archive, await stampOf(archive))
+  } catch {
+    return undefined
+  }
+}
+
+/** The items for the preview: the first `max`, and the totals; null when cancelled (`track` gets the run). An archive
+ *  whose names are encrypted too (and no password kept for it) comes back empty with `locked`. */
 export async function entries7z(archive: string, max: number, track?: (r: Run) => void): Promise<ArchiveListing | null> {
-  const r = await listRun(archive, max, track)
+  let r: Result | null
+  try {
+    r = await listRun(archive, max, track, await keptPassword(archive))
+  } catch (err) {
+    if (err instanceof ArchiveError && err.password) return { entries: [], count: 0, totalSize: 0, truncated: false, locked: true }
+    throw err
+  }
   if (!r) return null
   const entries: ArchiveEntry[] = parseList(r.out)
     .slice(0, max)
@@ -205,12 +163,57 @@ export async function entries7z(archive: string, max: number, track?: (r: Run) =
 
 // ---- 書庫をフォルダーのように (archivefs.ts) ----
 
-/** The items of an archive, the first `max` of them, and how many there are in all; null when cancelled. */
-export async function list7zItems(archive: string, max: number, track?: (r: Run) => void): Promise<{ items: Item[]; count: number } | null> {
-  const r = await listRun(archive, max, track)
+/** The items of an archive, the first `max` of them, and how many there are in all; null when cancelled. Throws an
+ *  ArchiveError with `password` when the names are encrypted too and `password` is missing or wrong. */
+export async function list7zItems(archive: string, max: number, track?: (r: Run) => void, password?: string): Promise<{ items: Item[]; count: number } | null> {
+  const r = await listRun(archive, max, track, password)
   if (!r) return null
   const items = parseList(r.out).slice(0, max)
   return { items, count: r.summary?.count ?? items.length }
+}
+
+/**
+ * Whether `password` opens `archive` (7-Zip's formats). Names encrypted too: listing with it tells. Otherwise one item
+ * is tested: the smallest of those a solid block starts with (one in the middle of a block would have everything before
+ * it decoded first) — and an answer that takes more than 5 seconds counts as right (a wrong password fails at once: the
+ * decoder meets garbage; extracting reports it item by item should it slip through). True / false, or throws when the
+ * archive cannot be read at all.
+ */
+export async function check7zPassword(archive: string, password: string): Promise<boolean> {
+  let items: Item[] | null
+  try {
+    items = await listItems(archive)
+  } catch (err) {
+    if (!(err instanceof ArchiveError) || !err.password) throw err
+    // the names are encrypted too: a listing with the password opens it, or does not
+    try {
+      return !!(await listItems(archive, undefined, password))
+    } catch (e) {
+      if (e instanceof ArchiveError && e.password) return false
+      throw e
+    }
+  }
+  const locked = (items ?? []).filter((i) => i.encrypted && !i.isDir && i.size > 0)
+  if (!locked.length) return true // nothing in it needs one
+  let pick = locked[0]
+  if (locked.some((i) => i.block !== undefined)) {
+    let prev: number | undefined
+    const starts: Item[] = []
+    for (const i of items ?? []) {
+      if (i.isDir || i.block === undefined) continue
+      if (i.block !== prev && i.encrypted && i.size > 0) starts.push(i)
+      prev = i.block
+    }
+    if (starts.length) pick = starts.reduce((a, b) => (b.size < a.size ? b : a))
+  }
+  const test = run({ op: 'test', archive, include: [pick.path], password })
+  const timer = setTimeout(() => test.cancel(), 5000)
+  const r = await test.result
+  clearTimeout(timer)
+  if (r.cancelled) return true
+  if (passwordState(r)) return false
+  if (r.rc === 0 || r.rc === 1) return true
+  throw new ArchiveError(failure(r), notAnArchive(r))
 }
 
 /** A compressed tarball's outer layer taken off (x.tar.gz → `into`\x.tar): the .tar's path, or null when cancelled.
@@ -240,10 +243,23 @@ export async function extract7zItems(
   include: string[],
   onProgress: (done: number, current: string) => void,
   track?: (r: Run) => void,
-  exclude: string[] = []
+  exclude: string[] = [],
+  password?: string
 ): Promise<{ written: string[]; errors: string[] } | null> {
   // (the exclusion list takes wildcards: a name with * or ? would match others too — left to the worker's guard)
-  const r1 = run({ op: 'extract', archive, dest, overwrite: false, include, exclude: exclude.filter((p) => !/[*?]/.test(p)) }, onProgress)
+  const r1 = run(
+    {
+      op: 'extract',
+      archive,
+      dest,
+      overwrite: false,
+      include,
+      exclude: exclude.filter((p) => !/[*?]/.test(p)),
+      nfc: archiveOptions.mac,
+      ...(password ? { password } : {})
+    },
+    onProgress
+  )
   track?.(r1)
   const r = await r1.result
   const partial = new Set((r.partial ?? []).map((p) => p.toLowerCase()))
@@ -262,6 +278,69 @@ type Send = (p: Partial<OpProgress>) => void
 function sender(id: string, wc: WebContents): Send {
   return (p) => {
     if (!wc.isDestroyed()) wc.send('fs:progress', { id, done: 0, total: 0, current: '', finished: false, ...p })
+  }
+}
+
+export interface Pack7zJob {
+  /** the items, each with the name it gets at the top of the archive (two of one name from different folders: the
+   *  second is "name (2)") */
+  inputs: Array<{ real: string; top: string }>
+  /** where the archive goes: a name reserved already (an empty file there, replaced at the end) */
+  out: string
+  /** -mx: 1 fast, 5 normal, 9 best */
+  level: number
+  password?: string
+  /** with a password: the names are encrypted too (nobody sees what is inside without it) */
+  encryptNames?: boolean
+}
+
+/**
+ * Make a 7z (7-Zip's own format, LZMA2; AES-256 with a password). It is written into a hidden folder beside `out` and
+ * moved onto it at the end: a half-made archive never stands under the real name. 7-Zip carries on past a file it cannot
+ * read (in use, no permission) — each is named in `notes`, like the links and junctions it was not shown.
+ */
+export function pack7z(
+  job: Pack7zJob,
+  onProgress: (p: { done: number; total: number; current: string; bytes: number; totalBytes: number }) => void
+): { result: Promise<{ notes: string[] } | { cancelled: true } | { error: string }>; cancel(): void } {
+  let r1: Run | null = null
+  let stopped = false
+  const result = (async (): Promise<{ notes: string[] } | { cancelled: true } | { error: string }> => {
+    const tmp = await tempFolder(path.dirname(job.out))
+    try {
+      if (stopped) return { cancelled: true }
+      const name = path.basename(job.out)
+      r1 = run(
+        {
+          op: 'add',
+          archive: '',
+          inputs: job.inputs,
+          outDir: tmp,
+          outName: name,
+          level: job.level,
+          ...(job.password ? { password: job.password, encryptNames: !!job.encryptNames } : {})
+        },
+        (done, current, more) => onProgress({ done, total: more.totalFiles ?? 0, current, bytes: more.bytes ?? 0, totalBytes: more.totalBytes ?? 0 })
+      )
+      if (stopped) r1.cancel()
+      const r = await r1.result
+      if (r.cancelled || stopped) return { cancelled: true }
+      const notes = (r.hidden ?? []).map((p) => t('{name}: シンボリック リンク／ジャンクションは含めません', { name: p }))
+      // a file it could not read (in use, no permission): 7-Zip went on without it
+      for (const s of skippedInputs(r.err)) notes.push(t('{name}: 読み取れなかったため含めていません（{reason}）', { name: s.name, reason: s.reason }))
+      if (r.rc !== 0 && r.rc !== 1) return { error: failure(r) }
+      await fs.rename(path.join(tmp, name), job.out)
+      return { notes }
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined)
+    }
+  })()
+  return {
+    result,
+    cancel: () => {
+      stopped = true
+      r1?.cancel()
+    }
   }
 }
 
@@ -304,7 +383,7 @@ async function moveInto(staging: string, dest: string, files: string[], notes: s
  * rename, and it has the destination's permissions already — moved in from %TEMP% a file keeps %TEMP%'s (only its
  * owner may read it), which in a shared folder locks the others out.
  */
-async function tempFolder(destDir: string): Promise<string> {
+export async function tempFolder(destDir: string): Promise<string> {
   const dir = await fs.mkdtemp(path.join(destDir, '~exploreme-'))
   await new Promise<void>((resolve) => execFile(system32('attrib.exe'), ['+h', dir], { windowsHide: true, timeout: 3000 }, () => resolve()))
   return dir
@@ -312,9 +391,13 @@ async function tempFolder(destDir: string): Promise<string> {
 
 /**
  * Extract `archive` into `destDir` (created). Items that would land outside it ("..") and links are left out and
- * named in the report, encrypted ones too (no password support), as for zip; names Windows cannot hold are changed
- * and named. `overwrite` false keeps what exists. A downloaded archive passes its mark on (Mark of the Web), as
- * Explorer's extraction does: SmartScreen and Office's Protected View still see where the contents came from.
+ * named in the report, as for zip; names Windows cannot hold are changed and named. `overwrite` false keeps what
+ * exists. A downloaded archive passes its mark on (Mark of the Web), as Explorer's extraction does: SmartScreen and
+ * Office's Protected View still see where the contents came from.
+ *
+ * Password-protected items need the password kept for the archive (passwords.ts): without one, nothing is written —
+ * not even the folder — and the answer says `needPassword` (the page asks for it, then starts over). A Mac's leftovers
+ * (__MACOSX, .DS_Store, ._name) are left out and counted, and its decomposed names put together (設定, on by default).
  */
 export async function extract7z(req: { id: string; zip: string; destDir: string; overwrite: boolean }, wc: WebContents): Promise<void> {
   const send = sender(req.id, wc)
@@ -336,12 +419,23 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
   let total = 0
   let tmp: string | null = null
   let stagingDir: string | null = null
+  const mac = archiveOptions.mac
   const steps = async (): Promise<Partial<OpProgress>> => {
     send({ current: t('書庫を読んでいます…') })
     const zone = await zoneOf(req.zip)
     let archive = req.zip
-    let items = await listItems(archive, track)
+    const password = await keptPassword(req.zip)
+    let items: Item[] | null
+    try {
+      items = await listItems(archive, track, password)
+    } catch (err) {
+      // the names are encrypted too: nothing can be done without the password (or the one kept does not open it)
+      if (!(err instanceof ArchiveError) || !err.password) throw err
+      if (err.password === 'wrong') forgetPassword(req.zip)
+      return { needPassword: req.zip }
+    }
     if (!items || cancelled) return { cancelled: true }
+    if (!password && items.some((i) => i.encrypted && !i.isDir && !unsafe(i.path) && !i.link)) return { needPassword: req.zip }
     // a compressed tarball (.tar.gz, .tgz, .tar.xz…): 7-Zip opens one layer at a time, and the first holds only the
     // .tar. Unwrap it into a temporary folder, then extract the tar — its items are the ones to check
     const outer = path.extname(req.zip).toLowerCase()
@@ -374,11 +468,14 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
       items = inner
     }
     const exclude = new Set<string>()
+    let junk = 0
     for (const it of items) {
+      const parts = mac ? itemParts(it.path, true) : null
       if (unsafe(it.path)) notes.push(t('{name}: 展開先の外を指しているため展開しません', { name: it.path }))
       else if (it.link) notes.push(t('{name}: シンボリック リンクは展開しません', { name: it.path }))
-      else if (it.encrypted && !it.isDir) notes.push(t('{name}: パスワード付きの項目は展開できません', { name: it.path }))
-      else {
+      else if (parts && isMacJunk(parts, it.isDir)) {
+        if (!it.isDir) junk++
+      } else {
         // (a leading "/" and "." parts are dropped by 7-Zip itself)
         const parts = it.path.split('/').filter((p) => p && p !== '.')
         if (parts.some((p) => p !== safeName(p)))
@@ -398,7 +495,7 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
     const landed = new Map<string, string>()
     for (const it of items) {
       if (it.isDir || exclude.has(it.path)) continue
-      const key = landing(req.destDir, it.path).toLowerCase()
+      const key = landing(req.destDir, it.path, mac).toLowerCase()
       const first = landed.get(key)
       if (first === undefined) landed.set(key, it.path)
       else {
@@ -414,8 +511,7 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
     if (garbled) notes.push(t('名前の文字コードを読み取れない項目が {n} 件あります（古い日本語の書庫など）。名前が正しく展開されていない可能性があります', { n: garbled }))
     const files = items.filter((i) => !i.isDir && !exclude.has(i.path))
     total = files.length
-    if (!files.length && exclude.size)
-      return { error: items.some((i) => i.encrypted) ? t('パスワード付きの書庫は展開できません') : t('展開できる項目がありませんでした') }
+    if (!files.length && exclude.size && !junk) return { error: t('展開できる項目がありませんでした') }
     await fs.mkdir(req.destDir, { recursive: true })
     if (cancelled) return { cancelled: true }
     // extracting over what is there: into a folder of its own first (on the same drive), then each finished file is
@@ -427,8 +523,9 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
     // guard (a link is never created, nothing lands outside the destination)
     const list = [...exclude].filter((p) => !/[*?]/.test(p))
     const into = staging ?? req.destDir
-    const extract = run({ op: 'extract', archive, dest: into, overwrite: req.overwrite, exclude: list }, (done, name) =>
-      send({ done: Math.min(done, total), total, current: name })
+    const extract = run(
+      { op: 'extract', archive, dest: into, overwrite: req.overwrite, exclude: list, nfc: mac, ...(password ? { password } : {}) },
+      (done, name) => send({ done: Math.min(done, total), total, current: name })
     )
     track(extract)
     const r = await extract.result
@@ -444,22 +541,30 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
     if (staging) await moveInto(staging, req.destDir, finished, notes)
     const done = Math.min(r.done ?? 0, total)
     if (r.cancelled || cancelled) return { done, cancelled: true }
+    // the password kept does not open these items (another one for part of the archive, or it slipped past the
+    // check): forgotten, so the next try asks
+    const wrong = passwordState(r) === 'wrong'
+    if (wrong) forgetPassword(req.zip)
     // "ERROR: CRC Failed : photos/a.jpg": 7-Zip keeps the damaged file — say which ones they are
     const named = new Set<string>()
+    let wrongItems = 0
     for (const l of r.err.map(clean)) {
-      const m = /^ERROR: (?:CRC Failed|Data Error|Unexpected end of data)[^:]* : (.+)$/.exec(l)
-      if (m) {
-        named.add(l)
-        notes.push(t('{name}: 中身が壊れています（元の書庫が壊れている可能性があります）', { name: m[1] }))
-      }
+      const m = /^ERROR: (?:CRC Failed|Data Error|Unexpected end of data|Wrong password)[^:]* : (.+)$/.exec(l)
+      if (!m) continue
+      named.add(l)
+      if (/Wrong password/.test(l)) {
+        wrongItems++
+        notes.push(t('{name}: パスワードが違います', { name: m[1] }))
+      } else notes.push(t('{name}: 中身が壊れています（元の書庫が壊れている可能性があります）', { name: m[1] }))
     }
     // the worker refuses every link; one the exclusion list could not name (a "*" in it) fails that way — already
     // reported as a link, and not a reason to call the whole extraction failed
     const errors = r.err.map(clean).filter((l) => /^ERROR:\s*\S/.test(l) && !/^ERROR: Cannot create symbolic link\b/.test(l))
-    if (r.rc !== 0 && r.rc !== 1 && (errors.length || !r.err.length)) return { done, error: failure(r) }
+    if (wrong && wrongItems >= total) return { done, error: t('パスワードが違います') }
+    if (r.rc !== 0 && r.rc !== 1 && !wrong && (errors.length || !r.err.length)) return { done, error: failure(r) }
     // some items failed and 7-Zip carried on: its per-item errors (not the summary lines)
     for (const l of errors) if (!named.has(l)) notes.push(l.replace(/^ERROR:\s*/, ''))
-    return { done: total }
+    return { done: total, ...(junk ? { macJunk: junk } : {}) }
   }
   let final: Partial<OpProgress>
   try {

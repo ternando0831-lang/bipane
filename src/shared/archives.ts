@@ -32,6 +32,25 @@ export function safeName(name: string): string {
   return s
 }
 
+/**
+ * What a Mac leaves in the archives it makes, nothing a Windows user wants: the `__MACOSX` folder (resource forks and
+ * attributes, as `._name` files), Finder's `.DS_Store`, and `._name` files beside the real ones (a tar made on a Mac).
+ * `parts`: the item's path in the archive as parts. A folder named `._something` is not one of them.
+ */
+export function isMacJunk(parts: readonly string[], isDir: boolean): boolean {
+  if (parts.some((p) => p === '__MACOSX')) return true
+  if (isDir) return false
+  const last = parts[parts.length - 1] ?? ''
+  return last === '.DS_Store' || (last.startsWith('._') && last.length > 2)
+}
+
+/**
+ * A name as it goes on the disk. A Mac writes names decomposed (NFD: か + ゛ for が): on Windows they look the same but
+ * are other names — a search for が does not find them, and が.txt and が.txt can sit side by side. `nfc` puts them
+ * back together (設定 → 操作 → Mac の付属ファイルを除く, on by default).
+ */
+export const diskName = (name: string, nfc: boolean): string => (nfc ? name.normalize('NFC') : name)
+
 /** The folder name an archive extracts into: "photos.tar.gz" → "photos", "notes.7z" → "notes". */
 export function archiveBase(name: string): string {
   const m = /^(.+?)(\.tar\.(gz|bz2|xz|zst|lzma|z)|\.[^.]+)$/i.exec(name)

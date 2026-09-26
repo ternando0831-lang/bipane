@@ -1,6 +1,6 @@
 // The tree of an archive's items for 書庫をフォルダーのように (archivefs.ts). Pure: no Electron, no disk — the unit tests
 // build trees from item lists directly.
-import { safeName } from '@shared/archives'
+import { diskName, isMacJunk, safeName } from '@shared/archives'
 
 /**
  * An item's path in an archive as parts ('/' between them): a drive letter and a leading "/" dropped, empty and "."
@@ -13,6 +13,13 @@ export function normParts(name: string): string[] | null {
     .split('/')
     .filter((p) => p && p !== '.')
   return parts.length && !parts.includes('..') ? parts : null
+}
+
+/** normParts, each part as it goes on the disk (`nfc`: a Mac's decomposed names put back together). What the tree
+ *  names an item by and what taking it out matches: the two must agree. */
+export function itemParts(name: string, nfc: boolean): string[] | null {
+  const parts = normParts(name)
+  return parts && nfc ? parts.map((p) => diskName(p, true)) : parts
 }
 
 export interface Node {
@@ -30,6 +37,13 @@ export interface Node {
   link: boolean
   /** lower-cased name → item (folders) */
   kids: Map<string, Node> | null
+  /** (the root) files a Mac left that were left out (__MACOSX, .DS_Store, ._name) */
+  junk?: number
+}
+
+export interface BuildOptions {
+  /** 設定「Mac の付属ファイルを除く」: __MACOSX, .DS_Store and ._name are left out, decomposed names put together */
+  mac?: boolean
 }
 
 export interface RawItem {
@@ -48,14 +62,19 @@ function folder(name: string, parts: string[]): Node {
 
 /**
  * The tree of an archive's items. One pointing outside (".."), or one whose name is the same on Windows as one before
- * it (case, characters made safe), is left out — the first stays, as extracting keeps the first. Folders only implied
- * by the paths of their files are made, dated by the newest item in them.
+ * it (case, characters made safe, a Mac's decomposed form), is left out — the first stays, as extracting keeps the
+ * first. Folders only implied by the paths of their files are made, dated by the newest item in them.
  */
-export function build(items: RawItem[]): Node {
+export function build(items: RawItem[], opts: BuildOptions = {}): Node {
   const root = folder('', [])
+  root.junk = 0
   for (const it of items) {
-    const parts = normParts(it.path)
+    const parts = itemParts(it.path, !!opts.mac)
     if (!parts) continue
+    if (opts.mac && isMacJunk(parts, it.isDir)) {
+      if (!it.isDir) root.junk++
+      continue
+    }
     let cur = root
     for (let i = 0; i < parts.length; i++) {
       const name = safeName(parts[i])

@@ -112,6 +112,7 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'trayClear', key: '仮置きを空にする', icon: G.tray, feature: 'tray', when: () => settings.tray.length > 0, run: () => c.trayClear() },
     { id: 'pin', key: 'ナビゲーションにピン留め／外す', icon: G.star, shortcut: 'Ctrl+D', when: writable(folder), run: () => c.toggleFavorite(a().tab.path) },
     { id: 'zip', key: '圧縮して zip にする', icon: G.zip, when: writable(sel), run: () => void a().zipSelected() },
+    { id: 'pack', key: 'その他の形式で圧縮…', icon: G.zip, when: writable(sel), run: () => void a().packSelected() },
     {
       id: 'unzip',
       key: 'ここに展開',

@@ -3,7 +3,8 @@ import { t } from '@shared/i18n'
 import { archiveBase } from '@shared/archives'
 import { api } from './api'
 import { inArchive, readOnlyNotice, readOnlyPlace } from './archives'
-import { alert, confirm, conflict, modal, ProgressToast } from './dialog'
+import { alert, confirm, conflict, modal, passwordPrompt, ProgressToast } from './dialog'
+import { PACK_EXT, type PackFormat, type PackLevel } from './pack-dialog'
 import { baseName, isSamePath, parentOf, uid } from './format'
 import { failureText, retryRequest, shownPath } from './opreport'
 import { settings } from './state'
@@ -64,9 +65,12 @@ api.fs.onProgress((p) => {
     if (toast) {
       const failed = (p.failed?.length ?? 0) + (p.errors?.length ?? 0)
       if (p.error) toast.finish(t('エラー: {msg}', { msg: p.error }), true)
+      // (nothing was written: the password is asked for next, and it starts over)
+      else if (p.needPassword) toast.finish(t('パスワードが必要です'))
       else if (p.cancelled) toast.finish(failed ? t('中止しました（{n} 件失敗）', { n: failed }) : t('中止しました'))
       else if (failed) toast.finish(t('完了（{n} 件失敗）', { n: failed }), true)
       else if (p.verified) toast.finish(t('完了（{n} 件を検証済み）', { n: p.verified }))
+      else if (p.macJunk) toast.finish(t('完了（Mac 用の付属ファイル {n} 件を除きました）', { n: p.macJunk }))
       else toast.finish(t('完了'))
     }
     const resolve = waiters.get(p.id)
@@ -246,19 +250,35 @@ async function uniquePath(dir: string, base: string, ext: string): Promise<strin
   return cand
 }
 
-/**
- * 圧縮: one item → `<name>.zip`, several → `<folder>.zip`, never overwriting. Resolves with the archive path.
- * `oneIsDir`: the single item is a folder — its name is kept whole ("v1.2" → "v1.2.zip", as Explorer names it).
- */
-export async function zipPaths(sources: string[], dir: string, oneIsDir = false): Promise<string | null> {
-  if (!sources.length) return null
-  // several items at a drive's root: the drive has no folder name ("D:" is no file name) — use its letter
+/** The name an archive of `sources` gets by default: one item's own (a folder's whole: "v1.2" stays "v1.2", as Explorer
+ *  names it), several items' folder's — or, at a drive's root, its letter ("D:" is no file name). */
+export function packBase(sources: string[], dir: string, oneIsDir: boolean): string {
   const folderName = baseName(dir).replace(/:$/, '')
-  const base = sources.length === 1 ? (oneIsDir ? baseName(sources[0]) : stripExt(baseName(sources[0]))) : folderName || 'archive'
-  const out = await uniquePath(dir, base, '.zip')
+  return sources.length === 1 ? (oneIsDir ? baseName(sources[0]) : stripExt(baseName(sources[0]))) : folderName || 'archive'
+}
+
+export interface PackOptions {
+  format: PackFormat
+  level?: PackLevel
+  /** the name without the extension (default: packBase) */
+  name?: string
+  /** 7z only (kept nowhere) */
+  password?: string
+  encryptNames?: boolean
+}
+
+/**
+ * 圧縮: `sources` into an archive in `dir`, never over another file (the next free name). Resolves with its path, or
+ * null when it was not made.
+ */
+export async function compressPaths(sources: string[], dir: string, oneIsDir: boolean, opts: PackOptions): Promise<string | null> {
+  if (!sources.length) return null
+  const out = await uniquePath(dir, opts.name ?? packBase(sources, dir, oneIsDir), PACK_EXT[opts.format])
   const id = uid()
   try {
-    const r = await runJob(id, t('圧縮: {n} 項目 → {name}', { n: sources.length, name: baseName(out) }), () => api.archive.zip({ id, sources, out }))
+    const r = await runJob(id, t('圧縮: {n} 項目 → {name}', { n: sources.length, name: baseName(out) }), () =>
+      api.archive.create({ id, sources, out, format: opts.format, level: opts.level, password: opts.password, encryptNames: opts.encryptNames })
+    )
     // the main process takes the next free name if this one was taken meanwhile
     return !r.error && !r.cancelled ? (r.results?.[0]?.dest ?? out) : null
   } catch {
@@ -266,9 +286,39 @@ export async function zipPaths(sources: string[], dir: string, oneIsDir = false)
   }
 }
 
+/** 圧縮して zip にする: one item → `<name>.zip`, several → `<folder>.zip`. */
+export function zipPaths(sources: string[], dir: string, oneIsDir = false): Promise<string | null> {
+  return compressPaths(sources, dir, oneIsDir, { format: 'zip' })
+}
+
+/**
+ * The archive's password, asked for until it opens it (the main process tries it, then keeps it for a while — never
+ * this page). False when the user gave up.
+ */
+export function unlockArchive(file: string): Promise<boolean> {
+  return passwordPrompt(t('パスワードの入力'), t('「{name}」はパスワードで保護されています。', { name: baseName(file) }), async (password) => {
+    try {
+      const r = await api.archive.unlock(file, password)
+      return r.ok ? null : 'wrong' in r ? t('パスワードが違います') : r.error
+    } catch (e) {
+      return (e as Error).message
+    }
+  })
+}
+
+/** Before items inside an archive are taken out (opened, copied): the password, when some of them need one and none is
+ *  kept. False when it was asked for and not given (nothing goes then). */
+export async function ensureArchivePassword(paths: string[]): Promise<boolean> {
+  if (!paths.some(inArchive)) return true
+  const file = await api.archive.passwordNeeded(paths).catch(() => null)
+  return !file || unlockArchive(file)
+}
+
 /**
  * 展開: into `destDir\<zip name>\`; an existing folder asks overwrite / keep both / skip. Resolves with the folder
  * and whether it is new (extracting over an existing folder mixes with what was there: not something to undo).
+ * A password-protected archive: the main process writes nothing without its password — it is asked for, and the
+ * extraction starts over with it.
  */
 export async function unzipInto(zip: string, destDir: string): Promise<{ folder: string; fresh: boolean } | null> {
   const base = archiveBase(baseName(zip)) // "photos.tar.gz" → photos
@@ -280,13 +330,18 @@ export async function unzipInto(zip: string, destDir: string): Promise<{ folder:
     if (c === 'rename') folder = await uniquePath(destDir, base, '')
     else overwrite = true
   }
-  const id = uid()
-  try {
-    const r = await runJob(id, t('展開: {name}', { name: baseName(zip) }), () => api.archive.unzip({ id, zip, destDir: folder, overwrite }))
-    return !r.error && !r.cancelled ? { folder, fresh: !overwrite } : null
-  } catch {
-    return null
+  for (let tries = 0; tries < 3; tries++) {
+    const id = uid()
+    let r: OpProgress
+    try {
+      r = await runJob(id, t('展開: {name}', { name: baseName(zip) }), () => api.archive.unzip({ id, zip, destDir: folder, overwrite }))
+    } catch {
+      return null
+    }
+    if (!r.needPassword) return !r.error && !r.cancelled ? { folder, fresh: !overwrite } : null
+    if (!(await unlockArchive(r.needPassword))) return null
   }
+  return null
 }
 
 /** Move to the recycle bin without asking (undo of a copy / creation: the bin keeps it recoverable). */
@@ -310,6 +365,8 @@ export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destD
     return false
   }
   if (kind === 'move' && sources.some(inArchive)) kind = 'copy'
+  // password-protected items among them (or inside the folders among them): the password first
+  if (!(await ensureArchivePassword(sources))) return false
   let policy: ConflictPolicy = 'overwrite'
   // copying into the folder the items already live in: make "name (2)" copies, don't ask about overwriting itself
   const intoOwnDir = kind === 'copy' && sources.every((s) => isSamePath(parentOf(s) ?? '', destDir))

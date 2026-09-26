@@ -116,9 +116,12 @@ const api: ExploreApi = {
     onAccent: on<string>('win:accent')
   },
   archive: {
-    zip: (req) => invoke('archive:zip', req),
+    create: (req) => invoke('archive:create', req),
     list: (z) => invoke('archive:list', z),
     unzip: (req) => invoke('archive:unzip', req),
+    unlock: (file, password) => invoke('archive:unlock', file, password),
+    passwordNeeded: (paths) => invoke('archive:passwordNeeded', paths),
+    setOptions: (opts) => ipcRenderer.send('archive:setOptions', opts),
     entries: (req) => invoke('archive:entries', req),
     readParts: (p, names, n) => invoke('archive:readParts', p, names, n),
     openItem: (p) => invoke('archive:openItem', p),

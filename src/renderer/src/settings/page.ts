@@ -419,6 +419,17 @@ const sections: Section[] = [
           )
         }),
         card({
+          title: t('Mac の付属ファイルを除く'),
+          desc: t(
+            'Mac で作った書庫を展開するときや中を表示するときに、__MACOSX フォルダー・.DS_Store・「._」で始まるファイルを除き、Mac 流に分解された文字（「が」が「か」と「゛」になっているもの）の名前を元に戻します'
+          ),
+          keywords: 'mac macos zip __macosx ds_store nfd nfc archive extract',
+          control: toggle(
+            (p) => p.macZipCleanup,
+            (on) => update({ macZipCleanup: on })
+          )
+        }),
+        card({
           title: t('シングルクリックで開く'),
           desc: t('クリックでフォルダーやファイルを開きます。選ぶときは Ctrl か Shift を押しながらクリック'),
           keywords: 'single click open',

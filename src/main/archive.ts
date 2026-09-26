@@ -1,15 +1,22 @@
 import { createReadStream, createWriteStream, promises as fs, type WriteStream } from 'node:fs'
 import path from 'node:path'
+import { Readable, Transform, type TransformCallback } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { app, WebContents } from 'electron'
+import zlib from 'node:zlib'
+import type { WebContents } from 'electron'
 import yazl from 'yazl'
 import yauzl from 'yauzl'
-import type { ArchiveEntry, ArchiveListing, OpProgress, ZipPart } from '@shared/types'
+import type { ArchiveCreateRequest, ArchiveEntry, ArchiveListing, OpProgress, ZipPart } from '@shared/types'
 import { t } from '@shared/i18n'
-import { safeName } from '@shared/archives'
-import { normParts } from './archivetree'
+import { isMacJunk, safeName } from '@shared/archives'
+import { itemParts } from './archivetree'
+import { decoderLabel, oemCodePage } from './codepages'
 import { describeError } from './listing'
 import { partPath, registerJob, replaceFile } from './fsops'
+import { forgetPassword, passwordFor, stampOf } from './passwords'
+import { archiveOptions, pack7z } from './sevenzip'
+import { tarStream, type TarItem } from './tarwriter'
+import { aesHeadLength, aesInfo, aesOpens, aesStream, BadPassword, Damaged, passwordCandidates, zipCryptoCheckByte, zipCryptoOpens, zipCryptoStream } from './zipcrypto'
 import { markFromInternet, zoneOf } from './zone'
 
 // zip is done in-process (yazl / yauzl) rather than with Windows' tar.exe: tar takes names through the ANSI code
@@ -39,6 +46,26 @@ interface Item {
   mtime: Date
 }
 
+/**
+ * The name each source gets at the top of the archive: its own. Items from different folders (search hits, the tray)
+ * may share one: the second becomes "name (2)" — two entries of one name make an archive that extracts only one.
+ */
+async function topNames(sources: string[]): Promise<Array<{ abs: string; top: string }>> {
+  const taken = new Set<string>()
+  const out: Array<{ abs: string; top: string }> = []
+  for (const s of sources) {
+    const name = path.basename(s)
+    const st = await fs.lstat(s).catch(() => null)
+    const ext = st && !st.isDirectory() ? path.extname(name) : ''
+    const stem = name.slice(0, name.length - ext.length)
+    let top = name
+    for (let i = 2; taken.has(top.toLowerCase()); i++) top = `${stem} (${i})${ext}`
+    taken.add(top.toLowerCase())
+    out.push({ abs: s, top })
+  }
+  return out
+}
+
 /** Everything under `sources`, parents before children. Links / junctions are not followed (noted instead). */
 async function collect(sources: string[], state: { cancelled: boolean }, notes: string[]): Promise<Item[]> {
   const out: Item[] = []
@@ -54,24 +81,23 @@ async function collect(sources: string[], state: { cancelled: boolean }, notes: 
       for (const k of await fs.readdir(abs)) await walk(path.join(abs, k), `${rel}/${k}`)
     } else out.push({ abs, rel, isDir: false, size: st.size, mtime: st.mtime })
   }
-  // items from different folders (search hits) may share a name: the second becomes "name (2)" — two entries of one
-  // name make a zip that extracts only one of them
-  const taken = new Set<string>()
-  for (const s of sources) {
-    const name = path.basename(s)
-    const st = await fs.lstat(s).catch(() => null)
-    const ext = st && !st.isDirectory() ? path.extname(name) : ''
-    const stem = name.slice(0, name.length - ext.length)
-    let top = name
-    for (let i = 2; taken.has(top.toLowerCase()); i++) top = `${stem} (${i})${ext}`
-    taken.add(top.toLowerCase())
-    await walk(s, top)
-  }
+  for (const { abs, top } of await topNames(sources)) await walk(abs, top)
   return out
 }
 
+/** zlib's level for 高速 / 標準 / 最高 (7z's -mx 1 / 5 / 9) */
+const zlibLevel = (level: number | undefined): number => (level === undefined ? 6 : level <= 1 ? 1 : level >= 9 ? 9 : 6)
+
+/** Make an archive of `sources` at `req.out` (the next free name when that one is taken): zip (yazl), tar and tar.gz
+ *  (tarwriter.ts), 7z (7-Zip). Progress and the end on `fs:progress`, cancel via `fs.cancel`. */
+export function createArchive(req: ArchiveCreateRequest, wc: WebContents): Promise<void> {
+  if (req.format === '7z') return sevenZipPaths(req, wc)
+  if (req.format === 'tar' || req.format === 'tgz') return tarPaths(req, wc)
+  return zipPaths(req, wc)
+}
+
 /** Create `out` from `sources`: each source keeps its own name at the top of the archive. */
-export async function zipPaths(req: { id: string; sources: string[]; out: string }, wc: WebContents): Promise<void> {
+async function zipPaths(req: ArchiveCreateRequest, wc: WebContents): Promise<void> {
   const send = sender(req.id, wc)
   const state = { cancelled: false }
   let abort: (() => void) | null = null
@@ -113,6 +139,7 @@ export async function zipPaths(req: { id: string; sources: string[]; out: string
       return
     }
     const zip = new yazl.ZipFile()
+    const level = zlibLevel(req.level)
     let lastSent = 0
     const tick = (name: string): void => {
       done++
@@ -130,7 +157,7 @@ export async function zipPaths(req: { id: string; sources: string[]; out: string
       const compress = !STORE.has(path.extname(it.abs).toLowerCase())
       // no `size`: yazl counts the bytes itself (and still switches to ZIP64 where needed) — a file that grew
       // after it was counted (a log being written) failed the whole archive with "unexpected number of bytes"
-      zip.addReadStreamLazy(it.rel, { mtime: it.mtime, compress }, (cb) => {
+      zip.addReadStreamLazy(it.rel, { mtime: it.mtime, compressionLevel: compress ? level : 0 }, (cb) => {
         const rs = createReadStream(it.abs)
         rs.once('end', () => tick(it.rel))
         // a file that cannot be opened (in use, no permission, gone since it was counted): the archive fails, and
@@ -167,9 +194,9 @@ export async function zipPaths(req: { id: string; sources: string[]; out: string
   }
 }
 
-/** Create `p` exclusively, or "name (2).zip", "name (3).zip"… when it exists by now. */
+/** Create `p` exclusively, or "name (2).zip", "name (3).zip"… when it exists by now. "x.tar.gz" goes "x (2).tar.gz". */
 async function reserveName(p: string): Promise<{ path: string; handle: fs.FileHandle }> {
-  const ext = path.extname(p)
+  const ext = /\.tar\.gz$/i.test(p) ? p.slice(-7) : path.extname(p)
   const stem = p.slice(0, p.length - ext.length)
   for (let i = 1; ; i++) {
     const cand = i === 1 ? p : `${stem} (${i})${ext}`
@@ -181,14 +208,176 @@ async function reserveName(p: string): Promise<{ path: string; handle: fs.FileHa
   }
 }
 
+/**
+ * tar / tar.gz: the items one after another, each with a POSIX header that holds its name as UTF-8 (tarwriter.ts: 7-Zip's
+ * tar has names Windows' own tar cannot read). A file that cannot be read fails the archive and says which, as zip does.
+ */
+async function tarPaths(req: ArchiveCreateRequest, wc: WebContents): Promise<void> {
+  const send = sender(req.id, wc)
+  const state = { cancelled: false }
+  let abort: (() => void) | null = null
+  const unregister = registerJob(
+    req.id,
+    () => {
+      state.cancelled = true
+      abort?.()
+    },
+    true
+  )
+  const notes: string[] = []
+  let outPath = req.out
+  let created = false
+  let out: WriteStream | null = null
+  let done = 0
+  let total = 0
+  const discard = async (): Promise<void> => {
+    const o = out
+    if (o && !o.closed) await new Promise<void>((resolve) => (o.once('close', () => resolve()), o.destroy()))
+    if (created) await fs.rm(outPath, { force: true }).catch(() => undefined)
+  }
+  try {
+    const reserved = await reserveName(req.out)
+    outPath = reserved.path
+    created = true
+    out = createWriteStream('', { fd: reserved.handle })
+    send({ current: t('項目を数えています…') })
+    const items = await collect(req.sources, state, notes)
+    if (state.cancelled) {
+      await discard()
+      send({ finished: true, cancelled: true })
+      return
+    }
+    const files = items.filter((i) => !i.isDir)
+    total = files.length
+    let bytes = 0
+    const bytesTotal = files.reduce((s, i) => s + i.size, 0)
+    const abs = new Map<TarItem, string>()
+    const list: TarItem[] = items.map((i) => {
+      const x = { path: i.rel, isDir: i.isDir, size: i.size, mtime: i.mtime.getTime() }
+      abs.set(x, i.abs)
+      return x
+    })
+    let lastSent = 0
+    let current = ''
+    const gen = tarStream(list, {
+      fresh: async (it) => {
+        const st = await fs.stat(abs.get(it)!).catch(() => null)
+        if (st) {
+          it.size = st.size
+          it.mtime = st.mtimeMs
+        }
+      },
+      read: async function* (it) {
+        done++
+        current = it.path
+        try {
+          // one byte more than the header says: its coming means the file grew while it was read
+          yield* createReadStream(abs.get(it)!, { start: 0, end: it.size }) as AsyncIterable<Buffer>
+        } catch (err) {
+          throw new Error(`${it.path.replace(/\//g, '\\')}: ${describeError(err)}`)
+        }
+      },
+      changed: (it) => notes.push(t('{name}: 読んでいる間に変わったため、書庫の中のこのファイルは途中までか、読み始めたときの大きさまでです', { name: it.path.replace(/\//g, '\\') })),
+      onBytes: (n) => {
+        bytes += n
+        const now = Date.now()
+        if (now - lastSent >= 150) {
+          lastSent = now
+          send({ done, total, current, bytesDone: bytes, bytesTotal })
+        }
+      }
+    })
+    const source = Readable.from(gen)
+    abort = () => source.destroy(new Error('cancelled'))
+    try {
+      if (req.format === 'tgz') await pipeline(source, zlib.createGzip({ level: zlibLevel(req.level) }), out)
+      else await pipeline(source, out)
+    } catch (err) {
+      await discard()
+      if (state.cancelled) send({ done, total, finished: true, cancelled: true })
+      else send({ done, total, finished: true, error: err instanceof Error ? err.message : describeError(err) })
+      return
+    }
+    send({ done: total, total, finished: true, errors: notes.length ? notes : undefined, results: [{ src: req.out, dest: outPath, overwrote: false, skipped: false }] })
+  } catch (err) {
+    await discard()
+    send({ done, total, finished: true, error: describeError(err) })
+  } finally {
+    unregister()
+  }
+}
+
+/**
+ * 7z through 7-Zip (sevenzip.ts pack7z). The name is taken first (an empty file), then the archive made beside it
+ * replaces that at the end. The password, if any, goes to 7-Zip with this job and is kept nowhere.
+ */
+async function sevenZipPaths(req: ArchiveCreateRequest, wc: WebContents): Promise<void> {
+  const send = sender(req.id, wc)
+  let job: ReturnType<typeof pack7z> | null = null
+  let cancelled = false
+  const unregister = registerJob(
+    req.id,
+    () => {
+      cancelled = true
+      job?.cancel()
+    },
+    true
+  )
+  let outPath: string | null = null
+  const notes: string[] = []
+  let done = 0
+  let total = 0
+  try {
+    const reserved = await reserveName(req.out)
+    outPath = reserved.path
+    await reserved.handle.close()
+    send({ current: t('項目を数えています…') })
+    // links and junctions picked themselves are left out here; the ones inside folders, by the worker
+    const inputs: Array<{ real: string; top: string }> = []
+    for (const { abs, top } of await topNames(req.sources)) {
+      const st = await fs.lstat(abs).catch(() => null)
+      if (!st) notes.push(t('{name}: 見つかりません', { name: top }))
+      else if (st.isSymbolicLink()) notes.push(t('{name}: シンボリック リンク／ジャンクションは含めません', { name: top }))
+      else inputs.push({ real: abs, top })
+    }
+    if (cancelled || !inputs.length) {
+      await fs.rm(outPath, { force: true }).catch(() => undefined)
+      send(cancelled ? { finished: true, cancelled: true } : { finished: true, error: t('圧縮できる項目がありませんでした'), errors: notes.length ? notes : undefined })
+      return
+    }
+    job = pack7z({ inputs, out: outPath, level: req.level ?? 5, password: req.password || undefined, encryptNames: req.encryptNames }, (p) => {
+      done = p.done
+      total = p.total
+      send({ done: p.done, total: p.total, current: p.current, bytesDone: p.bytes, bytesTotal: p.totalBytes })
+    })
+    if (cancelled) job.cancel()
+    const r = await job.result
+    if ('notes' in r) {
+      notes.push(...r.notes)
+      send({ done: total, total, finished: true, errors: notes.length ? notes : undefined, results: [{ src: req.out, dest: outPath, overwrote: false, skipped: false }] })
+      return
+    }
+    await fs.rm(outPath, { force: true }).catch(() => undefined)
+    if ('cancelled' in r) send({ done, total, finished: true, cancelled: true })
+    else send({ done, total, finished: true, error: r.error, errors: notes.length ? notes : undefined })
+  } catch (err) {
+    if (outPath) await fs.rm(outPath, { force: true }).catch(() => undefined)
+    send({ done, total, finished: true, error: describeError(err) })
+  } finally {
+    unregister()
+  }
+}
+
 // ---- reading ----
 
-const oemJapanese = (): boolean => (app.getSystemLocale?.() || app.getLocale()).toLowerCase().startsWith('ja')
+/** The system's code page for what is not Unicode is Japanese (codepages.ts: the system locale, not the formats). */
+const oemJapanese = (): boolean => oemCodePage() === 932
 
 /**
  * The entry's name. Zips without the UTF-8 flag carry names in whatever code page made them: try UTF-8 first
- * (many tools write it without saying so), then the code page Explorer would read them with — Shift_JIS on a
- * Japanese system (zips made by Explorer here), CP437 elsewhere.
+ * (many tools write it without saying so), then the code page Explorer would read them with — the system locale's OEM
+ * code page: Shift_JIS on a Japanese system (zips made by Explorer and Japanese tools here), GBK, Big5, EUC-KR on
+ * Chinese and Korean ones, CP437 elsewhere.
  */
 function entryName(e: yauzl.Entry): string {
   const raw = e.fileNameRaw
@@ -200,10 +389,11 @@ function entryName(e: yauzl.Entry): string {
   } catch {
     /* not UTF-8 */
   }
-  if (oemJapanese()) {
+  const label = decoderLabel(oemCodePage())
+  if (label) {
     try {
-      // decode first, then turn separators around: 0x5C inside a Shift_JIS character is not a backslash
-      return new TextDecoder('shift_jis').decode(raw).replace(/\\/g, '/')
+      // decode first, then turn separators around: 0x5C inside a Shift_JIS (or GBK, Big5) character is not a backslash
+      return new TextDecoder(label).decode(raw).replace(/\\/g, '/')
     } catch {
       /* fall through */
     }
@@ -224,14 +414,11 @@ function trimEnd(s: string, chars: string): string {
 /**
  * A safe relative Windows path for an entry name, or null to skip it. Leading "/" and drive letters are dropped,
  * ".." segments reject the entry (it would land outside the target), and characters Windows does not allow in
- * names become "_".
+ * names become "_". `nfc`: a Mac's decomposed names put together.
  */
-function safeRelative(name: string): string | null {
-  const parts = name
-    .replace(/^[A-Za-z]:/, '')
-    .split('/')
-    .filter((p) => p && p !== '.')
-  if (!parts.length || parts.some((p) => p === '..')) return null
+function safeRelative(name: string, nfc = false): string | null {
+  const parts = itemParts(name, nfc)
+  if (!parts) return null
   return parts
     .map((p) => {
       // eslint-disable-next-line no-control-regex
@@ -275,6 +462,138 @@ function nextEntry(z: yauzl.ZipFile): Promise<yauzl.Entry | null> {
 }
 function entryStream(z: yauzl.ZipFile, e: yauzl.Entry): Promise<NodeJS.ReadableStream> {
   return new Promise((resolve, reject) => z.openReadStream(e, (err, s) => (err ? reject(err) : resolve(s))))
+}
+
+// ---- password-protected entries (zipcrypto.ts decrypts: the names stay yauzl's and entryName's) ----
+
+/** An encrypted entry this app cannot open itself: PKWARE's "strong encryption", or AES around a method other than
+ *  stored / deflate. Such a zip goes to 7-Zip (its names may come out garbled: 7-Zip has no legacy code pages). */
+function needs7zToDecrypt(e: yauzl.Entry): boolean {
+  if (!e.isEncrypted()) return false
+  if (e.generalPurposeBitFlag & 0x40) return true
+  const aes = e.compressionMethod === 99 ? aesInfo(e.extraFields) : null
+  const method = aes ? aes.method : e.compressionMethod
+  return (e.compressionMethod === 99 && !aes) || (method !== 0 && method !== 8)
+}
+
+/** The method the entry's data really uses (AES says 99 and keeps the real one in its extra field). */
+const realMethod = (e: yauzl.Entry): number => (e.compressionMethod === 99 ? (aesInfo(e.extraFields)?.method ?? 99) : e.compressionMethod)
+
+/** The entry's raw (still encrypted, still compressed) bytes from `start` to `end` of its data. */
+function rawStream(z: yauzl.ZipFile, e: yauzl.Entry, start?: number, end?: number): Promise<NodeJS.ReadableStream> {
+  return new Promise((resolve, reject) =>
+    z.openReadStream(e, { decodeFileData: false, ...(start !== undefined ? { start } : {}), ...(end !== undefined ? { end } : {}) }, (err, s) =>
+      err ? reject(err) : resolve(s)
+    )
+  )
+}
+async function readAll(s: NodeJS.ReadableStream): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  for await (const c of s as AsyncIterable<Buffer>) chunks.push(c)
+  return Buffer.concat(chunks)
+}
+
+/** Which of the password's byte forms opens the entry (the check value in front of its data), or null: none does. */
+async function openingPassword(z: yauzl.ZipFile, e: yauzl.Entry, candidates: Uint8Array[]): Promise<Uint8Array | null> {
+  const aes = e.compressionMethod === 99 ? aesInfo(e.extraFields) : null
+  const n = aes ? aesHeadLength(aes.strength) : 12
+  if (e.compressedSize < n) return null
+  const head = await readAll(await rawStream(z, e, 0, n))
+  const check = zipCryptoCheckByte(e.generalPurposeBitFlag, e.crc32, e.lastModFileTime)
+  return candidates.find((pw) => (aes ? aesOpens(pw, aes.strength, head) : zipCryptoOpens(pw, head, check))) ?? null
+}
+
+/** The CRC of what passes through, checked at the end (with the size): a wrong password that slipped past ZipCrypto's
+ *  one-byte check, or a damaged entry, stops there instead of leaving a file of garbage. */
+function crcCheck(expect: number, size: number): Transform {
+  let crc = 0
+  let n = 0
+  return new Transform({
+    transform(c: Buffer, _e, cb: TransformCallback) {
+      crc = zlib.crc32(c, crc)
+      n += c.length
+      cb(null, c)
+    },
+    flush(cb) {
+      cb(crc >>> 0 === expect >>> 0 && n === size ? null : new Damaged('crc'))
+    }
+  })
+}
+
+/**
+ * An encrypted entry's contents: decrypted with `password` (ZipCrypto or WinZip AES), inflated, checked (the CRC, or
+ * AES's authentication code). Rejects with BadPassword when the password does not open it; the stream fails with
+ * Damaged when its contents do not check out.
+ */
+async function decryptedStream(z: yauzl.ZipFile, e: yauzl.Entry, password: Uint8Array): Promise<NodeJS.ReadableStream> {
+  const aes = e.compressionMethod === 99 ? aesInfo(e.extraFields) : null
+  const method = realMethod(e)
+  const raw = await rawStream(z, e)
+  const decrypt = aes ? aesStream(password, aes.strength, e.compressedSize) : zipCryptoStream(password, zipCryptoCheckByte(e.generalPurposeBitFlag, e.crc32, e.lastModFileTime))
+  const stages: NodeJS.ReadWriteStream[] = [decrypt]
+  if (method === 8) stages.push(zlib.createInflateRaw())
+  // AE-2 keeps no CRC (it is 0): the authentication code is the check then
+  if (!aes || aes.version === 1) stages.push(crcCheck(e.crc32, e.uncompressedSize))
+  let s: NodeJS.ReadableStream = raw
+  for (const st of stages) {
+    const from = s
+    from.on('error', (err: Error) => (st as unknown as { destroy(e: Error): void }).destroy(err))
+    s = from.pipe(st)
+  }
+  return s
+}
+
+/** A zip's password check for 解除 (passwords.ts keeps it once it passes): the check value in front of up to 8 encrypted
+ *  entries (a wrong password gets past each one's one-byte check once in 256), then the smallest one up to 16 MB
+ *  decrypted whole and checked. True / false; null when nothing in it is encrypted, or only what 7-Zip has to open. */
+export async function checkZipPassword(zip: string, password: string): Promise<boolean | null> {
+  const z = await openZip(zip)
+  try {
+    const candidates = passwordCandidates(password, oemJapanese())
+    const locked: yauzl.Entry[] = []
+    for (let e = await nextEntry(z); e; e = await nextEntry(z)) {
+      if (e.isEncrypted() && !entryName(e).endsWith('/') && !needs7zToDecrypt(e)) locked.push(e)
+    }
+    if (!locked.length) return null
+    let works: Uint8Array | null = null
+    for (const e of locked.slice(0, 8)) {
+      const pw = await openingPassword(z, e, works ? [works] : candidates)
+      if (!pw) return false
+      works = pw
+    }
+    const small = locked.filter((e) => e.compressedSize <= 16 * 1024 * 1024).sort((a, b) => a.compressedSize - b.compressedSize)[0]
+    if (!small) return true
+    try {
+      for await (const _ of (await decryptedStream(z, small, works!)) as AsyncIterable<Buffer>) void _
+      return true
+    } catch (err) {
+      if (err instanceof BadPassword || err instanceof Damaged) return false
+      throw err
+    }
+  } finally {
+    z.close()
+  }
+}
+
+/** The password kept for `zip` (checked when it was typed) as the byte forms to try; null when there is none. */
+async function zipPassword(zip: string): Promise<Uint8Array[] | null> {
+  try {
+    const pw = passwordFor(zip, await stampOf(zip))
+    return pw ? passwordCandidates(pw, oemJapanese()) : null
+  } catch {
+    return null
+  }
+}
+
+/** Whether anything in the zip is encrypted (the central directory only: nothing is decrypted). */
+async function zipHasEncrypted(zip: string): Promise<boolean> {
+  const z = await openZip(zip)
+  try {
+    for (let e = await nextEntry(z); e; e = await nextEntry(z)) if (e.isEncrypted() && !entryName(e).endsWith('/')) return true
+    return false
+  } finally {
+    z.close()
+  }
 }
 
 /** The items of a zip (or a zip-based format: jar, apk, docx…) for the preview: the first `max`, and the totals. */
@@ -404,6 +723,10 @@ export interface ZipItem {
   link: boolean
 }
 
+/** An entry only 7-Zip can take out: a compression method other than stored / deflate (AES's own 99 counts by the
+ *  method inside it), or an encryption this app does not decrypt itself. */
+const onlySevenZip = (e: yauzl.Entry): boolean => needs7zToDecrypt(e) || (realMethod(e) !== 0 && realMethod(e) !== 8)
+
 /** A zip's items, the first `max`, and how many there are; `needs7z`: one uses a compression method only 7-Zip reads
  *  (its items are taken out through 7-Zip then). Throws when yauzl cannot read it at all. */
 export async function zipItems(zip: string, max: number): Promise<{ items: ZipItem[]; count: number; needs7z: boolean }> {
@@ -417,7 +740,7 @@ export async function zipItems(zip: string, max: number): Promise<{ items: ZipIt
       if (items.length >= max) continue
       const name = entryName(e)
       const isDir = name.endsWith('/')
-      if (!isDir && e.compressionMethod !== 0 && e.compressionMethod !== 8) needs7z = true
+      if (!isDir && onlySevenZip(e)) needs7z = true
       items.push({
         path: name,
         isDir,
@@ -435,8 +758,9 @@ export async function zipItems(zip: string, max: number): Promise<{ items: ZipIt
 }
 
 /**
- * Take the entries `want` accepts (by their parts, as normParts gives them) out of `zip` into `dest`, a folder of its
- * own: each part made Windows-safe, as the tree names it. Password-protected entries and links are left out with a
+ * Take the entries `want` accepts (by their parts, as archivetree's itemParts gives them) out of `zip` into `dest`, a
+ * folder of its own: each part made Windows-safe, as the tree names it. Password-protected entries come out with the
+ * password kept for the zip; without one (or with one that does not open them) they and links are left out with a
  * note. The files written; null when cancelled (what was written stays for the caller to remove with `dest`).
  */
 export async function extractZipItems(
@@ -450,11 +774,13 @@ export async function extractZipItems(
   const z = await openZip(zip)
   const written: string[] = []
   const taken = new Set<string>()
+  const candidates = await zipPassword(zip)
+  let wrong = false
   try {
     for (let e = await nextEntry(z); e; e = await nextEntry(z)) {
       if (state.cancelled) return null
       const name = entryName(e)
-      const parts = normParts(name)
+      const parts = itemParts(name, archiveOptions.mac)
       if (!parts || !want(parts)) continue
       const target = path.join(dest, ...parts.map(safeName))
       if (name.endsWith('/')) {
@@ -462,9 +788,14 @@ export async function extractZipItems(
         continue
       }
       onEntry(name)
+      let pw: Uint8Array | null = null
       if (e.isEncrypted()) {
-        notes.push(t('{name}: パスワード付きの項目は展開できません', { name }))
-        continue
+        pw = candidates && !wrong ? await openingPassword(z, e, candidates) : null
+        if (!pw) {
+          if (candidates) wrong = true
+          notes.push(candidates ? t('{name}: パスワードが違います', { name }) : t('{name}: パスワード付きの項目は展開できません', { name }))
+          continue
+        }
       }
       if (isSymlinkEntry(e)) {
         notes.push(t('{name}: シンボリック リンクは展開しません', { name }))
@@ -475,7 +806,7 @@ export async function extractZipItems(
       taken.add(target.toLowerCase())
       try {
         await fs.mkdir(path.dirname(target), { recursive: true })
-        const rs = await entryStream(z, e)
+        const rs = pw ? await decryptedStream(z, e, pw) : await entryStream(z, e)
         state.stop = () => (rs as unknown as { destroy?: (e: Error) => void }).destroy?.(new Error('cancelled'))
         await pipeline(rs, createWriteStream(target, { flags: 'wx' }))
         state.stop = undefined
@@ -486,13 +817,22 @@ export async function extractZipItems(
         state.stop = undefined
         await fs.rm(target, { force: true }).catch(() => undefined)
         if (state.cancelled) return null
-        notes.push(`${name}: ${describeError(err)}`)
+        notes.push(`${name}: ${zipError(err)}`)
       }
     }
+    if (wrong) forgetPassword(zip)
     return state.cancelled ? null : written
   } finally {
     z.close()
   }
+}
+
+/** Why an entry did not come out, in words: a password that does not open it or contents that do not check out come
+ *  from zipcrypto.ts, the rest from the disk. */
+function zipError(err: unknown): string {
+  if (err instanceof BadPassword) return t('パスワードが違います')
+  if (err instanceof Damaged) return t('パスワードが違うか、中身が壊れています')
+  return describeError(err)
 }
 
 /**
@@ -508,7 +848,7 @@ export async function zipNeeds7z(zip: string): Promise<boolean> {
   }
   try {
     for (let e = await nextEntry(z); e; e = await nextEntry(z)) {
-      if (!entryName(e).endsWith('/') && e.compressionMethod !== 0 && e.compressionMethod !== 8) return true
+      if (!entryName(e).endsWith('/') && onlySevenZip(e)) return true
     }
     return false
   } catch {
@@ -534,7 +874,16 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
   let done = 0
   let total = 0
   let z: yauzl.ZipFile | null = null
+  let wrong = false
+  let junk = 0
   try {
+    // password-protected entries need the password kept for the zip: without one nothing is written — not even the
+    // folder (the page asks, then starts over; a folder made now would stand in the way as "already there")
+    const candidates = await zipPassword(req.zip)
+    if (!candidates && (await zipHasEncrypted(req.zip))) {
+      send({ finished: true, needPassword: req.zip })
+      return
+    }
     // a downloaded zip passes its mark on to what comes out of it, as Explorer's extraction does (zone.ts)
     const zone = await zoneOf(req.zip)
     z = await openZip(req.zip)
@@ -546,9 +895,10 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
     /** lower-cased target → the entry name that went there (this run) */
     const written = new Map<string, string>()
     let lastSent = 0
+    const mac = archiveOptions.mac
     for (let e = await nextEntry(z); e && !state.cancelled; e = await nextEntry(z)) {
       const name = entryName(e)
-      const rel = safeRelative(name)
+      const rel = safeRelative(name, mac)
       done++
       if (done - lastSent >= 8 || done === total) {
         lastSent = done
@@ -556,6 +906,11 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
       }
       if (!rel) {
         notes.push(t('{name}: 展開先の外を指しているため展開しません', { name }))
+        continue
+      }
+      // what a Mac leaves (__MACOSX, .DS_Store, ._name): left out, counted
+      if (mac && isMacJunk(rel.split('\\'), name.endsWith('/'))) {
+        if (!name.endsWith('/')) junk++
         continue
       }
       const target = path.join(root, rel)
@@ -568,9 +923,15 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
         await fs.mkdir(target, { recursive: true }).catch(async (err: unknown) => notes.push(`${name}: ${describeError(err)}`))
         continue
       }
+      let pw: Uint8Array | null = null
       if (e.isEncrypted()) {
-        notes.push(t('{name}: パスワード付きの項目は展開できません', { name }))
-        continue
+        pw = candidates && !wrong ? await openingPassword(z, e, candidates) : null
+        if (!pw) {
+          // (one entry the password does not open: the rest are not tried with it — a zip has one password)
+          if (candidates) wrong = true
+          notes.push(candidates ? t('{name}: パスワードが違います', { name }) : t('{name}: パスワード付きの項目は展開できません', { name }))
+          continue
+        }
       }
       if (isSymlinkEntry(e)) {
         notes.push(t('{name}: シンボリック リンクは展開しません', { name }))
@@ -600,7 +961,7 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
       // damaged entry, a cancel) leaves the file that was there as it was instead of deleting it
       const into = replacing ? partPath(target) : target
       try {
-        const rs = await entryStream(z, e)
+        const rs = pw ? await decryptedStream(z, e, pw) : await entryStream(z, e)
         current = rs
         await pipeline(rs, createWriteStream(into, { flags: 'wx' }))
         current = null
@@ -613,11 +974,14 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
         current = null
         await fs.rm(into, { force: true }).catch(() => undefined) // no half-written file (never the one it replaces)
         if (state.cancelled) break
-        notes.push(`${name}: ${describeError(err)}`)
+        notes.push(`${name}: ${zipError(err)}`)
       }
     }
+    // the password kept did not open everything: forgotten, so the next try asks again
+    if (wrong) forgetPassword(req.zip)
+    const macJunk = junk ? { macJunk: junk } : {}
     if (state.cancelled) send({ done, total, finished: true, cancelled: true, errors: notes.length ? notes : undefined })
-    else send({ done: total, total, finished: true, errors: notes.length ? notes : undefined })
+    else send({ done: total, total, finished: true, errors: notes.length ? notes : undefined, ...macJunk })
   } catch (err) {
     send({ done, total, finished: true, error: describeError(err), errors: notes.length ? notes : undefined })
   } finally {

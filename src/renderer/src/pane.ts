@@ -44,7 +44,23 @@ import {
 import { iconEl } from './icons'
 import { closeMenu, showMenu, type MenuIconButton, type MenuItem } from './menu'
 import { G } from './glyphs'
-import { copyOrMove, copyToClipboard, isCut, pasteInto, removePermanent, renameAll, runRequest, trash, unzipInto, zipPaths } from './ops'
+import {
+  compressPaths,
+  copyOrMove,
+  copyToClipboard,
+  ensureArchivePassword,
+  isCut,
+  packBase,
+  pasteInto,
+  removePermanent,
+  renameAll,
+  runRequest,
+  trash,
+  unlockArchive,
+  unzipInto,
+  zipPaths
+} from './ops'
+import { packDialog } from './pack-dialog'
 import {
   clampColumn,
   COLUMN_ORDER,
@@ -322,6 +338,8 @@ export class PaneView {
   private spacer = h('div', 'list-spacer')
   private rows = h('div', 'list-rows')
   private empty = h('div', 'list-empty')
+  /** 書庫をフォルダーのように, the names encrypted: the empty list's パスワードを入力… */
+  private unlockBtn: HTMLButtonElement | null = null
   private status = h('div', 'statusbar')
 
   private viewCache: Entry[] | null = null
@@ -745,6 +763,8 @@ export class PaneView {
     this.scroller.addEventListener('keydown', (e) => this.onListKey(e))
     this.scroller.addEventListener('mousedown', (e) => {
       if ((e.target as HTMLElement).closest('.rename-input')) return // typing in the in-place editor
+      // (a button in the empty list's message: the list's own press would redraw it away before the click)
+      if ((e.target as HTMLElement).closest('.list-empty .btn')) return
       this.onListMouseDown(e)
     })
     this.scroller.addEventListener('click', (e) => {
@@ -1492,6 +1512,7 @@ export class PaneView {
     t.entries = res.entries
     t.error = res.error ?? null
     t.archive = res.archive ?? null
+    t.locked = !!res.locked
     if (res.archive) noteArchive(res.archive.file)
     t.loading = false
     if (t.viewAuto && !t.error) {
@@ -2259,7 +2280,8 @@ export class PaneView {
   /** An item inside an archive, opened: taken out (the file comes back from under %TEMP%), then given to its app — or,
    *  an archive itself, gone into. */
   private async openFromArchive(e: Entry): Promise<void> {
-    if (e.encrypted) return void alert(t('開けませんでした'), t('パスワード付きの項目は展開できません'))
+    // a password-protected item: its archive's password first (kept in the main process a while once given)
+    if (!(await ensureArchivePassword([e.path]))) return
     // (a big item takes a while to come out)
     const slow = setTimeout(() => infoToast(t('書庫から取り出しています…'), 2500), 400)
     let real: string
@@ -2597,6 +2619,7 @@ export class PaneView {
     if (!paths.length) return
     if (!this.inArchive) return copyToClipboard(paths, cut)
     if (cut) return readOnlyNotice()
+    if (!(await ensureArchivePassword(paths))) return
     try {
       const dir = await api.archive.clipFolder()
       const r = await runRequest({ id: uid(), kind: 'copy', sources: paths, destDir: dir, policy: 'rename' }, t('取り出し: {n} 項目', { n: paths.length }), false)
@@ -2624,6 +2647,43 @@ export class PaneView {
       isDir: false,
       label: t('圧縮: {name}', { name: baseName(out) }),
       redo: { op: 'zip', sources: paths, dir, oneIsDir }
+    })
+    await this.afterOp(tab, dir, () => this.focusPath(out))
+  }
+  /** An archive shown as a folder whose names are encrypted too: its password, then the listing again. */
+  async unlockShown(): Promise<void> {
+    const arc = this.tab.archive
+    if (!arc || !this.tab.locked) return
+    if (await unlockArchive(arc.file)) await this.refresh()
+  }
+  /** その他の形式で圧縮…: the name, 7z / zip / tar / tar.gz, how hard, and for 7z a password; lands like zipSelected's. */
+  async packSelected(): Promise<void> {
+    const paths = this.selectedPaths
+    if (!paths.length || this.isHome || this.readOnly()) return
+    const tab = this.tab
+    const folders = new Set(paths.map((p) => (parentOf(p) ?? '').toLowerCase()))
+    const dir = folders.size === 1 ? (parentOf(paths[0]) ?? tab.path) : tab.path
+    const oneIsDir = paths.length === 1 && !!this.selectedEntries[0]?.isDir
+    const base = packBase(paths, dir, oneIsDir)
+    const c = await packDialog(base, paths.length)
+    if (!c) return
+    const out = await compressPaths(paths, dir, oneIsDir, { format: c.format, level: c.level, name: c.name, password: c.password, encryptNames: c.encryptNames })
+    if (!out) return
+    pushUndo({
+      kind: 'archive',
+      path: out,
+      isDir: false,
+      label: t('圧縮: {name}', { name: baseName(out) }),
+      redo: {
+        op: 'pack',
+        sources: paths,
+        dir,
+        oneIsDir,
+        format: c.format,
+        level: c.level,
+        ...(c.name !== base ? { name: c.name } : {}),
+        ...(c.password ? { locked: true, encryptNames: c.encryptNames } : {})
+      }
     })
     await this.afterOp(tab, dir, () => this.focusPath(out))
   }
@@ -3088,6 +3148,7 @@ export class PaneView {
     showMenu(x, y, [
       ...[...VIEW_MODES].reverse().map((m) => ({ label: VIEW_LABEL[m], icon: G[m], checked: tab.view === m ? true : undefined, action: () => this.setView(m) })),
       { separator: true },
+      ...(tab.locked ? [{ label: t('パスワードを入力…'), icon: G.properties, action: () => void this.unlockShown() }] : []),
       { label: t('すべて書庫と同じフォルダーに取り出す'), icon: G.zip, action: () => void this.extractSelection(false) },
       { label: t('最新の情報に更新'), icon: G.refresh, shortcut: keyLabel('refresh', 'F5'), action: () => void this.refresh() },
       { label: t('パスのコピー'), icon: G.link, action: () => void api.shell.copyText(tab.path) },
@@ -3173,6 +3234,7 @@ export class PaneView {
         : []),
       { separator: true },
       { label: t('圧縮して zip にする'), icon: G.zip, action: () => void this.zipSelected() },
+      { label: t('その他の形式で圧縮…'), icon: G.zip, action: () => void this.packSelected() },
       ...(one && !one.isDir && isArchiveExt(one.ext)
         ? [
             { label: t('ここに展開'), icon: G.zip, action: () => void this.unzipSelected(false) },
@@ -3637,6 +3699,14 @@ export class PaneView {
                 ? t('違いはありません')
                 : t('このフォルダーは空です')
     this.empty.classList.toggle('error', !!tab.error)
+    // an archive whose names are encrypted too: its password opens it (one button, put back after the text above)
+    const locked = !!tab.error && !!tab.locked && !!tab.archive
+    this.empty.classList.toggle('locked', locked)
+    if (locked) {
+      this.unlockBtn ??= h('button', 'btn', undefined, t('パスワードを入力…'))
+      this.unlockBtn.onclick = () => void this.unlockShown()
+      this.empty.append(this.unlockBtn)
+    }
     this.empty.classList.toggle('loading', tab.loading && !tab.error && !v.length)
     this.empty.style.display = v.length ? 'none' : ''
     this.renderRows()

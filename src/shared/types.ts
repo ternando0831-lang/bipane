@@ -48,6 +48,8 @@ export interface DirListing {
   types?: Record<string, string>
   /** the listing is of a folder inside an archive: the archive file, and the folder's path in it ('' = its top) */
   archive?: { file: string; inner: string }
+  /** inside an archive whose names are encrypted too: the password opens it (the error says so) */
+  locked?: boolean
 }
 
 export interface DriveInfo {
@@ -185,6 +187,10 @@ export interface OpProgress {
   verified?: number
   /** …read through Windows' cache (the helper was not running): what the disk holds was not read itself */
   verifyCached?: boolean
+  /** extracting: the archive has password-protected items and no password is kept for it — nothing was written */
+  needPassword?: string
+  /** extracting: files a Mac left (__MACOSX, .DS_Store, ._name) that were left out */
+  macJunk?: number
 }
 
 export interface SearchRequest {
@@ -352,7 +358,28 @@ export interface ArchiveListing {
   count: number
   totalSize: number
   truncated: boolean
+  /** the names are encrypted too: nothing is listed without the password */
+  locked?: boolean
 }
+
+/** 圧縮: what to make of which items. */
+export interface ArchiveCreateRequest {
+  id: string
+  sources: string[]
+  /** where it goes (the next free name when this one is taken) */
+  out: string
+  /** 'tgz' = .tar.gz */
+  format: 'zip' | '7z' | 'tar' | 'tgz'
+  /** 1 fast, 5 normal, 9 best: 7z's -mx; zip and tar.gz take zlib's 1 / 6 / 9 */
+  level?: number
+  /** 7z only: AES-256. Goes to 7-Zip with this job and is kept nowhere */
+  password?: string
+  /** 7z with a password: the names are encrypted too */
+  encryptNames?: boolean
+}
+
+/** 解除: a password typed for an archive, checked before it is kept (in the main process, for a while). */
+export type UnlockResult = { ok: true } | { ok: false; wrong: true } | { ok: false; error: string }
 
 /** A part read out of a zip-based document (docx, xlsx, epub…): text, or an image as a data URL. */
 export interface ZipPart {
@@ -538,12 +565,20 @@ export interface ExploreApi {
   }
   /** Absolute paths of dropped files. Pass an array of File — a FileList turns into `{}` across the bridge. */
   archive: {
-    /** Create `out` (a .zip) from `sources` (yazl); progress on `fs:progress`, cancel via `fs.cancel`. */
-    zip(req: { id: string; sources: string[]; out: string }): Promise<void>
+    /** Make an archive (zip, 7z, tar, tar.gz) of `sources`; progress on `fs:progress`, cancel via `fs.cancel`. */
+    create(req: ArchiveCreateRequest): Promise<void>
     /** Top-level entry names and total entry count of an archive (zip, or anything in SEVEN_ZIP_EXTS). */
     list(zip: string): Promise<{ names: string[]; count: number }>
-    /** Extract a zip (yauzl) or another archive (7-Zip) into `destDir`; progress on `fs:progress`. */
+    /** Extract a zip (yauzl) or another archive (7-Zip) into `destDir`; progress on `fs:progress`. Password-protected
+     *  items without a password kept for the archive: nothing is written, the end says `needPassword`. */
     unzip(req: { id: string; zip: string; destDir: string; overwrite: boolean }): Promise<void>
+    /** Check `password` against the archive; kept in the main process's memory (15 minutes unused) when it opens it. */
+    unlock(file: string, password: string): Promise<UnlockResult>
+    /** The archive among `paths` (items inside one, as 書庫をフォルダーのように shows them) that has password-protected
+     *  items among them — or inside them — and no password kept; null when none needs one. */
+    passwordNeeded(paths: string[]): Promise<string | null>
+    /** 設定 → 操作 → Mac の付属ファイルを除く (the archives read already are read again) */
+    setOptions(opts: { macCleanup: boolean }): void
     /** The items of an archive (zip and zip-based formats, or 7-Zip's), the first `max`; cancel with `fs.cancel(id)` */
     entries(req: { id: string; path: string; max: number }): Promise<ArchiveListing | null>
     /** Named entries of a zip-based document, each at most `maxBytes` (images as data URLs, the rest as text) */

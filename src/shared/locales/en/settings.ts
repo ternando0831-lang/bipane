@@ -180,6 +180,10 @@ export const settings: Record<string, Phrase> = {
   '写真の RAW と JPEG を組にする': "Keep a photo's RAW and JPEG together",
   'クイックルックでの写真の選別で、同じ名前の JPEG／HEIC と RAW・.xmp・.aae・Live Photo の .mov を 1 枚として表示し、削除とカラーラベルを組ごとに行います。まとめて名前を変更（連番）でも同じ名前にします。一覧ではそれぞれ表示します':
     'When culling photos in Quick Look, a JPEG / HEIC and the RAW, .xmp, .aae and Live Photo .mov of the same name show as one photo and are deleted and labelled together. Batch renaming (numbering) gives them one name too. The list still shows each file',
+  // v0.9.0
+  'Mac の付属ファイルを除く': 'Leave out the files a Mac adds',
+  'Mac で作った書庫を展開するときや中を表示するときに、__MACOSX フォルダー・.DS_Store・「._」で始まるファイルを除き、Mac 流に分解された文字（「が」が「か」と「゛」になっているもの）の名前を元に戻します':
+    'When an archive made on a Mac is extracted or shown, the __MACOSX folder, .DS_Store and files starting with "._" are left out, and names a Mac wrote with decomposed characters (an accent stored apart from its letter) are put back together',
   フォルダーの比較: 'Folder comparison',
   '2 画面で、左右のフォルダーの違い（片側だけ・新しい・古い・大きさ違い）に印を付け、違う項目だけを反対側へコピーできます（Shift+F2）':
     'In two panes, marks how the two folders differ (only on one side, newer, older, another size) and copies just what differs to the other side (Shift+F2)'

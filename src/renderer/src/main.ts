@@ -499,6 +499,8 @@ function applyPrefs(patch: Partial<Prefs>): void {
   if (changed('showHidden')) setShowHidden(settings.showHidden)
   if (changed('keymap')) labelTitleButtons()
   applyListPrefs()
+  // (the main process has read the archives again with or without a Mac's leftovers: the ones shown are listed again)
+  if (changed('macZipCleanup')) for (const p of panes) if (p.tab.archive) void p.refresh()
   if ((['extensions', 'density', 'foldersFirst', 'sizeFormat', 'dateFormat', 'checkboxes', 'features', 'foldKana'] as const).some(changed)) {
     for (const p of panes) {
       p.invalidateView()
@@ -531,6 +533,8 @@ function labelTitleButtons(): void {
 function applyListPrefs(): void {
   setFormatPrefs({ size: settings.sizeFormat, date: settings.dateFormat })
   setFoldKana(settings.foldKana)
+  // Mac の付属ファイルを除く: the main process reads and extracts archives (it ignores a value it has already)
+  api.archive.setOptions({ macCleanup: settings.macZipCleanup })
   const root = document.documentElement
   root.classList.toggle('density-compact', settings.density === 'compact')
   root.classList.toggle('row-checks', settings.checkboxes)
