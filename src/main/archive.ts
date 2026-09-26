@@ -13,10 +13,21 @@ import { itemParts } from './archivetree'
 import { decoderLabel, oemCodePage } from './codepages'
 import { describeError } from './listing'
 import { partPath, registerJob, replaceFile } from './fsops'
-import { forgetPassword, passwordFor, stampOf } from './passwords'
+import { forgetPassword, passwordBytesFor, passwordFor, stampOf } from './passwords'
 import { archiveOptions, pack7z } from './sevenzip'
 import { tarStream, type TarItem } from './tarwriter'
-import { aesHeadLength, aesInfo, aesOpens, aesStream, BadPassword, Damaged, passwordCandidates, zipCryptoCheckByte, zipCryptoOpens, zipCryptoStream } from './zipcrypto'
+import {
+  aesHeadLength,
+  aesInfo,
+  aesStream,
+  BadPassword,
+  Damaged,
+  formsOpening,
+  passwordCandidates,
+  zipCryptoCheckByte,
+  zipCryptoStream,
+  type EntryHead
+} from './zipcrypto'
 import { markFromInternet, zoneOf } from './zone'
 
 // zip is done in-process (yazl / yauzl) rather than with Windows' tar.exe: tar takes names through the ANSI code
@@ -493,14 +504,26 @@ async function readAll(s: NodeJS.ReadableStream): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
-/** Which of the password's byte forms opens the entry (the check value in front of its data), or null: none does. */
-async function openingPassword(z: yauzl.ZipFile, e: yauzl.Entry, candidates: Uint8Array[]): Promise<Uint8Array | null> {
+/** What stands in front of the entry's data, to try a password on; null when it is too short to hold that. */
+async function entryHead(z: yauzl.ZipFile, e: yauzl.Entry): Promise<EntryHead | null> {
   const aes = e.compressionMethod === 99 ? aesInfo(e.extraFields) : null
   const n = aes ? aesHeadLength(aes.strength) : 12
   if (e.compressedSize < n) return null
   const head = await readAll(await rawStream(z, e, 0, n))
-  const check = zipCryptoCheckByte(e.generalPurposeBitFlag, e.crc32, e.lastModFileTime)
-  return candidates.find((pw) => (aes ? aesOpens(pw, aes.strength, head) : zipCryptoOpens(pw, head, check))) ?? null
+  return aes ? { head, aes: aes.strength } : { head, check: zipCryptoCheckByte(e.generalPurposeBitFlag, e.crc32, e.lastModFileTime) }
+}
+
+/** The byte form of the password that opens the entry, or null. Once 解除 found the form that opens the zip, that one
+ *  alone is tried (passwords.ts keeps it): trying each form again per entry would let a wrong one through now and then. */
+async function openingPassword(z: yauzl.ZipFile, e: yauzl.Entry, candidates: Uint8Array[]): Promise<Uint8Array | null> {
+  const h = await entryHead(z, e)
+  return h ? (formsOpening(candidates, [h])[0] ?? null) : null
+}
+
+/** zlib's own failure (a wrong password's garbage, or a damaged entry, being inflated). */
+const zlibFailure = (err: unknown): boolean => {
+  const code = (err as { code?: unknown } | null)?.code
+  return typeof code === 'string' && code.startsWith('Z_')
 }
 
 /** The CRC of what passes through, checked at the end (with the size): a wrong password that slipped past ZipCrypto's
@@ -543,10 +566,14 @@ async function decryptedStream(z: yauzl.ZipFile, e: yauzl.Entry, password: Uint8
   return s
 }
 
-/** A zip's password check for 解除 (passwords.ts keeps it once it passes): the check value in front of up to 8 encrypted
- *  entries (a wrong password gets past each one's one-byte check once in 256), then the smallest one up to 16 MB
- *  decrypted whole and checked. True / false; null when nothing in it is encrypted, or only what 7-Zip has to open. */
-export async function checkZipPassword(zip: string, password: string): Promise<boolean | null> {
+/**
+ * A zip's password check for 解除: the check values in front of up to 8 encrypted entries narrow down the password's byte
+ * forms (UTF-8, and Shift_JIS for one outside ASCII on a Japanese system) — a wrong form gets past one ZipCrypto check
+ * once in 256, rarely past several — then the smallest entry up to 16 MB is decrypted whole and checked. The byte form
+ * that opens the zip (passwords.ts keeps it with the password), or false; null when nothing in it is encrypted, or only
+ * what 7-Zip has to open.
+ */
+export async function checkZipPassword(zip: string, password: string): Promise<Uint8Array | false | null> {
   const z = await openZip(zip)
   try {
     const candidates = passwordCandidates(password, oemJapanese())
@@ -555,30 +582,39 @@ export async function checkZipPassword(zip: string, password: string): Promise<b
       if (e.isEncrypted() && !entryName(e).endsWith('/') && !needs7zToDecrypt(e)) locked.push(e)
     }
     if (!locked.length) return null
-    let works: Uint8Array | null = null
+    const heads: EntryHead[] = []
     for (const e of locked.slice(0, 8)) {
-      const pw = await openingPassword(z, e, works ? [works] : candidates)
-      if (!pw) return false
-      works = pw
+      const h = await entryHead(z, e)
+      if (!h) return false
+      heads.push(h)
     }
+    const forms = formsOpening(candidates, heads)
+    if (!forms.length) return false
     const small = locked.filter((e) => e.compressedSize <= 16 * 1024 * 1024).sort((a, b) => a.compressedSize - b.compressedSize)[0]
-    if (!small) return true
-    try {
-      for await (const _ of (await decryptedStream(z, small, works!)) as AsyncIterable<Buffer>) void _
-      return true
-    } catch (err) {
-      if (err instanceof BadPassword || err instanceof Damaged) return false
-      throw err
+    if (!small) return forms[0]
+    for (const pw of forms) {
+      try {
+        for await (const _ of (await decryptedStream(z, small, pw)) as AsyncIterable<Buffer>) void _
+        return pw
+      } catch (err) {
+        // (a wrong form's garbage fails at the check value, in inflate, or at the CRC)
+        if (!(err instanceof BadPassword || err instanceof Damaged || zlibFailure(err))) throw err
+      }
     }
+    return false
   } finally {
     z.close()
   }
 }
 
-/** The password kept for `zip` (checked when it was typed) as the byte forms to try; null when there is none. */
+/** The password kept for `zip` as the byte forms to try: the one 解除 found to open it, else each form it may have been
+ *  made with; null when none is kept. */
 async function zipPassword(zip: string): Promise<Uint8Array[] | null> {
   try {
-    const pw = passwordFor(zip, await stampOf(zip))
+    const stamp = await stampOf(zip)
+    const form = passwordBytesFor(zip, stamp)
+    if (form) return [form]
+    const pw = passwordFor(zip, stamp)
     return pw ? passwordCandidates(pw, oemJapanese()) : null
   } catch {
     return null
@@ -817,7 +853,7 @@ export async function extractZipItems(
         state.stop = undefined
         await fs.rm(target, { force: true }).catch(() => undefined)
         if (state.cancelled) return null
-        notes.push(`${name}: ${zipError(err)}`)
+        notes.push(`${name}: ${zipError(err, e.isEncrypted())}`)
       }
     }
     if (wrong) forgetPassword(zip)
@@ -828,10 +864,12 @@ export async function extractZipItems(
 }
 
 /** Why an entry did not come out, in words: a password that does not open it or contents that do not check out come
- *  from zipcrypto.ts, the rest from the disk. */
-function zipError(err: unknown): string {
+ *  from zipcrypto.ts, a failed inflate from zlib (a wrong password's garbage, or damage: `encrypted` tells which may
+ *  be), the rest from the disk. */
+function zipError(err: unknown, encrypted: boolean): string {
   if (err instanceof BadPassword) return t('パスワードが違います')
-  if (err instanceof Damaged) return t('パスワードが違うか、中身が壊れています')
+  if (err instanceof Damaged || (encrypted && zlibFailure(err))) return t('パスワードが違うか、中身が壊れています')
+  if (zlibFailure(err)) return t('書庫が壊れています')
   return describeError(err)
 }
 
@@ -974,7 +1012,7 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
         current = null
         await fs.rm(into, { force: true }).catch(() => undefined) // no half-written file (never the one it replaces)
         if (state.cancelled) break
-        notes.push(`${name}: ${zipError(err)}`)
+        notes.push(`${name}: ${zipError(err, e.isEncrypted())}`)
       }
     }
     // the password kept did not open everything: forgotten, so the next try asks again

@@ -5,17 +5,21 @@ import { Readable, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
 import yauzl from 'yauzl'
+import { randomBytes } from 'node:crypto'
 import {
   aesInfo,
   aesOpens,
   aesStream,
   BadPassword,
   Damaged,
+  formsOpening,
+  headOpens,
   passwordCandidates,
   ZipCryptoKeys,
   zipCryptoCheckByte,
   zipCryptoOpens,
-  zipCryptoStream
+  zipCryptoStream,
+  type EntryHead
 } from '../src/main/zipcrypto'
 import { paxRecord, tarHeaders, tarStream, type TarItem } from '../src/main/tarwriter'
 import { failure, parseList, passwordState, skippedInputs } from '../src/main/sevenzip-text'
@@ -143,6 +147,29 @@ test('aesInfo: only a well-formed 0x9901 field', () => {
   assert.equal(aesInfo(field([2, 0, 0x41, 0x45, 4, 8, 0])), null, 'no such strength')
   assert.equal(aesInfo(field([2, 0, 0x41, 0x45])), null, 'too short')
   assert.equal(aesInfo([{ id: 0x7075, data: Buffer.alloc(9) }]), null)
+})
+
+test('formsOpening: a byte form that gets past one entry by chance is not taken for the right one', () => {
+  const [utf8, sjis] = passwordCandidates('パスワード', true) // the zip was made with the Shift_JIS form
+  /** a ZipCrypto head encrypted with the Shift_JIS form, on which the UTF-8 form passes (or not) */
+  const head = (utf8Passes: boolean): EntryHead => {
+    for (let i = 0; i < 100_000; i++) {
+      const h = randomBytes(12)
+      h[11] = 0x47
+      new ZipCryptoKeys(sjis).encrypt(h)
+      const e: EntryHead = { head: h, check: 0x47 }
+      if (headOpens(utf8, e) === utf8Passes) return e
+    }
+    throw new Error('no such head')
+  }
+  const lucky = head(true) // the UTF-8 form gets past this one's one-byte check (once in 256)
+  const other = head(false)
+  assert.ok(headOpens(sjis, lucky) && headOpens(sjis, other))
+  // picking the first form that opens the first entry takes the wrong one — and then the right password "fails"
+  assert.equal([utf8, sjis].find((pw) => headOpens(pw, lucky)), utf8)
+  assert.deepEqual(formsOpening([utf8, sjis], [lucky, other]), [sjis])
+  assert.deepEqual(formsOpening([utf8, sjis], [lucky]), [utf8, sjis]) // one entry alone cannot tell
+  assert.deepEqual(formsOpening([utf8], [lucky, other]), [])
 })
 
 test('passwordCandidates: UTF-8, then Shift_JIS for a non-ASCII password on a Japanese system', () => {

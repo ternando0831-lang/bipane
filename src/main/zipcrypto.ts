@@ -213,6 +213,26 @@ export function aesStream(password: Uint8Array, strength: 1 | 2 | 3, size: numbe
   })
 }
 
+// ---- which byte form of a password opens a zip ----
+
+/** What stands in front of an encrypted entry's data: its first bytes, and what they must decrypt to (ZipCrypto) or
+ *  which AES it is. */
+export type EntryHead = { head: Uint8Array; check: number; aes?: undefined } | { head: Uint8Array; aes: 1 | 2 | 3 }
+
+/** Whether one byte form of the password opens the entry (the check value in front of its data). */
+export function headOpens(password: Uint8Array, h: EntryHead): boolean {
+  return h.aes ? aesOpens(password, h.aes, h.head) : zipCryptoOpens(password, h.head, h.check)
+}
+
+/**
+ * The byte forms of a password that open every one of `heads`. A check value is short — ZipCrypto's one byte lets a
+ * wrong form through once in 256 — so a form is never picked on one entry alone: one that got past an entry by chance
+ * fails the next, and the right form is not thrown away for it.
+ */
+export function formsOpening(candidates: Uint8Array[], heads: EntryHead[]): Uint8Array[] {
+  return candidates.filter((pw) => heads.every((h) => headOpens(pw, h)))
+}
+
 // ---- the password as bytes ----
 
 let sjisTable: Map<string, number[]> | null = null

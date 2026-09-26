@@ -771,15 +771,21 @@ function registerIpc(): void {
     wrap(async (file: string, password: string): Promise<UnlockResult> => {
       if (typeof file !== 'string' || typeof password !== 'string' || !password) return { ok: false, wrong: true }
       const stamp = await stampOf(file)
-      let ok: boolean | null = null
       try {
-        if (isZip(file) && !(await zipNeeds7z(file))) ok = await checkZipPassword(file, password).catch(() => null)
-        // (a zip yauzl cannot read, one only 7-Zip decrypts, every other format)
-        if (ok === null) ok = await check7zPassword(file, password)
+        if (isZip(file) && !(await zipNeeds7z(file))) {
+          const form = await checkZipPassword(file, password).catch(() => null)
+          if (form === false) return { ok: false, wrong: true }
+          if (form) {
+            // (the byte form that opened it: extracting tries that one alone)
+            keepPassword(file, stamp, password, form)
+            return { ok: true }
+          }
+        }
+        // (a zip yauzl cannot read, one with nothing it decrypts itself, every other format)
+        if (!(await check7zPassword(file, password))) return { ok: false, wrong: true }
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : describeError(err) }
       }
-      if (!ok) return { ok: false, wrong: true }
       keepPassword(file, stamp, password)
       return { ok: true }
     })

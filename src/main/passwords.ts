@@ -7,6 +7,8 @@ const IDLE_MS = Number(process.env['EXPLOREME_PASSWORD_IDLE_MS']) || 15 * 60_000
 
 interface Kept {
   password: string
+  /** a zip's: the byte form of the password that opened it (UTF-8, or Shift_JIS for one typed outside ASCII) */
+  bytes?: Uint8Array
   /** size|mtime of the archive when the password was checked */
   stamp: string
   timer: ReturnType<typeof setTimeout>
@@ -15,17 +17,17 @@ interface Kept {
 const kept = new Map<string, Kept>()
 const key = (file: string): string => file.toLowerCase()
 
-/** Keep `password` for `file` (checked against it by the caller). */
-export function keepPassword(file: string, stamp: string, password: string): void {
+/** Keep `password` for `file` (checked against it by the caller); for a zip, with the byte form that opened it. */
+export function keepPassword(file: string, stamp: string, password: string, bytes?: Uint8Array): void {
   forgetPassword(file)
   const k = key(file)
   const timer = setTimeout(() => kept.delete(k), IDLE_MS)
   timer.unref?.()
-  kept.set(k, { password, stamp, timer })
+  kept.set(k, { password, stamp, timer, ...(bytes ? { bytes } : {}) })
 }
 
-/** The password kept for `file` as it is now (`stamp`), and the idle time starts over; undefined when there is none. */
-export function passwordFor(file: string, stamp: string): string | undefined {
+/** What is kept for `file` as it is now (`stamp`) — and the idle time starts over; undefined when nothing is. */
+function use(file: string, stamp: string): Kept | undefined {
   const k = key(file)
   const p = kept.get(k)
   if (!p) return undefined
@@ -36,8 +38,14 @@ export function passwordFor(file: string, stamp: string): string | undefined {
   clearTimeout(p.timer)
   p.timer = setTimeout(() => kept.delete(k), IDLE_MS)
   p.timer.unref?.()
-  return p.password
+  return p
 }
+
+/** The password kept for `file` as it is now (`stamp`); undefined when there is none. */
+export const passwordFor = (file: string, stamp: string): string | undefined => use(file, stamp)?.password
+
+/** The byte form of the password that opened the zip `file`, when 解除 found it; undefined otherwise. */
+export const passwordBytesFor = (file: string, stamp: string): Uint8Array | undefined => use(file, stamp)?.bytes
 
 export function forgetPassword(file: string): void {
   const k = key(file)
