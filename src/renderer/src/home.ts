@@ -150,7 +150,17 @@ export class HomeView {
       this.section(t('お気に入り'), ICON_STAR, favs),
       this.section(t('最近のフォルダー'), ICON_CLOCK, recent)
     ]
+    // the keyboard on a card stays on that card (or at its place) once the page is rebuilt: the card it was on leaves
+    // the page, and the focus with it — to <body> (every switch back to a home tab rebuilds it, and so does any change
+    // to the pins or the recent folders)
+    const had = document.activeElement
+    const kept = had instanceof HTMLElement && this.root.contains(had) ? { path: had.dataset['path'], index: this.cards().indexOf(had) } : null
     this.root.replaceChildren(greeting, ...sections.filter((s): s is HTMLElement => !!s))
+    if (kept) {
+      const cards = this.cards()
+      const same = cards[kept.index]?.dataset['path'] === kept.path ? cards[kept.index] : cards.find((c) => c.dataset['path'] === kept.path)
+      ;(same ?? cards[Math.min(Math.max(kept.index, 0), cards.length - 1)] ?? this.root).focus({ preventScroll: true })
+    }
     // slower sources arrive later; ignore them if the page was rebuilt meanwhile
     const [drives, files] = await Promise.all([api.fs.drives().catch((): DriveInfo[] => []), api.fs.recentFiles(12).catch((): RecentFile[] => [])])
     if (my !== this.seq) return

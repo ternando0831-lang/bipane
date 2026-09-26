@@ -1195,6 +1195,10 @@ export class PaneView {
     this.scroller.scrollTop = this.tab.scrollTop
     this.watchCurrent()
     this.host.persist()
+    // the list or home page that had the keyboard may have just gone out of sight (a home tab and a folder tab show
+    // different ones): what is shown now takes it — left alone, Chromium put it on <body> (6 switches in 6)
+    const had = document.activeElement
+    if (this.host.isActive(this) && (!had || had === document.body || this.root.contains(had))) this.focus()
     // the folder may have changed while this tab was in the background
     if (!this.tab.search && this.tab.loadSeq > 0) void this.refresh()
   }
