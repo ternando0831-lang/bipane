@@ -1,7 +1,7 @@
 {
   "name": "explore-me",
   "productName": "Explore Me",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "A dual-pane, tabbed file explorer for Windows",
   "main": "./out/main/index.js",
   "author": "ternando0831-lang",
