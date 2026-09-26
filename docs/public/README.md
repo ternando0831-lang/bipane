@@ -158,7 +158,7 @@ Choose **More info → Run anyway**.
 To make sure the file is the genuine one, compare its SHA-256 with the value on the release page. In PowerShell:
 
 ```powershell
-Get-FileHash .\ExploreMe-Setup-0.8.0.exe -Algorithm SHA256
+Get-FileHash .\ExploreMe-Setup-0.9.0.exe -Algorithm SHA256
 ```
 
 VirusTotal: the v0.7.0 installer, [0 / 67 detections](https://www.virustotal.com/gui/file/677cee4620ffdb58d03f1ab58b951aca6733bc4b3da6b59b7f6f0f8ebba3eb64) (scanned on 2026-09-27).
@@ -361,7 +361,7 @@ Ask questions, share ideas or report bugs in [Discussions](../../discussions). Y
 心配な場合は、ダウンロードしたファイルが本物か確かめられます。各リリースのページに SHA-256 の値を載せています。PowerShell で次を実行し、同じ値か比べてください。
 
 ```powershell
-Get-FileHash .\ExploreMe-Setup-0.8.0.exe -Algorithm SHA256
+Get-FileHash .\ExploreMe-Setup-0.9.0.exe -Algorithm SHA256
 ```
 
 VirusTotal での検査結果（v0.7.0 のインストーラー）: [検出 0 / 67](https://www.virustotal.com/gui/file/677cee4620ffdb58d03f1ab58b951aca6733bc4b3da6b59b7f6f0f8ebba3eb64)（2026-09-27 に検査）。
