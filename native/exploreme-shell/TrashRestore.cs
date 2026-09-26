@@ -115,7 +115,7 @@ namespace ShellHost {
     }
 
     /// <summary>Paths compared as Windows does: case aside, no \\?\ prefix, no trailing separator.</summary>
-    static string Norm(string p) {
+    internal static string Norm(string p) {
       p = p.Replace('/', '\\');
       if (p.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) p = @"\\" + p.Substring(8);
       else if (p.StartsWith(@"\\?\")) p = p.Substring(4);
@@ -210,8 +210,14 @@ namespace ShellHost {
     /// a fixed 260-character field, version 2 (Windows 10+) a character count (4) and that many characters.
     /// </summary>
     static bool ReadInfo(string iPath, out string original, out double deleted) {
+      long size;
+      return ReadInfo(iPath, out original, out deleted, out size);
+    }
+    /// <summary>…and `size`: the size of the item when it was deleted (a folder's, all it held).</summary>
+    internal static bool ReadInfo(string iPath, out string original, out double deleted, out long size) {
       original = null;
       deleted = 0;
+      size = 0;
       try {
         byte[] b;
         using (var fs = Win.OpenRead(iPath)) {
@@ -222,6 +228,7 @@ namespace ShellHost {
           if (got < b.Length) return false;
         }
         long version = BitConverter.ToInt64(b, 0);
+        size = BitConverter.ToInt64(b, 8);
         long ft = BitConverter.ToInt64(b, 16);
         string p;
         if (version == 1) {

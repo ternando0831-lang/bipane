@@ -19,6 +19,10 @@ export interface ModalOpts {
   initialFocus?: () => HTMLElement | null
   /** Keyboard Enter must respect a disabled primary button */
   isDisabled?: (value: string) => boolean
+  /** a class of its own for the box (a panel's size and layout) */
+  className?: string
+  /** hands the body a way to close the dialog itself (a row's 場所を開く in a list), with the value to resolve with */
+  controller?: (close: (value: string) => void) => void
 }
 
 /** Open dialogs, bottom first. Only the top one reacts to keys: every dialog listens on `document` in the capture
@@ -34,7 +38,7 @@ export function modal(opts: ModalOpts): Promise<string> {
   closeMenu()
   return new Promise((resolve) => {
     const overlay = el('div', 'overlay')
-    const box = el('div', 'dialog acrylic' + (opts.wide ? ' wide' : ''))
+    const box = el('div', 'dialog acrylic' + (opts.wide ? ' wide' : '') + (opts.className ? ' ' + opts.className : ''))
     box.setAttribute('role', 'dialog')
     box.setAttribute('aria-modal', 'true')
     const main = el('div', 'dialog-main')
@@ -49,7 +53,10 @@ export function modal(opts: ModalOpts): Promise<string> {
     const row = el('div', 'dialog-buttons')
     // whatever had the keyboard (usually a file list) gets it back when the dialog goes away
     const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    let closed = false
     const close = (v: string): void => {
+      if (closed) return
+      closed = true
       overlay.remove()
       const at = stack.indexOf(box)
       if (at >= 0) stack.splice(at, 1)
@@ -57,6 +64,7 @@ export function modal(opts: ModalOpts): Promise<string> {
       if (prevFocus?.isConnected && !prevFocus.closest('.dialog')) prevFocus.focus({ preventScroll: true })
       resolve(v)
     }
+    opts.controller?.(close)
     // Windows order: the primary action comes first, cancel last
     const ordered = [...opts.buttons.filter((b) => b.primary), ...opts.buttons.filter((b) => !b.primary)]
     for (const b of ordered) {

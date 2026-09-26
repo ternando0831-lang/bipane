@@ -33,6 +33,9 @@ export const main: Record<string, Phrase> = {
   フォルダを自分自身の中には移動できません: 'A folder cannot be moved into itself',
   種類が異なる同名の項目があります: 'An item with the same name but a different type already exists',
   '{name}: シンボリック リンク／ジャンクションはコピーしません': '{name}: symbolic links / junctions are not copied',
+  '検証しています: {name}': 'Verifying: {name}',
+  '補助プロセスが動いていないため、ごみ箱を読めません': "Can't read the Recycle Bin: the helper process isn't running",
+  'コピーしたファイルが元のファイルと一致しません（読み直して比べました）': "The copy doesn't match the original (read back and compared)",
   ドライブのルートは削除できません: 'A drive root cannot be deleted',
   '{n} 件を削除できませんでした\n{list}': (v) => `Could not delete ${plural(v['n'] ?? '', 'item')}\n${v['list']}`,
   // archive.ts

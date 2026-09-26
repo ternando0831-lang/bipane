@@ -27,7 +27,8 @@ import {
   parentOf,
   pathMapper,
   sameVolume,
-  transferProblem
+  transferProblem,
+  uid
 } from './format'
 import {
   FAVORITES_MAX,
@@ -62,7 +63,9 @@ import {
   workspaces,
   type Workspace
 } from './workspaces'
-import { isLatestUndo, onUndoPushed, redo, undo, type UndoEntry } from './undo'
+import { isLatestUndo, onUndoPushed, onUndoStepped, redo, undo, type UndoEntry } from './undo'
+import { addStep, setStepState, shrinkJournal } from './journal'
+import { showHistory, type HistoryPage } from './history-panel'
 import { TrayPanel } from './tray'
 import { CommandBar } from './commandbar'
 import { QuickLook } from './quicklook'
@@ -151,6 +154,7 @@ const host: PaneHost = {
   resumePreview: () => preview.resumeMedia(),
   undo: () => void doUndo(false),
   redo: () => void doUndo(true),
+  openHistory: (page) => openHistory(page),
   columnsChanged: () => {
     applyColumnStyles()
     for (const p of panes) {
@@ -223,6 +227,7 @@ function commandContext(): CommandContext {
     toggleHelp: () => document.getElementById('help')!.classList.toggle('open'),
     undo: () => void doUndo(false),
     redo: () => void doUndo(true),
+    openHistory,
     quickLook: openQuickLook,
     trayToggle: (paths) => host.trayToggle(paths),
     trayTransfer: (kind) => tray.transfer(kind),
@@ -338,9 +343,18 @@ function undoOfferText(e: UndoEntry): string | null {
   switch (e.kind) {
     case 'trash':
       return e.paths.length === 1 ? t('{name} をごみ箱に移動しました', { name: one(e.paths[0]) }) : t('{n} 個の項目をごみ箱に移動しました', { n: e.paths.length })
+    // (コピーの検証: the progress toast that said so is replaced by this one)
     case 'move':
+      if (e.verified)
+        return e.items.length === 1
+          ? t('{name} を移動しました（検証済み）', { name: one(e.items[0].from) })
+          : t('{n} 個の項目を移動しました（検証済み）', { n: e.items.length })
       return e.items.length === 1 ? t('{name} を移動しました', { name: one(e.items[0].from) }) : t('{n} 個の項目を移動しました', { n: e.items.length })
     case 'copy':
+      if (e.verified)
+        return e.items.length === 1
+          ? t('{name} をコピーしました（検証済み）', { name: one(e.items[0].from) })
+          : t('{n} 個の項目をコピーしました（検証済み）', { n: e.items.length })
       return e.items.length === 1 ? t('{name} をコピーしました', { name: one(e.items[0].from) }) : t('{n} 個の項目をコピーしました', { n: e.items.length })
     case 'rename':
       return e.items.length > 1 ? t('{n} 個の項目の名前を変更しました', { n: e.items.length }) : null
@@ -355,6 +369,36 @@ onUndoPushed((e) => {
     if (isLatestUndo(e)) void doUndo(false)
   })
 })
+
+// ---- 操作の履歴: every step is kept (journal.ts) and can be undone from its panel, also after the app was closed ----
+/** this page load: Ctrl+Z reaches only its steps */
+const SESSION = uid()
+onUndoPushed((e) => {
+  if (feature('history')) addStep(e, SESSION) // (switched off: nothing is kept)
+})
+onUndoStepped((e, state) => setStepState(e, state))
+function openHistory(page: HistoryPage = 'steps'): void {
+  if (!feature('history')) return
+  void showHistory(
+    {
+      folder: () => {
+        const p = active()
+        return p.isHome || p.inArchive ? null : p.tab.path
+      },
+      reveal: (dir, name) => {
+        const p = active()
+        void p.navigate(dir).then(() => {
+          if (name) p.focusName(name)
+          p.focus()
+        })
+      },
+      changed: () => {
+        for (const p of panes) void p.refresh()
+      }
+    },
+    page
+  )
+}
 let homePath = 'C:\\'
 
 /** The one place the hidden-files setting changes: keeps the title-bar button, both panes and storage in step. */
@@ -598,7 +642,8 @@ commandBar = new CommandBar(document.getElementById('cmdbar')!, {
   setShowHidden: (on) => setShowHidden(on),
   previewVisible: () => preview.visible,
   togglePreview: () => setPreview(!preview.visible),
-  openSettings: () => void openSettings()
+  openSettings: () => void openSettings(),
+  openHistory: (page) => openHistory(page)
 })
 
 let storageFullWarned = false
@@ -622,9 +667,10 @@ function persist(): void {
     labels: exportLabels(),
     workspaces: exportWorkspaces()
   }
-  if (!savePersisted(state)) {
-    // the page's storage is full (tens of thousands of labels on long paths): without room, nothing — not the tabs,
-    // not a language change — would be saved from here on. Keep the settings and the newest labels / views
+  // the page's storage is full: 操作の履歴 gives up its oldest steps first (the state comes before the history)
+  if (!savePersisted(state) && !(shrinkJournal() && savePersisted(state))) {
+    // still full (tens of thousands of labels on long paths): without room, nothing — not the tabs, not a language
+    // change — would be saved from here on. Keep the settings and the newest labels / views
     const views = Object.entries(settings.folderViews)
     const saved = savePersisted({
       ...state,
@@ -1120,6 +1166,12 @@ window.addEventListener('keydown', (e) => {
     void doUndo(k === 'y' || e.shiftKey)
     return
   }
+  // 操作の履歴 (Ctrl+H without Shift is the hidden files, below)
+  if (e.ctrlKey && e.shiftKey && !e.altKey && !inInput && k === 'h') {
+    e.preventDefault()
+    openHistory('steps')
+    return
+  }
   if (e.ctrlKey && e.shiftKey && !e.altKey && k === 's') {
     e.preventDefault()
     if (feature('syncNav') && !single) setSyncNav(!settings.syncNav)
@@ -1189,7 +1241,7 @@ window.addEventListener('keydown', (e) => {
   } else if (e.ctrlKey && e.key === 'Tab') {
     e.preventDefault()
     active().nextTab(e.shiftKey ? -1 : 1)
-  } else if (e.ctrlKey && k === 'h') {
+  } else if (e.ctrlKey && !e.shiftKey && k === 'h') {
     e.preventDefault()
     setShowHidden(!settings.showHidden)
   } else if (e.key === 'F1') {

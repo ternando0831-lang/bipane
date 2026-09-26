@@ -3,10 +3,11 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, promises as fs } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
-import type { NewFileType, RestoreResult } from '@shared/types'
+import type { NewFileType, RestoreResult, TrashItem } from '@shared/types'
 import { t } from '@shared/i18n'
 import * as host from './shellhost'
 import { registerJob } from './fsops'
+import { serverOf } from './netguard'
 
 /**
  * Undo of a delete: each item back where it was, from the recycle bin (`since` / `until`: when the delete began and
@@ -33,6 +34,24 @@ export async function restoreTrash(items: Array<{ path: string; since: number; u
     out.failed.push(...r.failed)
   }
   return out
+}
+
+/**
+ * このフォルダーで削除した項目: what the recycle bin holds from `folder` and below it, newest first, at most `max` — read
+ * by the helper from the bin's own records on that drive (TrashList.cs). A network folder has no bin (and asking its
+ * server would wait on it): none.
+ */
+export async function trashList(folder: string, max: number): Promise<TrashItem[]> {
+  if (typeof folder !== 'string' || !/^[A-Za-z]:\\/.test(folder) || serverOf(folder)) return []
+  if (!host.available()) throw new Error(t('補助プロセスが動いていないため、ごみ箱を読めません'))
+  const n = Math.min(5000, Math.max(1, Math.floor(Number(max) || 0)))
+  try {
+    const r = await host.call<TrashItem[]>('trashList', { folder, max: n }, 60_000)
+    return Array.isArray(r) ? r : []
+  } catch (err) {
+    if (host.isHostFailure(err)) throw new Error(t('補助プロセスが動いていないため、ごみ箱を読めません'))
+    throw err
+  }
 }
 
 let newTypes: { at: number; list: NewFileType[] } | null = null

@@ -3,8 +3,9 @@ import { t } from '@shared/i18n'
 import { archiveBase } from '@shared/archives'
 import { api } from './api'
 import { inArchive, readOnlyNotice, readOnlyPlace } from './archives'
-import { alert, confirm, conflict, ProgressToast } from './dialog'
+import { alert, confirm, conflict, modal, ProgressToast } from './dialog'
 import { baseName, isSamePath, parentOf, uid } from './format'
+import { failureText, retryRequest, shownPath } from './opreport'
 import { settings } from './state'
 
 const toasts = new Map<string, ProgressToast>()
@@ -61,10 +62,11 @@ api.fs.onProgress((p) => {
   if (p.finished) {
     const toast = toasts.get(p.id)
     if (toast) {
-      const failed = p.errors?.length ?? 0
+      const failed = (p.failed?.length ?? 0) + (p.errors?.length ?? 0)
       if (p.error) toast.finish(t('エラー: {msg}', { msg: p.error }), true)
       else if (p.cancelled) toast.finish(failed ? t('中止しました（{n} 件失敗）', { n: failed }) : t('中止しました'))
       else if (failed) toast.finish(t('完了（{n} 件失敗）', { n: failed }), true)
+      else if (p.verified) toast.finish(t('完了（{n} 件を検証済み）', { n: p.verified }))
       else toast.finish(t('完了'))
     }
     const resolve = waiters.get(p.id)
@@ -118,11 +120,99 @@ export async function runRequest(req: OpRequest, title: string, journal = true):
     toast.finish(t('エラー: {msg}', { msg: (e as Error).message }), true)
     throw e
   }
-  showNotes(t('一部の項目を処理できませんでした'), result.errors)
   // it stopped as a whole (no room at the destination…): the toast alone says that too briefly
   if (result.error) void alert(req.kind === 'copy' ? t('コピーできませんでした') : t('移動できませんでした'), result.error)
+  // what failed on the way, and what was left alone: one report at the end, with a retry
+  else if (!result.cancelled) void reportOutcome(req, result, journal)
   for (const cb of completedListeners) cb({ kind: req.kind, destDir: req.destDir, progress: result, journal })
   return result
+}
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag)
+  e.className = cls
+  if (text !== undefined) e.textContent = text
+  return e
+}
+
+/**
+ * The end of a copy / move that did not all go: which items failed and why, what else was left alone (a link), and a
+ * retry of the failed ones once their cause is gone (a program closed, room made, the network back) — each sent again
+ * to where it was going. Explorer stops at each failure and asks; here the rest goes on, and this comes once.
+ */
+async function reportOutcome(req: OpRequest, r: OpProgress, journal: boolean): Promise<void> {
+  const failed = r.failed ?? []
+  const notes = r.errors ?? []
+  if (!failed.length && !notes.length) return
+  // names under the folder the items came from (one folder: the usual case), else whole paths
+  const parents = new Set(req.sources.map((s) => (parentOf(s) ?? '').toLowerCase()))
+  const base = parents.size === 1 ? parentOf(req.sources[0]) : null
+  const retry = retryRequest(req, failed, uid())
+  const n = failed.length
+  const v = await modal({
+    title: n
+      ? req.kind === 'copy'
+        ? t('{n} 件の項目をコピーできませんでした', { n })
+        : t('{n} 件の項目を移動できませんでした', { n })
+      : t('一部の項目を処理できませんでした'),
+    wide: true,
+    body: (c) => {
+      if (n) {
+        c.append(
+          h(
+            'p',
+            'dialog-text',
+            retry
+              ? t('ほかの項目は処理しました。原因（使用中のファイル、空き容量、ネットワークなど）を取り除いてから［再試行］を押すと、失敗した項目だけをもう一度処理します。')
+              : t('ほかの項目は処理しました。次の項目は、そのままでは処理できません。')
+          )
+        )
+        const ul = h('ul', 'dialog-list failure-list')
+        for (const f of failed.slice(0, 12)) {
+          const li = h('li', 'failure-row')
+          li.title = f.src
+          li.append(h('span', 'failure-name', shownPath(f.src, base)), h('span', 'failure-reason', f.reason))
+          ul.append(li)
+        }
+        if (n > 12) ul.append(h('li', 'muted', t('…他 {n} 件', { n: n - 12 })))
+        c.append(ul)
+      }
+      if (notes.length) {
+        if (n) c.append(h('p', 'dialog-text failure-more', t('そのほか、次の項目はそのままでは処理していません:')))
+        const ul = h('ul', 'dialog-list')
+        for (const x of notes.slice(0, 8)) ul.append(h('li', '', x))
+        if (notes.length > 8) ul.append(h('li', 'muted', t('…他 {n} 件', { n: notes.length - 8 })))
+        c.append(ul)
+      }
+      if (r.verified)
+        c.append(
+          h(
+            'p',
+            'dialog-note',
+            t('処理したファイルのうち {n} 件は、読み直して元のファイルと一致しました。', { n: r.verified }) +
+              (r.verifyCached ? t('（補助プロセスが動いていないため、Windows のキャッシュを通して読みました）') : '')
+          )
+        )
+      // the list for a note or a support request: whole paths, one line each
+      const copy = h('button', 'btn-link', t('一覧をコピー'))
+      copy.addEventListener('click', () => {
+        void api.shell.copyText(failureText(failed, notes)).then(() => (copy.textContent = t('コピーしました')))
+      })
+      c.append(copy)
+    },
+    buttons: [...(retry ? [{ label: t('再試行'), value: 'retry', primary: true }] : []), { label: t('閉じる'), value: 'close', primary: !retry }]
+  })
+  if (v !== 'retry' || !retry) return
+  const title = req.kind === 'copy' ? t('コピーの再試行: {n} 項目', { n: retry.sources.length }) : t('移動の再試行: {n} 項目', { n: retry.sources.length })
+  const run = async (): Promise<boolean> => {
+    try {
+      const again = await runRequest(retry, title, journal)
+      return !again.error && !again.cancelled
+    } catch {
+      return false // (its toast said why)
+    }
+  }
+  await (req.kind === 'move' ? whileReleased(run, (ok) => ok) : run())
 }
 
 /** Wait for a main-side job that reports on `fs:progress` (archives) with a toast. */
@@ -241,7 +331,7 @@ export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destD
   const title = kind === 'copy' ? t('コピー: {n} 項目 → {dest}', { n: sources.length, dest }) : t('移動: {n} 項目 → {dest}', { n: sources.length, dest })
   const run = async (): Promise<boolean> => {
     try {
-      const result = await runRequest({ id: uid(), kind, sources, destDir, policy, binReplaced: settings.binReplaced }, title)
+      const result = await runRequest({ id: uid(), kind, sources, destDir, policy, binReplaced: settings.binReplaced, verify: settings.verifyCopies }, title)
       return !result.error && !result.cancelled
     } catch {
       return false

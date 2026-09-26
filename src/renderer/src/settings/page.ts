@@ -399,6 +399,15 @@ const sections: Section[] = [
           )
         }),
         card({
+          title: t('コピーしたファイルを検証する'),
+          desc: t('コピーや別のドライブへの移動のあと、書き込んだファイルを読み直して元のファイルと比べます（そのぶん時間がかかります）。一致しなかったファイルは失敗として報告し、再試行できます。移動では、一致を確かめてから元のファイルを消します'),
+          keywords: 'verify copy check compare integrity',
+          control: toggle(
+            (p) => p.verifyCopies,
+            (on) => update({ verifyCopies: on })
+          )
+        }),
+        card({
           title: t('シングルクリックで開く'),
           desc: t('クリックでフォルダーやファイルを開きます。選ぶときは Ctrl か Shift を押しながらクリック'),
           keywords: 'single click open',
@@ -474,7 +483,11 @@ const sections: Section[] = [
           t('Everything（voidtools）が動いていれば、サブフォルダーの検索にそのデータベースを使います。ドライブ全体でもすぐに見つかります')
         ],
         indexSearch: [t('Windows のインデックスで検索'), t('対象の場所はすぐに見つかり、ファイルの中身も検索できます。オフにすると毎回フォルダーをたどります')],
-        thumbnails: [t('サムネイル'), t('中／大アイコンで、画像や動画の縮小版を表示します。オフにするとアイコンだけ')]
+        thumbnails: [t('サムネイル'), t('中／大アイコンで、画像や動画の縮小版を表示します。オフにするとアイコンだけ')],
+        history: [
+          t('操作の履歴'),
+          t('コピー・移動・削除などの操作を 60 日分記録し、アプリを閉じた後でも一覧から元に戻せます（Ctrl+Shift+H）。フォルダーごとに、削除してごみ箱にある項目も一覧できます。オフにすると以後は記録しません（記録した分は残り、オンに戻すと使えます。消すときはオフにする前に履歴の「履歴を消去」で）')
+        ]
       }
       for (const k of FEATURE_KEYS) {
         const [title, desc] = FEATURES[k]

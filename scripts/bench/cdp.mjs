@@ -72,7 +72,9 @@ const KEYS = {
   Home: [36, 'Home'],
   End: [35, 'End'],
   PageDown: [34, 'PageDown'],
-  F5: [116, 'F5']
+  F2: [113, 'F2'],
+  F5: [116, 'F5'],
+  F6: [117, 'F6']
 }
 
 /** "Ctrl+L", "Enter", "Ctrl+Shift+F" … as keyDown + keyUp with the right code and modifiers. */

@@ -1275,6 +1275,224 @@ body.resizing * {
   color: var(--accent-text);
   font-size: 11px;
 }
+/* the report at the end of a copy / move: each item that failed, and why */
+.dialog-list.failure-list {
+  list-style: none;
+  padding-left: 0;
+  max-height: 240px;
+}
+.failure-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+  padding: 4px 0;
+}
+.failure-name {
+  color: var(--ink);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.failure-reason {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.dialog-text.failure-more {
+  margin-top: 12px;
+}
+.dialog-note {
+  margin: 12px 0 0;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+/* 操作の履歴 (history-panel.ts): a fixed size, the list scrolls between the tabs and the foot */
+.dialog.history {
+  width: min(780px, 94vw);
+  height: min(660px, calc(100vh - 32px));
+}
+.dialog.history .dialog-main {
+  flex: 1;
+  padding-bottom: 12px;
+}
+.dialog.history .dialog-main > .dialog-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  overflow: hidden;
+  margin-right: 0;
+  padding-right: 0;
+}
+.dialog.history .dialog-buttons {
+  padding: 16px 24px;
+}
+.dialog.history .dialog-buttons .btn {
+  flex: 0 0 auto;
+  min-width: 96px;
+  margin-left: auto;
+}
+.hist-head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.hist-tabs {
+  display: flex;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.hist-tab {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: var(--ink-2);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.hist-tab:hover:not(:disabled) {
+  background: var(--button-hover);
+}
+.hist-tab.on {
+  background: var(--button);
+  border-color: var(--button-line);
+  color: var(--ink);
+  font-weight: 600;
+}
+.hist-tab:disabled {
+  opacity: 0.45;
+}
+.hist-filter.input {
+  width: 200px;
+  flex: none;
+}
+.hist-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin-right: -12px;
+  padding-right: 12px;
+}
+.hist-group {
+  padding: 12px 8px 4px;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 600;
+}
+.hist-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+  gap: 12px;
+  align-items: center;
+  min-height: 44px;
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+.hist-row:hover {
+  background: var(--row-hover);
+}
+.hist-icon {
+  color: var(--ink-2);
+}
+.hist-main {
+  min-width: 0;
+}
+.hist-title,
+.hist-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hist-detail {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.hist-row.inactive .hist-title {
+  color: var(--ink-3);
+}
+.hist-time {
+  color: var(--ink-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.hist-acts {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 128px;
+}
+.hist-acts .btn {
+  flex: none;
+  height: 28px;
+}
+.hist-state {
+  color: var(--ink-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.hist-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--ink-2);
+}
+.hist-icon-btn:hover {
+  background: var(--button-hover);
+}
+.hist-empty {
+  padding: 32px 0;
+  color: var(--ink-3);
+  text-align: center;
+}
+.hist-foot {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  min-height: 28px;
+  padding-top: 8px;
+  font-size: 12px;
+}
+.hist-foot .btn-link {
+  margin: 0 0 0 auto;
+}
+.hist-check {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.hist-check input {
+  accent-color: var(--accent-fill);
+}
+.hist-where {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* a text button in a dialog's body (一覧をコピー) */
+.btn-link {
+  margin-top: 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.btn-link:hover {
+  text-decoration: underline;
+}
 .row .col-name {
   display: flex;
   align-items: center;

@@ -1,30 +1,52 @@
 import { t } from '@shared/i18n'
+import type { StatInfo } from '@shared/types'
 import { api } from './api'
 import { alert, confirm } from './dialog'
 import { baseName, isInsideOf, uid } from './format'
+import type { StepState } from './journal'
 import { batchLabelChanges, forgetLabels, setLabel, type LabelColor } from './labels'
-import { onOpCompleted, renameAll, runRequest, trashSilently } from './ops'
+import { onOpCompleted, renameAll, runRequest, trashSilently, unzipInto, zipPaths } from './ops'
+import { settings } from './state'
 
 /**
  * Undo journal (Ctrl+Z / Ctrl+Y). Entries describe what happened so it can be reversed:
  * moves go back, copies and creations go to the recycle bin, renames are renamed back, and what went to the recycle
  * bin comes back out of it (the helper finds each item there by where it came from and when it went, and has Windows
- * restore it — Explorer's Ctrl+Z after a delete).
+ * restore it — Explorer's Ctrl+Z after a delete). Every entry is plain data: 操作の履歴 (journal.ts) keeps it across
+ * sessions, and its panel undoes one from there.
  */
-/** `binned`: the file it replaced went to the recycle bin then (上書きした側をごみ箱へ): the undo brings it back */
-type Moved = Array<{ from: string; to: string; overwrote: boolean; merged?: boolean; partial?: boolean; binned?: { since: number; until: number } }>
-export type UndoEntry =
-  | { kind: 'move'; items: Moved; label: string }
-  | { kind: 'copy'; items: Moved; label: string }
-  | { kind: 'rename'; items: Array<{ from: string; to: string }>; label: string }
-  /** `at` / `size`: when it was made and its size then — a file changed since (edited, saved over) is not binned
-   *  without asking */
-  | { kind: 'create'; path: string; isDir: boolean; label: string; at?: number; size?: number; template?: string }
-  /** a zip made / a folder extracted: undo bins it, redo runs the archiver again (it may land on a new name; `fresh`
-   *  false: it went into a folder that was there by then — mixed with its files, it cannot be undone again) */
-  | { kind: 'archive'; path: string; isDir: boolean; label: string; again: () => Promise<{ path: string; fresh: boolean } | null> }
-  /** sent to the recycle bin between `since` and `until`; `labels`: the カラーラベル they (and what is inside them) had */
-  | { kind: 'trash'; paths: string[]; since: number; until?: number; labels: Array<[string, LabelColor]>; label: string }
+/** `binned`: the file it replaced went to the recycle bin then (上書きした側をごみ箱へ): the undo brings it back.
+ *  `after`: what arrived, as it was when the operation ended (the undo of a copy asks before binning what changed) */
+type Moved = Array<{
+  from: string
+  to: string
+  overwrote: boolean
+  merged?: boolean
+  partial?: boolean
+  binned?: { since: number; until: number }
+  after?: { size: number; mtime: number }
+}>
+/** how to make an archive / extract it again (a redo): the archiver runs again (it may land on a new name) */
+export type ArchiveRedo = { op: 'zip'; sources: string[]; dir: string; oneIsDir: boolean } | { op: 'unzip'; zip: string; destDir: string }
+/** every entry: its own id, when it was done, and what it is called in menus and toasts */
+type Common = { id: string; at: number; label: string }
+export type UndoEntry = Common &
+  (
+    | /** `verified`: files that were read back and matched (コピーの検証), said in the 元に戻す toast */
+    { kind: 'move'; items: Moved; verified?: number }
+    | { kind: 'copy'; items: Moved; verified?: number }
+    | { kind: 'rename'; items: Array<{ from: string; to: string }> }
+    /** `made` / `size`: when it was made and its size then — a file changed since (edited, saved over) is not binned
+     *  without asking */
+    | { kind: 'create'; path: string; isDir: boolean; made?: number; size?: number; template?: string }
+    /** a zip made / a folder extracted: undo bins it, redo runs the archiver again (`fresh` false: it went into a folder
+     *  that was there by then — mixed with its files, it cannot be undone again) */
+    | { kind: 'archive'; path: string; isDir: boolean; redo: ArchiveRedo }
+    /** sent to the recycle bin between `since` and `until`; `labels`: the カラーラベル they (and what is inside them) had */
+    | { kind: 'trash'; paths: string[]; since: number; until?: number; labels: Array<[string, LabelColor]> }
+  )
+/** An entry as a step makes it: the id and the time are given when it goes on. */
+export type NewUndo = UndoEntry extends infer E ? (E extends unknown ? Omit<E, 'id' | 'at'> : never) : never
 
 const LIMIT = 50
 const undoStack: UndoEntry[] = []
@@ -32,15 +54,26 @@ const redoStack: UndoEntry[] = []
 let busy = false
 
 const pushListeners = new Set<(e: UndoEntry) => void>()
-/** A step went on the journal (main.ts offers its 元に戻す for a moment). */
+/** A step went on the journal (main.ts offers its 元に戻す for a moment, and 操作の履歴 keeps it). */
 export function onUndoPushed(cb: (e: UndoEntry) => void): void {
   pushListeners.add(cb)
 }
-export function pushUndo(e: UndoEntry): void {
+const stepListeners = new Set<(e: UndoEntry, state: StepState) => void>()
+/** A step was undone, done again, or found gone (its items are not there any more): 操作の履歴 follows. */
+export function onUndoStepped(cb: (e: UndoEntry, state: StepState) => void): void {
+  stepListeners.add(cb)
+}
+function stepped(e: UndoEntry, state: StepState): void {
+  for (const cb of stepListeners) cb(e, state)
+}
+
+export function pushUndo(fresh: NewUndo): UndoEntry {
+  const e = { ...fresh, id: uid(), at: Date.now() } as UndoEntry
   undoStack.push(e)
   if (undoStack.length > LIMIT) undoStack.shift()
   redoStack.length = 0
   for (const cb of pushListeners) cb(e)
+  return e
 }
 /** `e` is what Ctrl+Z would undo now (nothing was done or undone since it went on) */
 export function isLatestUndo(e: UndoEntry): boolean {
@@ -51,6 +84,10 @@ export function undoLabel(): string | null {
 }
 export function redoLabel(): string | null {
   return redoStack[redoStack.length - 1]?.label ?? null
+}
+/** This session's entry of that id, while Ctrl+Z still has it (whole: the journal may keep a big one only in part). */
+export function liveEntry(id: string): UndoEntry | null {
+  return undoStack.find((e) => e.id === id) ?? null
 }
 
 // copy / move operations journal themselves through the completion bus
@@ -64,7 +101,8 @@ onOpCompleted((r) => {
       overwrote: x.overwrote,
       ...(x.merged ? { merged: true } : {}),
       ...(x.partial ? { partial: true } : {}),
-      ...(x.binned ? { binned: x.binned } : {})
+      ...(x.binned ? { binned: x.binned } : {}),
+      ...(x.after ? { after: x.after } : {})
     }))
   if (!items.length) return
   const label =
@@ -75,7 +113,7 @@ onOpCompleted((r) => {
       : r.kind === 'copy'
         ? t('コピー {n} 件', { n: items.length })
         : t('移動 {n} 件', { n: items.length })
-  pushUndo({ kind: r.kind, items, label })
+  pushUndo({ kind: r.kind, items, label, ...(r.progress.verified ? { verified: r.progress.verified } : {}) })
 })
 
 /**
@@ -83,18 +121,21 @@ onOpCompleted((r) => {
  * on its stack, so the next Ctrl+Z does not skip to an older, unrelated step. gone: the items are not there any
  * more (already reported); the entry is dropped.
  */
-type Outcome = 'done' | 'cancelled' | 'gone'
+export type Outcome = 'done' | 'cancelled' | 'gone'
 
 /** Reverse the latest entry. Resolves with the label on success, null when nothing was undone. */
 export async function undo(): Promise<string | null> {
-  return step(undoStack, redoStack, reverse)
+  const e = undoStack[undoStack.length - 1]
+  return (await step(undoStack, redoStack, reverse, 'undone')) === 'done' ? (e?.label ?? null) : null
 }
 
 export async function redo(): Promise<string | null> {
-  return step(redoStack, undoStack, forward)
+  const e = redoStack[redoStack.length - 1]
+  return (await step(redoStack, undoStack, forward, 'done')) === 'done' ? (e?.label ?? null) : null
 }
 
-async function step(from: UndoEntry[], to: UndoEntry[], run: (e: UndoEntry) => Promise<Outcome>): Promise<string | null> {
+/** null: another step is running, or there is none to take */
+async function step(from: UndoEntry[], to: UndoEntry[], run: (e: UndoEntry) => Promise<Outcome>, doneState: StepState): Promise<Outcome | null> {
   if (busy) return null
   const e = from.pop()
   if (!e) return null
@@ -106,10 +147,39 @@ async function step(from: UndoEntry[], to: UndoEntry[], run: (e: UndoEntry) => P
     })
     if (r === 'done') {
       to.push(e)
-      return e.label
+      stepped(e, doneState)
+    } else if (r === 'cancelled') from.push(e)
+    else stepped(e, 'gone')
+    return r
+  } finally {
+    busy = false
+  }
+}
+
+/**
+ * 操作の履歴: undo one step from the list — one of this session's (the latest is Ctrl+Z's own; another one leaves the
+ * stack out of turn), or an earlier session's as it was kept (`kept`). Resolves with what happened; null when another
+ * step is running. Whether later steps touched the same items is the panel's question, asked before this.
+ */
+export async function undoStep(id: string, kept: UndoEntry | null): Promise<Outcome | null> {
+  if (busy) return null
+  const at = undoStack.findIndex((e) => e.id === id)
+  if (at >= 0 && at === undoStack.length - 1) return step(undoStack, redoStack, reverse, 'undone')
+  const e = at >= 0 ? undoStack[at] : kept
+  if (!e) return null
+  busy = true
+  try {
+    const r = await reverse(e).catch(async (err: unknown) => {
+      await alert(t('処理できませんでした'), (err as Error).message)
+      return 'cancelled' as const
+    })
+    if (r !== 'cancelled') {
+      // out of turn: it leaves the stack (a redo of it would come after steps it did not come before)
+      const i = undoStack.indexOf(e)
+      if (i >= 0) undoStack.splice(i, 1)
+      stepped(e, r === 'done' ? 'undone' : 'gone')
     }
-    if (r === 'cancelled') from.push(e)
-    return null
+    return r
   } finally {
     busy = false
   }
@@ -134,9 +204,15 @@ async function missingOf(paths: string[]): Promise<Set<string>> {
   return new Set(paths.filter((_, i) => !flags[i]))
 }
 
+/** A file whose size or date moved on from what arrived, or a folder that had items added, removed or renamed at its
+ *  top since (its date moves then). FAT keeps dates to 2 seconds. */
+function changedSince(st: StatInfo, after: { size: number; mtime: number }): boolean {
+  return st.mtime > after.mtime + 2000 || (!st.isDir && st.size !== after.size)
+}
+
 /** Bin something this app created (a new folder / file / zip / extracted folder), asking first when a folder has
- *  content, or a new file was changed since it was made (`at`): the user may have put their own work in it since. */
-async function binCreated(path: string, isDir: boolean, mustAsk: boolean, at?: number, size = 0): Promise<Outcome> {
+ *  content, or a new file was changed since it was made (`made`): the user may have put their own work in it since. */
+async function binCreated(path: string, isDir: boolean, mustAsk: boolean, made?: number, size = 0): Promise<Outcome> {
   const st = await api.fs.stat(path)
   if (!st) {
     await alert(t('元に戻せませんでした'), t('作成した項目が見つかりません'))
@@ -147,7 +223,7 @@ async function binCreated(path: string, isDir: boolean, mustAsk: boolean, at?: n
     if (listing.entries.length && !(await confirm(t('フォルダーは空ではありません'), t('{name} の中身ごとごみ箱に移動しますか？', { name: baseName(path) }), t('ごみ箱へ'), true)))
       return 'cancelled'
   }
-  if (!isDir && at !== undefined && (st.size !== size || st.mtime > at + 2000)) {
+  if (!isDir && made !== undefined && (st.size !== size || st.mtime > made + 2000)) {
     if (!(await confirm(t('ファイルは作成後に変更されています'), t('{name} をごみ箱に移動しますか？', { name: baseName(path) }), t('ごみ箱へ'), true))) return 'cancelled'
   }
   return (await trashSilently([path])) ? 'done' : 'cancelled'
@@ -204,7 +280,7 @@ async function reverse(e: UndoEntry): Promise<Outcome> {
         return 'gone'
       }
       const r = await runRequest(
-        { id: uid(), kind: 'move', sources: live.map((i) => i.to), targets: live.map((i) => i.from), destDir: '', policy: 'skip' },
+        { id: uid(), kind: 'move', sources: live.map((i) => i.to), targets: live.map((i) => i.from), destDir: '', policy: 'skip', verify: settings.verifyCopies },
         t('元に戻す: {label}', { label: e.label }),
         false
       )
@@ -229,25 +305,41 @@ async function reverse(e: UndoEntry): Promise<Outcome> {
       // a copy that replaced a file whose old self went to the bin: the copy goes to the bin too, and the old one
       // comes back out of it (found by when it went in — not the copy that just followed it)
       const back = e.items.filter((i) => i.overwrote && i.binned && !i.merged)
-      const fresh = e.items.filter((i) => !i.overwrote).map((i) => i.to)
+      const fresh = e.items.filter((i) => !i.overwrote)
       const skipped = e.items.length - fresh.length - back.length
-      const missing = await missingOf([...fresh, ...back.map((i) => i.to)])
-      const live = fresh.filter((p) => !missing.has(p))
-      const liveBack = back.filter((i) => !missing.has(i.to))
+      const stats = await Promise.all([...fresh, ...back].map((i) => api.fs.stat(i.to)))
+      const found = [...fresh, ...back].map((i, k) => ({ i, st: stats[k] })).filter((x): x is { i: (typeof fresh)[number]; st: StatInfo } => !!x.st)
+      const live = found.filter((x) => !x.i.overwrote)
+      const liveBack = found.filter((x) => x.i.overwrote)
       if (!live.length && !liveBack.length && !skipped) {
         await alert(t('元に戻せませんでした'), t('コピーしたファイルが見つかりません'))
         return 'gone'
       }
-      if (!(await trashSilently([...live, ...liveBack.map((i) => i.to)]))) return 'cancelled'
+      // changed since it arrived (edited, saved over, things put in it): asked first — undoing yesterday's copy must not
+      // take the work done in it since along to the bin
+      const changed = found.filter((x) => x.i.after && changedSince(x.st, x.i.after))
+      if (
+        changed.length &&
+        !(await confirm(
+          t('コピーの後に変更されています'),
+          changed.length === 1
+            ? t('{name} はコピーした後に変更されています。ごみ箱に移動しますか？', { name: baseName(changed[0].i.to) })
+            : t('{n} 個の項目はコピーした後に変更されています。ごみ箱に移動しますか？', { n: changed.length }),
+          t('ごみ箱へ'),
+          true
+        ))
+      )
+        return 'cancelled'
+      if (!(await trashSilently([...live, ...liveBack].map((x) => x.i.to)))) return 'cancelled'
       const notes: string[] = []
-      const lost = await restoreReplaced(liveBack)
+      const lost = await restoreReplaced(liveBack.map((x) => x.i))
       if (lost) notes.push(lost)
       if (skipped) notes.push(t('上書きでコピーした {n} 件は元のファイルに戻せないため残しました', { n: skipped }))
       if (notes.length) void alert(t('元に戻しました'), notes.join('\n'))
       return 'done'
     }
     case 'create':
-      return binCreated(e.path, e.isDir, true, e.at, e.size)
+      return binCreated(e.path, e.isDir, true, e.made, e.size)
     case 'archive':
       return binCreated(e.path, e.isDir, true)
     case 'trash':
@@ -290,7 +382,7 @@ async function forward(e: UndoEntry): Promise<Outcome> {
       const items = e.items.filter((i) => !i.merged && !i.partial)
       if (!items.length) return 'gone'
       const r = await runRequest(
-        { id: uid(), kind: e.kind, sources: items.map((i) => i.from), targets: items.map((i) => i.to), destDir: '', policy: 'skip' },
+        { id: uid(), kind: e.kind, sources: items.map((i) => i.from), targets: items.map((i) => i.to), destDir: '', policy: 'skip', verify: settings.verifyCopies },
         t('やり直す: {label}', { label: e.label }),
         false
       )
@@ -301,6 +393,12 @@ async function forward(e: UndoEntry): Promise<Outcome> {
       if (skipped.size) {
         e.items = e.items.filter((i) => i.merged || i.partial || !skipped.has(i.from.toLowerCase()))
         void alert(t('やり直しました'), t('同じ名前の項目が既にあるため {n} 件はやり直していません', { n: skipped.size }))
+      }
+      // what arrived this time (the undo's question about changes compares with this)
+      const after = new Map((r.results ?? []).filter((x) => !x.skipped && x.after).map((x) => [x.dest.toLowerCase(), x.after!]))
+      for (const i of e.items) {
+        const a = after.get(i.to.toLowerCase())
+        if (a) i.after = a
       }
       return e.items.some((i) => !i.merged && !i.partial) ? 'done' : 'gone'
     }
@@ -321,7 +419,7 @@ async function forward(e: UndoEntry): Promise<Outcome> {
         else if (e.template) await api.fs.createFromTemplate(e.template, e.path)
         else await api.fs.createFile(e.path)
         if (!e.isDir) {
-          e.at = Date.now()
+          e.made = Date.now()
           e.size = (await api.fs.stat(e.path))?.size ?? 0
         }
         return 'done'
@@ -332,7 +430,11 @@ async function forward(e: UndoEntry): Promise<Outcome> {
     }
     case 'archive': {
       // an empty file / folder under the archive's name would look like the real thing: run the archiver again
-      const out = await e.again()
+      const r = e.redo
+      const out =
+        r.op === 'zip'
+          ? await zipPaths(r.sources, r.dir, r.oneIsDir).then((p) => (p ? { path: p, fresh: true } : null)) // (never over another)
+          : await unzipInto(r.zip, r.destDir).then((x) => (x ? { path: x.folder, fresh: x.fresh } : null))
       if (!out) return 'cancelled'
       if (!out.fresh) return 'gone' // done, but into what was there: binning it would take those files along
       e.path = out.path

@@ -28,7 +28,21 @@ export type FeatureKey =
   | 'everything'
   | 'indexSearch'
   | 'thumbnails'
-export const FEATURE_KEYS: FeatureKey[] = ['quickLook', 'palette', 'labels', 'workspaces', 'tray', 'syncNav', 'usage', 'flat', 'everything', 'indexSearch', 'thumbnails']
+  | 'history'
+export const FEATURE_KEYS: FeatureKey[] = [
+  'quickLook',
+  'palette',
+  'labels',
+  'workspaces',
+  'tray',
+  'syncNav',
+  'usage',
+  'flat',
+  'everything',
+  'indexSearch',
+  'thumbnails',
+  'history'
+]
 
 export interface Prefs {
   // 全般
@@ -58,6 +72,9 @@ export interface Prefs {
   confirmTrash: boolean
   /** a file a copy / move replaces goes to the recycle bin (on a fixed disk), and the undo brings it back */
   binReplaced: boolean
+  /** コピーの検証: each file copied is read back and compared with its original (fsops.ts); a moved file's original
+   *  goes only after that */
+  verifyCopies: boolean
   /** one click opens (Explorer's 「シングルクリックで開く」) */
   singleClick: boolean
   /** double-clicking the empty part of the list goes up a folder */
@@ -93,6 +110,7 @@ export const DEFAULT_PREFS: Prefs = {
   checkboxes: false,
   confirmTrash: true,
   binReplaced: true,
+  verifyCopies: false,
   singleClick: false,
   dblClickUp: false,
   backspaceUp: false,
@@ -138,6 +156,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
     checkboxes: bool(s['checkboxes'], d.checkboxes),
     confirmTrash: bool(s['confirmTrash'], d.confirmTrash),
     binReplaced: bool(s['binReplaced'], d.binReplaced),
+    verifyCopies: bool(s['verifyCopies'], d.verifyCopies),
     singleClick: bool(s['singleClick'], d.singleClick),
     dblClickUp: bool(s['dblClickUp'], d.dblClickUp),
     backspaceUp: bool(s['backspaceUp'], d.backspaceUp),

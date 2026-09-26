@@ -51,7 +51,8 @@ scripts/build-native.mjs 補助プロセスのビルド（npm run dev / build / 
 src/main/      メインプロセス（IPC ハンドラ）
   shellhost.ts 補助プロセスの起動・要求・異常時のフォールバック判定
   listing.ts   一覧取得（補助プロセス、失敗時は readdir + stat + attrib.exe）・ドライブ・クイックアクセス・最近使ったファイル
-  fsops.ts     コピー／移動／削除／監視、キャンセル可能なジョブ登録
+  fsops.ts     コピー／移動／削除／監視、キャンセル可能なジョブ登録、失敗の記録と検証（filetools.ts: 比較・空フォルダーの片付け）
+  netguard.ts  ほかの PC のパスへの呼び出し（サーバーごとの同時数・期限・応答しないサーバーを休ませる）
   archive.ts   zip 圧縮・展開（yazl / yauzl。tar.exe は範囲外の名前で落ちるため使わない）
   sevenzip.ts  zip 以外の展開（7-Zip の WebAssembly 版を sevenzip-worker.ts のスレッドで実行）
   dirsize.ts   フォルダーサイズ集計
@@ -66,8 +67,9 @@ src/renderer/  UI（フレームワーク不使用の TypeScript）
   sidebar.ts   お気に入り・クイックアクセス・最近のフォルダー・ドライブ
   tray.ts      仮置き
   preview.ts   プレビューパネル（markdown.ts で Markdown を描画）
-  ops.ts       ファイル操作の進行管理（衝突ダイアログ・進捗・完了通知）
+  ops.ts       ファイル操作の進行管理（衝突ダイアログ・進捗・完了通知・失敗の報告と再試行＝opreport.ts）
   undo.ts      元に戻す／やり直す
+  journal.ts   操作の履歴の保存（前のセッションの分も）。history-panel.ts がその一覧と「このフォルダーで削除した項目」
   settings-dialog.ts / rename-dialog.ts / dirsize.ts / thumbs.ts / dialog.ts / menu.ts / icons.ts / format.ts / state.ts
 src/shared/    型定義（IPC の契約）
 design/        旧デザイン（Claude Design「新UI」）の記録。現在の見た目の基準は Windows 11 のエクスプローラー

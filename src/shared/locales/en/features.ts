@@ -314,16 +314,67 @@ export const features: Record<string, Phrase> = {
   '{n} 個の項目を移動しました': (v) => `Moved ${plural(v['n'] ?? '', 'item')}`,
   '{name} をコピーしました': (v) => `Copied ${v['name']}`,
   '{n} 個の項目をコピーしました': (v) => `Copied ${plural(v['n'] ?? '', 'item')}`,
+  '{name} を移動しました（検証済み）': (v) => `Moved ${v['name']} (verified)`,
+  '{n} 個の項目を移動しました（検証済み）': (v) => `Moved ${plural(v['n'] ?? '', 'item')} (verified)`,
+  '{name} をコピーしました（検証済み）': (v) => `Copied ${v['name']} (verified)`,
+  '{n} 個の項目をコピーしました（検証済み）': (v) => `Copied ${plural(v['n'] ?? '', 'item')} (verified)`,
   '{n} 個の項目の名前を変更しました': (v) => `Renamed ${plural(v['n'] ?? '', 'item')}`,
   '上書きされていた元のファイルのうち {n} 件は、ごみ箱から戻せませんでした': (v) =>
     `${plural(v['n'] ?? '', 'replaced file')} could not come back from the Recycle Bin`,
   途中までしか移動できなかったフォルダーは元に戻せません: "A folder that was moved only in part can't be moved back",
   '途中までしか移動できなかった {n} 件は移動先に残しました': (v) => `${plural(v['n'] ?? '', 'folder')} moved only in part stayed where they went`,
   '名前を変更した項目のうち {n} 件が見つかりません': (v) => `${plural(v['n'] ?? '', 'renamed item')} cannot be found`,
+  コピーの後に変更されています: 'Changed since it was copied',
+  '{name} はコピーした後に変更されています。ごみ箱に移動しますか？': '{name} was changed after it was copied. Move it to the Recycle Bin anyway?',
+  '{n} 個の項目はコピーした後に変更されています。ごみ箱に移動しますか？': (v) =>
+    `${plural(v['n'] ?? '', 'item')} changed after they were copied. Move them to the Recycle Bin anyway?`,
+
+  // 操作の履歴 (history-panel.ts) and its way in
+  操作の履歴: 'Activity history',
+  '操作の履歴…': 'Activity history…',
+  このフォルダーで削除した項目: 'Deleted from this folder',
+  'このフォルダーで削除した項目…': 'Deleted from this folder…',
+  '操作の履歴（アプリを閉じる前の操作も、一覧から元に戻す。このフォルダーで削除した項目）':
+    'Activity history (undo from the list, also what was done before the app was closed; items deleted from this folder)',
+  '名前の変更: {from} → {to}': 'Rename: {from} → {to}',
+  すべての操作: 'All activity',
+  フォルダーを開いているときに使えます: 'Available while a folder is open',
+  あとの操作が同じ項目を変えています: 'Later activity changed the same items',
+  '先に、次の操作を新しい方から元に戻すことをお勧めします。\n\n{list}\n\nこのまま元に戻しますか？':
+    'It is best to undo these first, newest first:\n\n{list}\n\nUndo this one anyway?',
+  'ほかの処理が終わってから、もう一度お試しください': 'Try again once the other operation has finished',
+  '大きすぎるため一部だけ記録（ここからは戻せません）': "Too large to keep whole (can't be undone from here)",
+  一致する操作はありません: 'No matching activity',
+  まだ記録された操作はありません: 'Nothing recorded yet',
+  履歴を消去: 'Clear history',
+  '記録された操作の一覧を消去します。ファイルは変わりません（このセッションの操作は、これまでどおり Ctrl+Z で元に戻せます）。':
+    "Clears the list of recorded activity. Your files don't change (what you did in this session can still be undone with Ctrl+Z).",
+  消去: 'Clear',
+  '{n} 件（{days} 日分まで記録します）': (v) => `${plural(v['n'] ?? '', 'entry', 'entries')} (up to ${v['days']} days are kept)`,
+  元の場所に同じ名前の項目があります: 'An item with the same name is at the original location',
+  ごみ箱から戻せませんでした: "Couldn't restore it from the Recycle Bin",
+  サブフォルダーの中の項目も含める: 'Include items from subfolders',
+  'ごみ箱を読んでいます…': 'Reading the Recycle Bin…',
+  一致する項目はありません: 'No matching items',
+  'このフォルダーから削除して、ごみ箱に残っている項目はありません': 'Nothing deleted from this folder is in the Recycle Bin',
 
   // copying and moving: room, file systems, the whole operation stopping
   コピーできませんでした: "Couldn't copy",
   移動できませんでした: "Couldn't move",
+  // …and the report at its end: what failed, and a retry
+  '{n} 件の項目をコピーできませんでした': (v) => `Couldn't copy ${plural(v['n'] ?? '', 'item')}`,
+  '{n} 件の項目を移動できませんでした': (v) => `Couldn't move ${plural(v['n'] ?? '', 'item')}`,
+  'ほかの項目は処理しました。原因（使用中のファイル、空き容量、ネットワークなど）を取り除いてから［再試行］を押すと、失敗した項目だけをもう一度処理します。':
+    'Everything else went through. Once the cause is gone (a file in use, free space, the network…), Try again sends only the items that failed.',
+  'ほかの項目は処理しました。次の項目は、そのままでは処理できません。': "Everything else went through. These items can't be handled as they are.",
+  'そのほか、次の項目はそのままでは処理していません:': 'Also, these items were left as they were:',
+  '処理したファイルのうち {n} 件は、読み直して元のファイルと一致しました。': (v) => `Read back and matched the original: ${plural(v['n'] ?? '', 'file')}.`,
+  '（補助プロセスが動いていないため、Windows のキャッシュを通して読みました）': " (read through the Windows cache: the helper process isn't running)",
+  一覧をコピー: 'Copy the list',
+  コピーしました: 'Copied',
+  再試行: 'Try again',
+  'コピーの再試行: {n} 項目': (v) => `Copy again: ${plural(v['n'] ?? '', 'item')}`,
+  '移動の再試行: {n} 項目': (v) => `Move again: ${plural(v['n'] ?? '', 'item')}`,
   'コピー先の空き容量が足りません（必要: {need}、空き: {free}）': 'Not enough free space at the destination (needed: {need}, free: {free})',
   'ファイルが大きすぎて、コピー先のファイル システム ({fs}) に置けません（上限 4 GB）': 'Too large for the destination’s file system ({fs}: 4 GB at most)',
   'ディスクの空き容量が足りません（上書きでは、新しいファイルが書き終わるまで古いファイルも残すため、両方の容量が要ります）':

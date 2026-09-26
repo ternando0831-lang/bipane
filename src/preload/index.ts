@@ -38,6 +38,7 @@ const api: ExploreApi = {
     rename: (a, b) => invoke('fs:rename', a, b),
     trash: (ps) => invoke('fs:trash', ps),
     restoreTrash: (items) => invoke('fs:restoreTrash', items),
+    trashList: (folder, max) => invoke('fs:trashList', folder, max),
     remove: (ps) => invoke('fs:remove', ps),
     checkConflicts: (s, d) => invoke('fs:checkConflicts', s, d),
     cloud: (ps) => invoke('fs:cloud', ps),

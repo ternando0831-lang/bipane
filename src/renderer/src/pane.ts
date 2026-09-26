@@ -126,6 +126,8 @@ export interface PaneHost {
   resumePreview(): void
   undo(): void
   redo(): void
+  /** 操作の履歴, at its list of steps or at what was deleted from this pane's folder */
+  openHistory(page: 'steps' | 'deleted'): void
   /** the shared column layout changed (visibility / widths): every pane re-renders */
   columnsChanged(): void
   /** a real folder was opened (for 最近のフォルダー) */
@@ -2250,7 +2252,7 @@ export class PaneView {
       else await api.fs.createFile(path)
       // made from a template it is not empty: an undo compares with what it was now (edited since → ask first)
       const st = await api.fs.stat(path)
-      pushUndo({ kind: 'create', path, isDir: false, label: t('新しいファイル: {name}', { name }), at: Date.now(), size: st?.size ?? 0, template: type?.ext })
+      pushUndo({ kind: 'create', path, isDir: false, label: t('新しいファイル: {name}', { name }), made: Date.now(), size: st?.size ?? 0, template: type?.ext })
       if (this.tab.path === dir) {
         await this.refresh(false)
         this.focusName(name)
@@ -2529,7 +2531,7 @@ export class PaneView {
       path: out,
       isDir: false,
       label: t('圧縮: {name}', { name: baseName(out) }),
-      again: () => zipPaths(paths, dir, oneIsDir).then((p) => (p ? { path: p, fresh: true } : null)) // (never over another)
+      redo: { op: 'zip', sources: paths, dir, oneIsDir }
     })
     await this.afterOp(tab, dir, () => this.focusPath(out))
   }
@@ -2557,7 +2559,7 @@ export class PaneView {
         path: r.folder,
         isDir: true,
         label: t('展開: {name}', { name: baseName(e.path) }),
-        again: () => unzipInto(e.path, dest).then((x) => (x ? { path: x.folder, fresh: x.fresh } : null))
+        redo: { op: 'unzip', zip: e.path, destDir: dest }
       })
     await target.afterOp(targetTab, dest, () => target.focusPath(r.folder))
   }
@@ -3125,6 +3127,12 @@ export class PaneView {
         { separator: true },
         { label: u ? t('元に戻す: {label}', { label: u }) : t('元に戻す'), icon: G.undo, shortcut: keyLabel('undo', 'Ctrl+Z'), disabled: !u, action: () => this.host.undo() },
         { label: r ? t('やり直す: {label}', { label: r }) : t('やり直す'), icon: G.redo, shortcut: keyLabel('redo', 'Ctrl+Y'), disabled: !r, action: () => this.host.redo() },
+        ...(feature('history')
+          ? [
+              { label: t('操作の履歴…'), icon: G.history, shortcut: keyLabel('history', 'Ctrl+Shift+H'), action: () => this.host.openHistory('steps') },
+              { label: t('このフォルダーで削除した項目…'), icon: G.delete, action: () => this.host.openHistory('deleted') }
+            ]
+          : []),
         { separator: true },
         { label: t('最新の情報に更新'), icon: G.refresh, shortcut: keyLabel('refresh', 'F5'), action: () => void this.refresh() },
         { label: t('隠しファイル'), icon: G.hidden, checked: settings.showHidden, shortcut: keyLabel('hidden', 'Ctrl+H'), action: () => this.host.setShowHidden(!settings.showHidden) },

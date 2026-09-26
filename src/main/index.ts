@@ -26,7 +26,7 @@ import {
   writingJobs
 } from './fsops'
 import { archiveSources, archiveStat, archiveSubdirs, clipFolder, dropTrees, listArchive, stageArchiveItems, sweepTemp, takeOutToOpen } from './archivefs'
-import { createFromTemplate, hashFile, newFileTypes, photoDates, photoDatesCancel, restoreTrash } from './fileextras'
+import { createFromTemplate, hashFile, newFileTypes, photoDates, photoDatesCancel, restoreTrash, trashList } from './fileextras'
 import { cancelSearch, everythingStatus, startSearch } from './search'
 import { LIST_DEADLINE_MS, NetDownError, netCall, noteDrives, serverDown } from './netguard'
 import { cancelThumbs, getIconDataUrl, getThumb } from './icons'
@@ -578,6 +578,7 @@ function registerIpc(): void {
   )
   ipc.handle('fs:trash', wrap((paths: string[]) => trashPaths(paths)))
   ipc.handle('fs:restoreTrash', wrap((items: Array<{ path: string; since: number; until?: number }>) => restoreTrash(items)))
+  ipc.handle('fs:trashList', wrap((folder: string, max: number) => trashList(folder, max)))
   ipc.handle('fs:remove', wrap((paths: string[]) => removePaths(paths)))
   ipc.handle('fs:checkConflicts', wrap((s: string[], d: string) => checkConflicts(s, d, archiveStat)))
   ipc.handle('fs:cloud', wrap((ps: string[]) => cloudStates(Array.isArray(ps) ? ps.filter((p) => typeof p === 'string') : [])))

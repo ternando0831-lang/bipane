@@ -201,6 +201,7 @@ namespace ShellHost {
       // parent is gone. A copy stops here (with nobody to take its file over it would only hold both files open and
       // leave a finished `.part` behind); what a shell menu put on the clipboard is handed over (it lives in this process)
       CopyOp.CancelAll();
+      VerifyOp.CancelAll();
       FlushClipboardNow();
       // then let what the user started here finish: a property sheet, the recycle bin, Open with, a verb
       var until = DateTime.UtcNow.AddHours(1);
@@ -293,7 +294,10 @@ namespace ShellHost {
         case "winERepair": OnPool(id, delegate { return WinE.Repair(a.Str("command")); }); break;
         case "copyFile": CopyOp.Start(id, a.Str("src"), a.Str("dst"), a.Bool("overwrite")); break;
         case "copyCancel": CopyOp.Cancel(a.Long("target")); Reply(id, "null"); break;
+        case "verifyFile": VerifyOp.Start(id, a.Str("src"), a.Str("dst")); break;
+        case "verifyCancel": VerifyOp.Cancel(a.Long("target")); Reply(id, "null"); break;
         case "restoreTrash": OnOwnSta(id, delegate { return TrashRestore.Restore(a.Objs("items"), Hwnd(a)); }); break;
+        case "trashList": OnPool(id, delegate { return TrashList.List(a.Str("folder"), a.Int("max", 1000)); }); break;
         case "whoLocks": OnPool(id, delegate { return WhoLocks.Find(a.Strs("paths")); }); break;
         case "shellNewList": OnPool(id, delegate { return ShellNew.List(); }); break;
         case "shellNewCreate": OnPool(id, delegate { return ShellNew.Create(a.Str("ext"), a.Str("path")); }); break;

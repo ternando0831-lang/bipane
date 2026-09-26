@@ -96,6 +96,15 @@ export interface RestoreResult {
   failed: string[]
 }
 
+/** An item in the recycle bin, from the bin's own record of it: where it was, when it went, how big it was. */
+export interface TrashItem {
+  path: string
+  /** when it was deleted (ms) */
+  deleted: number
+  size: number
+  isDir: boolean
+}
+
 /** A kind of file Explorer's 「新規作成」 offers (Windows' ShellNew registrations). */
 export interface NewFileType {
   ext: string
@@ -116,6 +125,26 @@ export interface OpRequest {
   /** 上書きした側をごみ箱へ (設定 → 操作): a file this replaces goes to the recycle bin (on a fixed disk; elsewhere
    *  there is no bin to keep it) */
   binReplaced?: boolean
+  /** コピーの検証 (設定 → 操作): each file copied is read back and compared with its original before it counts — and
+   *  before a file moved to another drive leaves its original place */
+  verify?: boolean
+  /** a retry of a move's failed items: the folders they were in (the move's own items) go once they are empty, as the
+   *  move would have left them */
+  pruneEmpty?: string[]
+}
+
+/** One item a copy / move could not handle while the rest went on: what, where to, and why — enough to send it again. */
+export interface OpFailure {
+  src: string
+  dest: string
+  reason: string
+  /** worth trying again (in use, no room, a network that dropped, a copy that did not match); false: it would fail the
+   *  same way (a folder into itself, a name taken by another kind of item, too big for the file system) */
+  retry: boolean
+  /** copied, but read back it was not the same as the original (コピーの検証): the copy was removed */
+  mismatch?: boolean
+  /** the operation's own item it is inside (a file in a folder being moved): that folder goes once a retry emptied it */
+  top?: string
 }
 
 /** What actually happened to one source. `dest` is the final path (after rename-on-conflict). */
@@ -130,6 +159,8 @@ export interface OpResultItem {
   partial?: boolean
   /** the file it replaced went to the recycle bin in this window (the undo takes it back out) */
   binned?: { since: number; until: number }
+  /** what arrived, as it was when the operation ended: the undo of a copy asks before it bins what was changed since */
+  after?: { size: number; mtime: number }
 }
 
 export interface OpProgress {
@@ -140,13 +171,20 @@ export interface OpProgress {
   finished: boolean
   /** Fatal error: nothing (more) was attempted. */
   error?: string
-  /** Per-item failures; the rest of the operation continued. */
+  /** Items not handled as they were, one message each (a link left out; for archives, every item that failed); the
+   *  rest of the operation continued. A copy / move's failures are in `failed`. */
   errors?: string[]
+  /** copy / move: the items that failed, each with where it was going (a retry sends them again) */
+  failed?: OpFailure[]
   cancelled?: boolean
   results?: OpResultItem[]
   /** copy / move: bytes so far and in all (a single big file moves the bar too); absent for archives */
   bytesDone?: number
   bytesTotal?: number
+  /** コピーの検証: files read back that matched their originals */
+  verified?: number
+  /** …read through Windows' cache (the helper was not running): what the disk holds was not read itself */
+  verifyCached?: boolean
 }
 
 export interface SearchRequest {
@@ -381,6 +419,9 @@ export interface ExploreApi {
     trash(paths: string[]): Promise<boolean>
     /** Undo of `trash`: put these back from the recycle bin (`since` = when they were sent there, ms) */
     restoreTrash(items: Array<{ path: string; since: number; until?: number }>): Promise<RestoreResult>
+    /** このフォルダーで削除した項目: what the recycle bin holds from `folder` and below it, newest first (at most `max`);
+     *  none on a drive without a bin (a USB stick, a network drive) */
+    trashList(folder: string, max: number): Promise<TrashItem[]>
     remove(paths: string[]): Promise<void>
     checkConflicts(sources: string[], destDir: string): Promise<ConflictInfo[]>
     /** Online-only (1) or not (0) for each path, from its attributes alone (reads nothing); at most 2000 */

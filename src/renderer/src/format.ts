@@ -239,6 +239,12 @@ export function isInsideOf(child: string, parent: string): boolean {
   return c.startsWith(root)
 }
 
+/** A path in `folder`: directly in it, or (`deep`) anywhere below it. The folder itself is not in itself. */
+export function underFolder(p: string, folder: string, deep: boolean): boolean {
+  if (isSamePath(p, folder)) return false
+  return deep ? isInsideOf(p, folder) : isSamePath(parentOf(p) ?? '', folder)
+}
+
 /** True when every path already lives directly in `dest` — the silent "nothing to do" case of transferProblem,
  *  broken out so callers can tell it apart from a real problem without comparing translated message text. */
 export function isSameFolderTransfer(paths: string[], dest: string): boolean {

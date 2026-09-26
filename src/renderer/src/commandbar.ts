@@ -17,6 +17,7 @@ export interface CommandHost {
   previewVisible(): boolean
   togglePreview(): void
   openSettings(): void
+  openHistory(page: 'steps' | 'deleted'): void
 }
 
 const VIEW_ICON = { details: G.details, list: G.list, icons: G.icons, large: G.large } as const
@@ -106,6 +107,13 @@ export class CommandBar {
         { label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: keyLabel('size', 'Alt+S'), disabled: !sel.length || ro, action: () => pane.computeSelectedSizes() },
         { label: t('ターミナルで開く'), icon: G.terminal, shortcut: keyLabel('terminal', 'Ctrl+`'), disabled: home || ro, action: () => void api.shell.openTerminal(pane.tab.path) },
         ...(apps.code ? [{ label: t('{app} で開く', { app: apps.code }), icon: G.code, disabled: home || ro, action: () => openInCode(pane.tab.path) }] : []),
+        ...(feature('history')
+          ? [
+              { separator: true },
+              { label: t('操作の履歴…'), icon: G.history, shortcut: keyLabel('history', 'Ctrl+Shift+H'), action: () => host.openHistory('steps') },
+              { label: t('このフォルダーで削除した項目…'), icon: G.delete, disabled: home || ro, action: () => host.openHistory('deleted') }
+            ]
+          : []),
         { separator: true },
         { label: t('プロパティ'), icon: G.properties, shortcut: keyLabel('properties', 'Alt+Enter'), disabled: home, action: () => pane.showProperties() },
         { label: t('設定'), icon: G.settings, shortcut: keyLabel('settings', 'Ctrl+,'), action: () => host.openSettings() }

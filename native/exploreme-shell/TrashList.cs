@@ -1,0 +1,46 @@
+// このフォルダーで削除した項目: the recycle bin's items that came from one folder (or below it), read straight from the
+// bin of that folder's drive for this user — $Recycle.Bin\<SID>\$I… (TrashRestore.ReadInfo: where it was, when it went,
+// how big it was) — not through the shell's view of the bin, which walks every item of every drive (slow in a big bin).
+// Whether an item was a folder is not in its $I record: the $R next to it (the item itself) says.
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+namespace ShellHost {
+  static class TrashList {
+    sealed class Item { public string Path; public double Deleted; public long Size; public bool IsDir; }
+
+    /// <summary>[{path, deleted, size, isDir}], newest first, at most `max`; [] for a drive with no bin of this user's.</summary>
+    public static string List(string folder, int max) {
+      string key = TrashRestore.Norm(folder);
+      if (key.Length < 3 || key[1] != ':' || key[2] != '\\') return "[]";
+      string dir = key.Substring(0, 3) + "$Recycle.Bin\\" + System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+      string prefix = key.EndsWith("\\") ? key : key + "\\";
+      var found = new List<Item>();
+      WIN32_FIND_DATAW fd;
+      IntPtr h = Win.FindFirstFileExW(Listing.LongPath(dir + "\\$I*"), 1, out fd, 0, IntPtr.Zero, 0);
+      if (h == new IntPtr(-1)) return "[]";
+      try {
+        do {
+          if ((fd.dwFileAttributes & Win.FILE_ATTRIBUTE_DIRECTORY) != 0 || fd.cFileName.Length < 3) continue;
+          string original;
+          double deleted;
+          long size;
+          if (!TrashRestore.ReadInfo(dir + "\\" + fd.cFileName, out original, out deleted, out size)) continue;
+          string o = TrashRestore.Norm(original);
+          if (o.Length <= prefix.Length || !o.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+          uint attrs = Win.GetFileAttributesW(Listing.LongPath(dir + "\\$R" + fd.cFileName.Substring(2)));
+          if (attrs == Win.INVALID_ATTRIBUTES) continue; // its content is gone (restored, or the bin emptied part-way)
+          found.Add(new Item { Path = original, Deleted = deleted, Size = size, IsDir = (attrs & Win.FILE_ATTRIBUTE_DIRECTORY) != 0 });
+        } while (Win.FindNextFileW(h, out fd));
+      } finally {
+        Win.FindClose(h);
+      }
+      found.Sort(delegate (Item a, Item b) { return b.Deleted.CompareTo(a.Deleted); });
+      if (max > 0 && found.Count > max) found.RemoveRange(max, found.Count - max);
+      return J.Arr(found.ConvertAll(delegate (Item i) {
+        return J.Obj("path", J.Q(i.Path), "deleted", J.N(Math.Floor(i.Deleted)), "size", J.N(i.Size), "isDir", J.B(i.IsDir));
+      }));
+    }
+  }
+}

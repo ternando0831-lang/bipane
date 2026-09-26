@@ -72,6 +72,11 @@ export const settings: Record<string, Phrase> = {
   上書きしたファイルをごみ箱に移す: 'Move replaced files to the Recycle Bin',
   'コピーや移動で置き換えた元のファイルを、ごみ箱から戻せるようにします（「元に戻す」でも戻ります）。USB メモリやネットワーク上のフォルダーにはごみ箱がないため対象外です':
     'A file replaced by a copy or move can come back from the Recycle Bin (Undo brings it back too). Not on USB drives or network folders: they have no Recycle Bin',
+  コピーしたファイルを検証する: 'Verify copied files',
+  'コピー・移動・削除などの操作を 60 日分記録し、アプリを閉じた後でも一覧から元に戻せます（Ctrl+Shift+H）。フォルダーごとに、削除してごみ箱にある項目も一覧できます。オフにすると以後は記録しません（記録した分は残り、オンに戻すと使えます。消すときはオフにする前に履歴の「履歴を消去」で）':
+    'Keeps 60 days of copies, moves, deletes and more, to undo from a list even after the app was closed (Ctrl+Shift+H). Also lists, folder by folder, what was deleted and is still in the Recycle Bin. Off: nothing more is recorded (what was kept stays, for when it is on again; to remove it, use Clear history in the list before turning this off)',
+  'コピーや別のドライブへの移動のあと、書き込んだファイルを読み直して元のファイルと比べます（そのぶん時間がかかります）。一致しなかったファイルは失敗として報告し、再試行できます。移動では、一致を確かめてから元のファイルを消します':
+    'After a copy, or a move to another drive, each file written is read back and compared with its original (this takes longer). A file that does not match is reported as failed and can be tried again. A move removes the original only once its copy matched',
   シングルクリックで開く: 'Open items with a single click',
   'クリックでフォルダーやファイルを開きます。選ぶときは Ctrl か Shift を押しながらクリック': 'A click opens folders and files. Hold Ctrl or Shift to select instead',
   空いているところのダブルクリックで上のフォルダーへ: 'Double-click empty space to go up',

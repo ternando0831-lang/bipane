@@ -41,6 +41,7 @@ export const renderer: Record<string, Phrase> = {
   '中止しました（{n} 件失敗）': (v) => `Cancelled (${plural(v['n'] ?? '', 'item')} failed)`,
   完了: 'Done',
   '完了（{n} 件失敗）': (v) => `Done (${plural(v['n'] ?? '', 'item')} failed)`,
+  '完了（{n} 件を検証済み）': (v) => `Done (${plural(v['n'] ?? '', 'file')} verified)`,
   一部の項目を処理できませんでした: "Some items couldn't be processed",
   '…他 {n} 件': '…and {n} more',
   '圧縮: {n} 項目 → {name}': (v) => `Compress: ${plural(v['n'] ?? '', 'item')} → ${v['name']}`,

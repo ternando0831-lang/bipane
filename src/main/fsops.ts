@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process'
 import { constants as fsConstants, promises as fs, watch as fsWatch, FSWatcher, type Stats } from 'node:fs'
 import path from 'node:path'
-import { shell, WebContents } from 'electron'
-import type { ConflictInfo, ConflictPolicy, OpProgress, OpRequest, OpResultItem } from '@shared/types'
+import { app, shell, WebContents } from 'electron'
+import type { ConflictInfo, ConflictPolicy, OpFailure, OpProgress, OpRequest, OpResultItem } from '@shared/types'
 import { t } from '@shared/i18n'
+import { removeEmptyFolders, sameBytes } from './filetools'
 import { describeError, isFixedDrive } from './listing'
 import * as host from './shellhost'
 import { system32 } from './winpaths'
@@ -133,6 +134,15 @@ function isNewer(src: Stats, dest: Stats): boolean {
   return src.mtimeMs > dest.mtimeMs + 2000
 }
 
+/** A refusal that trying again would meet again (a folder into itself, a file too big for the file system): reported,
+ *  but not offered for a retry. */
+function refusal(message: string): Error {
+  return Object.assign(new Error(message), { refusal: true })
+}
+function isRefusal(err: unknown): boolean {
+  return !!(err as { refusal?: boolean } | null)?.refusal
+}
+
 interface Ctx {
   state: { cancelled: boolean }
   policy: ConflictPolicy
@@ -140,8 +150,21 @@ interface Ctx {
   tick: (n?: number, bytes?: number) => void
   /** bytes of the file being copied so far (`send` false: noted, not reported) */
   partial: (bytes: number, send?: boolean) => void
-  /** items left alone on purpose (links) and items that failed, reported at the end */
+  /** what the progress shows below the bar for now (a file being verified); null: the item's own name again */
+  status: (text: string | null) => void
+  /** items left alone on purpose (links), reported at the end */
   notes: string[]
+  /** items that failed (the rest went on), each with where it was going: a retry sends them again */
+  failed: OpFailure[]
+  /** the operation's own item being handled (a failure inside it names it: a retried move empties it) */
+  top: string
+  /** false: what fails inside cannot be sent again as it is (an item taken out of an archive, from a folder that is gone
+   *  once the operation ends) */
+  retryable: boolean
+  /** コピーの検証: each file copied is read back and compared with its original */
+  verify: boolean
+  /** files that matched, and whether any was read through Windows' cache (no helper) */
+  verified: { n: number; cached: boolean }
   /** the folder the operation's names are shown relative to */
   base: string
   /** stops the file being copied right now (the helper's copy), while one is */
@@ -246,6 +269,15 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
   }
   const results: OpResultItem[] = []
   const errors: string[] = []
+  const failed: OpFailure[] = []
+  const verified = { n: 0, cached: false }
+  /** what the end reports besides the results (also when it stopped as a whole: what failed before that) */
+  const outcome = (): Partial<OpProgress> => ({
+    results,
+    errors,
+    failed,
+    ...(req.verify ? { verified: verified.n, ...(verified.cached ? { verifyCached: true } : {}) } : {})
+  })
   let staging: string | null = null
   // (gone before the end is announced: the destination is listed again then, and the folder may be in it)
   const dropStaging = async (): Promise<void> => {
@@ -270,7 +302,7 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
       const staged = await stager.stage(req.sources, fromArchive, staging, stageCtl, errors, (done, total, current) => send({ done, total, current }), maxFile)
       if (!staged) {
         await dropStaging()
-        send({ finished: true, cancelled: true, results, errors })
+        send({ finished: true, cancelled: true, ...outcome() })
         return
       }
       for (const [i, p] of staged) sources[i] = p
@@ -298,6 +330,8 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
     let bytesDone = 0
     let bytesCurrent = 0
     let current = ''
+    /** the name of the item being handled (what `current` goes back to after a note such as 検証しています) */
+    let itemName = ''
     let lastSent = 0
     const report = (force = false): void => {
       const now = Date.now()
@@ -315,6 +349,10 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
       bytesCurrent = b
       if (sendNow) report()
     }
+    const status = (text: string | null): void => {
+      current = text ?? itemName
+      report()
+    }
     report(true)
 
     for (let i = 0; i < req.sources.length; i++) {
@@ -325,12 +363,13 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
       // an item taken out of an archive goes in from where it was taken out to: a move, whichever was asked
       const moving = req.kind === 'move' || fromArchive.has(i)
       const name = path.basename(src)
-      current = name
+      current = itemName = name
       const base = { done, bytes: bytesDone }
+      /** where it was going (a failure names it: a retry sends it there) */
+      let target = req.targets?.[i] ?? (name ? path.join(req.destDir, name) : '')
       try {
         // a drive or a share has no name of its own: it would be copied onto the destination folder itself
-        if (isRootPath(src) || !name) throw new Error(t('ドライブやネットワークの共有そのものはコピー・移動できません: {name}', { name: src }))
-        let target = req.targets?.[i] ?? path.join(req.destDir, name)
+        if (isRootPath(src) || !name) throw refusal(t('ドライブやネットワークの共有そのものはコピー・移動できません: {name}', { name: src }))
         const st = await fs.lstat(src)
         const srcIsDir = st.isDirectory()
         if (moving && samePath(target, src)) {
@@ -338,7 +377,7 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
           continue
         }
         if (srcIsDir && isInside(path.dirname(target), src)) {
-          throw new Error(req.kind === 'copy' ? t('フォルダを自分自身の中にはコピーできません') : t('フォルダを自分自身の中には移動できません'))
+          throw refusal(req.kind === 'copy' ? t('フォルダを自分自身の中にはコピーできません') : t('フォルダを自分自身の中には移動できません'))
         }
         let overwrote = false
         let merged = false
@@ -356,7 +395,7 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
             target = await uniqueName(target, srcIsDir)
           } else {
             // overwrite / newer: a file may replace a file and a folder may merge into a folder, nothing else
-            if (there.isDirectory() !== srcIsDir) throw new Error(t('種類が異なる同名の項目があります'))
+            if (there.isDirectory() !== srcIsDir) throw refusal(t('種類が異なる同名の項目があります'))
             // 新しい方だけ: an older (or the same) file stays; a folder merges and decides file by file
             if (req.policy === 'newer' && !srcIsDir && !isNewer(st, there)) {
               results.push({ src: asked, dest: target, overwrote: false, skipped: true })
@@ -367,15 +406,35 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
           }
         }
         claimed.add(path.resolve(target).toLowerCase())
-        ctx = { state, policy: req.policy, tick, partial, notes: errors, base: path.dirname(src), stopCurrent: null, maxFile, binReplaced, binned }
+        ctx = {
+          state,
+          policy: req.policy,
+          tick,
+          partial,
+          status,
+          notes: errors,
+          failed,
+          top: src,
+          retryable: !fromArchive.has(i),
+          verify: !!req.verify && !fromArchive.has(i), // (taken out of an archive: the archiver checked what it wrote)
+          verified,
+          base: path.dirname(src),
+          stopCurrent: null,
+          maxFile,
+          binReplaced,
+          binned
+        }
         const c = ctx
-        if (fromArchive.has(i)) await moveOne(src, target, c, counts[i])
-        else if (moving) await releaseWatches([src], () => moveOne(src, target, c, counts[i]))
-        else await copyOne(src, target, c, false)
+        const finalTarget = target
+        if (fromArchive.has(i)) await moveOne(src, finalTarget, c, counts[i])
+        else if (moving) await releaseWatches([src], () => moveOne(src, finalTarget, c, counts[i]))
+        else await copyOne(src, finalTarget, c, false)
         // a folder moved to another drive that did not all go (中止 part-way, a file that failed) is partly still here:
         // what follows the move (labels, pins, tabs) must follow only what arrived, and its undo cannot move it back
         const inPart = req.kind === 'move' && !fromArchive.has(i) && srcIsDir && !merged && (await pathExists(src))
         const bin = binned.get(path.resolve(target).toLowerCase())
+        // as it arrived: the undo of a copy asks before binning what was changed after this
+        const now = await fs.lstat(target).catch(() => null)
         results.push({
           src: asked,
           dest: target,
@@ -383,10 +442,18 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
           skipped: false,
           ...(merged ? { merged } : {}),
           ...(inPart ? { partial: true } : {}),
-          ...(bin ? { binned: bin } : {})
+          ...(bin ? { binned: bin } : {}),
+          ...(now ? { after: { size: now.isDirectory() ? 0 : now.size, mtime: now.mtimeMs } } : {})
         })
       } catch (err) {
-        if (!state.cancelled) errors.push(`${name}: ${await explain(err, src)}`)
+        if (!state.cancelled)
+          failed.push({
+            src: asked,
+            dest: target,
+            reason: await explain(err, src),
+            retry: !isRefusal(err) && !!target,
+            ...((err as NodeJS.ErrnoException).code === 'EVERIFY' ? { mismatch: true } : {})
+          })
       } finally {
         // keep the bar honest even when a source failed half-way
         if (done < base.done + counts[i].n) {
@@ -398,10 +465,13 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
       }
     }
     await dropStaging()
-    send({ done, total, current: '', finished: true, cancelled: state.cancelled, results, errors, bytesDone: Math.min(bytesDone, bytesTotal), bytesTotal })
+    // a retry of a move: the folders its items came out of go, now that they are empty (as the move would have left them)
+    if (req.kind === 'move' && req.pruneEmpty?.length && !state.cancelled)
+      for (const dir of req.pruneEmpty) if (typeof dir === 'string' && !isRootPath(dir)) await releaseWatches([dir], () => removeEmptyFolders(dir))
+    send({ done, total, current: '', finished: true, cancelled: state.cancelled, ...outcome(), bytesDone: Math.min(bytesDone, bytesTotal), bytesTotal })
   } catch (err) {
     await dropStaging()
-    send({ finished: true, error: describeError(err), results, errors })
+    send({ finished: true, error: describeError(err), ...outcome() })
   } finally {
     await dropStaging()
     unregister()
@@ -455,11 +525,19 @@ async function copyOne(src: string, target: string, ctx: Ctx, deleteAfter: boole
     for (const k of await fs.readdir(src)) {
       if (ctx.state.cancelled) return
       const from = path.join(src, k)
+      const to = path.join(target, k)
       try {
-        await copyOne(from, path.join(target, k), ctx, deleteAfter)
+        await copyOne(from, to, ctx, deleteAfter)
       } catch (err) {
         if (ctx.state.cancelled) return
-        ctx.notes.push(`${display(ctx, from)}: ${await explain(err, from)}`)
+        ctx.failed.push({
+          src: from,
+          dest: to,
+          reason: await explain(err, from),
+          retry: ctx.retryable && !isRefusal(err),
+          top: ctx.top,
+          ...((err as NodeJS.ErrnoException).code === 'EVERIFY' ? { mismatch: true } : {})
+        })
       }
     }
     if (deleteAfter) await fs.rmdir(src).catch(() => undefined) // stays if anything was skipped
@@ -483,8 +561,9 @@ async function copyOne(src: string, target: string, ctx: Ctx, deleteAfter: boole
     }
   }
   // (left out at once, with a note, instead of failing once 4 GB of it were written)
-  if (st.size > ctx.maxFile.bytes) throw new Error(t('ファイルが大きすぎて、コピー先のファイル システム ({fs}) に置けません（上限 4 GB）', { fs: ctx.maxFile.fs }))
-  await copyFileTo(src, target, !!existing, ctx)
+  if (st.size > ctx.maxFile.bytes) throw refusal(t('ファイルが大きすぎて、コピー先のファイル システム ({fs}) に置けません（上限 4 GB）', { fs: ctx.maxFile.fs }))
+  // (with コピーの検証 the original of a move goes only once its copy was read back the same)
+  await copyFileTo(src, target, !!existing, ctx, st.size)
   if (deleteAfter) await fs.unlink(src)
   ctx.tick(1, st.size)
 }
@@ -500,12 +579,14 @@ export function partPath(target: string): string {
 
 /**
  * One file's bytes. Replacing a file goes through a name beside it and a swap at the end: a cancel or a failure
- * half-way leaves the file that was there as it was, instead of neither of the two.
+ * half-way leaves the file that was there as it was, instead of neither of the two. With コピーの検証 the copy is read
+ * back before it takes the old file's place: one that does not match is removed and the old file stays.
  */
-async function copyFileTo(src: string, target: string, replacing: boolean, ctx: Ctx): Promise<void> {
+async function copyFileTo(src: string, target: string, replacing: boolean, ctx: Ctx, size: number): Promise<void> {
   const into = replacing ? partPath(target) : target
   try {
     await copyBytes(src, into, ctx)
+    if (ctx.verify) await verifyCopy(src, into, ctx, size)
     if (replacing) await swapIn(into, target, ctx)
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code
@@ -517,7 +598,8 @@ async function copyFileTo(src: string, target: string, replacing: boolean, ctx: 
   }
 }
 
-/** The helper copies with CopyFileEx (progress, stops mid-file); Node's copyFile when it is not there. */
+/** The helper copies with CopyFileEx (progress, stops mid-file); Node's copyFile when it is not there. With コピーの
+ *  検証 the copy is half of the file's work on the bar (reading it back is the other half). */
 async function copyBytes(src: string, dst: string, ctx: Ctx): Promise<void> {
   if (host.available()) {
     const run = host.callStream<null>(
@@ -525,7 +607,7 @@ async function copyBytes(src: string, dst: string, ctx: Ctx): Promise<void> {
       { src, dst, overwrite: false },
       (ev) => {
         const d = (ev as { done?: unknown } | null)?.done
-        if (typeof d === 'number') ctx.partial(d)
+        if (typeof d === 'number') ctx.partial(ctx.verify ? d / 2 : d)
       },
       'copyCancel'
     )
@@ -546,6 +628,75 @@ async function copyBytes(src: string, dst: string, ctx: Ctx): Promise<void> {
     }
   }
   await fs.copyFile(src, dst, fsConstants.COPYFILE_EXCL)
+}
+
+/**
+ * コピーの検証: the copy read back and compared with its original, byte for byte — by the helper past Windows' cache
+ * (what the disk gives back, not what the copy left in memory), else through the cache. A copy that differs is an
+ * error (EVERIFY: the caller removes it, and a replaced file stays); one that matched is counted.
+ */
+async function verifyCopy(src: string, dst: string, ctx: Ctx, size: number): Promise<void> {
+  await injectFault(src, dst)
+  // (the copy's half of the bar stays filled: the note below it goes out with the progress)
+  ctx.partial(size / 2, false)
+  ctx.status(t('検証しています: {name}', { name: path.basename(src) }))
+  let r: { same: boolean; cached: boolean }
+  try {
+    r = await compareCopy(src, dst, (d) => ctx.partial(size / 2 + d / 2), ctx)
+  } finally {
+    ctx.status(null)
+  }
+  if (!r.same) throw Object.assign(new Error(t('コピーしたファイルが元のファイルと一致しません（読み直して比べました）')), { code: 'EVERIFY' })
+  ctx.verified.n++
+  if (r.cached) ctx.verified.cached = true
+}
+
+async function compareCopy(src: string, dst: string, onDone: (bytes: number) => void, ctx: Ctx): Promise<{ same: boolean; cached: boolean }> {
+  if (host.available()) {
+    const run = host.callStream<{ same?: boolean; cached?: boolean } | null>(
+      'verifyFile',
+      { src, dst },
+      (ev) => {
+        const d = (ev as { done?: unknown } | null)?.done
+        if (typeof d === 'number') onDone(d)
+      },
+      'verifyCancel'
+    )
+    ctx.stopCurrent = run.cancel
+    if (ctx.state.cancelled) run.cancel()
+    try {
+      const r = await run.result
+      return { same: !!r?.same, cached: !!r?.cached }
+    } catch (err) {
+      if (!host.isHostFailure(err)) throw err
+    } finally {
+      ctx.stopCurrent = null
+    }
+  }
+  return { same: await sameBytes(src, dst, onDone, () => ctx.state.cancelled), cached: true }
+}
+
+/** 開発時だけ: with EXPLOREME_VERIFY_FAULT=<part of a name> (or *) the first copy of each such file gets one byte
+ *  changed before it is read back — a mismatch to try the report and its retry on (the retry's copy is left alone). */
+const faulted = new Set<string>()
+async function injectFault(src: string, dst: string): Promise<void> {
+  const want = process.env['EXPLOREME_VERIFY_FAULT']
+  if (!want || app.isPackaged) return
+  const key = src.toLowerCase()
+  if (faulted.has(key) || !(want === '*' || path.basename(key).includes(want.toLowerCase()))) return
+  faulted.add(key)
+  const fh = await fs.open(dst, 'r+')
+  try {
+    const { size } = await fh.stat()
+    if (!size) return
+    const at = Math.floor(size / 2)
+    const b = Buffer.alloc(1)
+    await fh.read(b, 0, 1, at)
+    b[0] ^= 0xff
+    await fh.write(b, 0, 1, at)
+  } finally {
+    await fh.close()
+  }
 }
 
 /**

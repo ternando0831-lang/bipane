@@ -33,6 +33,8 @@ export interface CommandContext {
   toggleHelp(): void
   undo(): void
   redo(): void
+  /** 操作の履歴, at its list of steps or at what was deleted from the active pane's folder */
+  openHistory(page: 'steps' | 'deleted'): void
   quickLook(): void
   trayToggle(paths: string[]): void
   /** 仮置き: everything parked into the active pane's folder / cleared */
@@ -94,6 +96,8 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'deselect', key: '選択の解除', icon: G.clear, shortcut: 'Ctrl+Shift+A', when: sel, run: () => a().deselectAll() },
     { id: 'undo', key: '元に戻す', icon: G.undo, shortcut: 'Ctrl+Z', run: () => c.undo() },
     { id: 'redo', key: 'やり直す', icon: G.redo, shortcut: 'Ctrl+Y', run: () => c.redo() },
+    { id: 'history', key: '操作の履歴', icon: G.history, shortcut: 'Ctrl+Shift+H', feature: 'history', run: () => c.openHistory('steps') },
+    { id: 'deletedHere', key: 'このフォルダーで削除した項目', icon: G.delete, feature: 'history', when: writable(folder), run: () => c.openHistory('deleted') },
     { id: 'toOtherCopy', key: '反対側へコピー', icon: G.toOtherCopy, shortcut: 'Shift+F5', when: () => sel() && c.dual(), run: () => void a().transferToOther('copy') },
     { id: 'toOtherMove', key: '反対側へ移動', icon: G.toOtherMove, shortcut: 'Shift+F6', when: () => sel() && c.dual(), run: () => void a().transferToOther('move') },
     { id: 'tray', key: '仮置きに入れる／外す', icon: G.tray, shortcut: 'Ctrl+S', feature: 'tray', when: writable(sel), run: () => c.trayToggle(a().selectedPaths) },
