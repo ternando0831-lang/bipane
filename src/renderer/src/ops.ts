@@ -300,8 +300,9 @@ export async function trashSilently(paths: string[]): Promise<boolean> {
   }
 }
 
-/** Copy or move `sources` into `destDir`, asking about conflicts. Resolves when the operation finished. */
-export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destDir: string): Promise<boolean> {
+/** Copy or move `sources` into `destDir`, asking about conflicts — unless `given` says what to do with them (フォルダー
+ *  の比較 sends the newer items with 新しい方だけ上書き). Resolves when the operation finished. */
+export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destDir: string, given?: ConflictPolicy): Promise<boolean> {
   if (!sources.length) return false
   // an archive shown as a folder takes nothing in; out of one a move is a copy (the archive keeps its items)
   if (readOnlyPlace(destDir)) {
@@ -313,6 +314,7 @@ export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destD
   // copying into the folder the items already live in: make "name (2)" copies, don't ask about overwriting itself
   const intoOwnDir = kind === 'copy' && sources.every((s) => isSamePath(parentOf(s) ?? '', destDir))
   if (intoOwnDir) policy = 'rename'
+  else if (given) policy = given
   else {
     let conflicts: ConflictInfo[]
     try {
@@ -340,11 +342,25 @@ export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destD
   return kind === 'move' ? whileReleased(run, (ok) => ok) : run()
 }
 
-export async function trash(paths: string[]): Promise<boolean> {
-  if (!paths.length) return false
+/** The question before the recycle bin. `more`: a line after it (クイックルック says what goes along, and that it asks
+ *  once). */
+export function askTrash(paths: string[], more = ''): Promise<boolean> {
   const message = paths.length === 1 ? t('"{name}" をごみ箱に移動しますか？', { name: baseName(paths[0]) }) : t('{n} 項目をごみ箱に移動しますか？', { n: paths.length })
-  // 設定 → 操作: the question can be switched off (deleting for good always asks)
-  if (settings.confirmTrash && !(await confirm(t('ごみ箱に移動'), message, t('ごみ箱へ')))) return false
+  return confirm(t('ごみ箱に移動'), more ? message + '\n' + more : message, t('ごみ箱へ'))
+}
+/** The question before deleting for good (always asked). */
+export function askRemovePermanent(paths: string[], more = ''): Promise<boolean> {
+  const message =
+    paths.length === 1
+      ? t('"{name}" を完全に削除します。この操作は元に戻せません。', { name: baseName(paths[0]) })
+      : t('{n} 項目を完全に削除します。この操作は元に戻せません。', { n: paths.length })
+  return confirm(t('完全に削除'), more ? message + '\n' + more : message, t('完全に削除'), true)
+}
+
+/** To the recycle bin. `ask`: 設定 → 操作 can switch the question off; クイックルック asks once while it is up. */
+export async function trash(paths: string[], ask = settings.confirmTrash): Promise<boolean> {
+  if (!paths.length) return false
+  if (ask && !(await askTrash(paths))) return false
   return whileReleased(async () => {
     try {
       // false: cancelled in Windows' own confirmation (too big for the bin) — no error, and the watcher shows
@@ -357,13 +373,10 @@ export async function trash(paths: string[]): Promise<boolean> {
   }, (ok) => ok)
 }
 
-export async function removePermanent(paths: string[]): Promise<boolean> {
+/** Delete for good. `ask` false only when the question was asked already (always asked before this). */
+export async function removePermanent(paths: string[], ask = true): Promise<boolean> {
   if (!paths.length) return false
-  const message =
-    paths.length === 1
-      ? t('"{name}" を完全に削除します。この操作は元に戻せません。', { name: baseName(paths[0]) })
-      : t('{n} 項目を完全に削除します。この操作は元に戻せません。', { n: paths.length })
-  if (!(await confirm(t('完全に削除'), message, t('完全に削除'), true))) return false
+  if (ask && !(await askRemovePermanent(paths))) return false
   return whileReleased(async () => {
     try {
       await api.fs.remove(paths)

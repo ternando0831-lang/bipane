@@ -32,12 +32,12 @@ const set = (s: string): Set<string> => new Set(s.split(/\s+/).filter(Boolean).m
 /** Drawn by Chromium itself. */
 export const IMAGE_EXTS = set('png jpg jpeg jpe jfif pjpeg pjp gif webp bmp svg ico cur avif apng')
 
+/** Cameras' raw files (Windows reads them with the Raw Image Extension from the Store). */
+export const RAW_EXTS = set('dng 3fr ari arw bay cap cr2 cr3 crw dcs dcr drf eip erf fff iiq k25 kdc mef mos mrw nef nrw orf ori pef ptx pxn raf raw rw2 rwl sr2 srf srw x3f')
+
 /** What WIC decodes on any Windows, plus the codecs Microsoft ships in the Store (HEIF, RAW, JPEG XL). The helper's
  *  answer for this PC replaces the guess (`setWicExts`). */
-export const WIC_EXTS_DEFAULT = set(
-  'tif tiff jxr wdp hdp dds dib rle heic heif hif avci avcs heics heifs avifs jxl ' +
-    'dng 3fr ari arw bay cap cr2 cr3 crw dcs dcr drf eip erf fff iiq k25 kdc mef mos mrw nef nrw orf ori pef ptx pxn raf raw rw2 rwl sr2 srf srw x3f'
-)
+export const WIC_EXTS_DEFAULT = new Set([...set('tif tiff jxr wdp hdp dds dib rle heic heif hif avci avcs heics heifs avifs jxl'), ...RAW_EXTS])
 
 /** Played by Chromium (measured on Electron 44: H.264 / HEVC / VP9 / AV1 in mp4, mov, webm, mkv, 3gp). Tried first;
  *  when it fails (or shows no picture, like Theora in .ogv) the preview falls back. */

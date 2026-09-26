@@ -69,9 +69,12 @@ const KEYS = {
   Backspace: [8, 'Backspace'],
   ArrowDown: [40, 'ArrowDown'],
   ArrowUp: [38, 'ArrowUp'],
+  ArrowLeft: [37, 'ArrowLeft'],
+  ArrowRight: [39, 'ArrowRight'],
   Home: [36, 'Home'],
   End: [35, 'End'],
   PageDown: [34, 'PageDown'],
+  PageUp: [33, 'PageUp'],
   F2: [113, 'F2'],
   F5: [116, 'F5'],
   F6: [117, 'F6']

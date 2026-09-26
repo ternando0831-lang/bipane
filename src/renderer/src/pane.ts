@@ -3,6 +3,8 @@ import { newFileTypes } from './newtypes'
 import { groupEntries, type Group } from './groups'
 import { compileFilter, foldedName } from './filter'
 import { fold, foldKana } from '@shared/textmatch'
+import { compareKey, type CompareMark } from '@shared/compare'
+import type { CompareView } from './comparemode'
 import { t } from '@shared/i18n'
 import { isArchiveExt } from '@shared/archives'
 import { api } from './api'
@@ -146,6 +148,11 @@ export interface PaneHost {
   revealInNav(path: string): void
   /** Space: the large preview of the cursor item, walking this pane's list */
   quickLook(): void
+  /** this pane's listing changed — opened, re-read, another tab (フォルダーの比較 compares again) */
+  listChanged(p: PaneView): void
+  /** フォルダーの比較 (Shift+F2) */
+  compareOn(): boolean
+  toggleCompare(): void
 }
 
 /** Push the column layout into CSS (shared by both panes: it is one global setting). */
@@ -173,9 +180,28 @@ const GRID_ICON: Record<'icons' | 'large', { icon: number; thumb: number }> = {
 const OVERSCAN_ROWS = 4
 /** `.list-rows` sits 6px below the scroller's content top (styles.css) */
 const ROWS_TOP = 6
-/** Everything a row shows of an entry: equal after a re-list means the row can stay as it is. */
+/** Everything a row shows of an entry: equal after a re-list means the row can stay as it is. (Not フォルダーの比較's
+ *  mark: it changes with the other pane, and is put on the row as it stands — applyCompare.) */
 const rowSig = (e: Entry): string =>
   [e.name, e.size, e.mtime, e.birthtime, e.attr, e.attrs, e.cloud, e.hidden, e.isLink].join('|')
+
+/** フォルダーの比較: the word on an item's mark, and what it means (its tooltip) */
+const COMPARE_WORD: Record<Exclude<CompareMark, 'same'>, string> = {
+  only: t('こちらだけ'),
+  newer: t('新しい'),
+  older: t('古い'),
+  size: t('大きさ違い'),
+  kind: t('種類違い'),
+  form: t('表記違い')
+}
+const COMPARE_TITLE: Record<Exclude<CompareMark, 'same'>, string> = {
+  only: t('反対側にはありません'),
+  newer: t('反対側より新しい'),
+  older: t('反対側より古い'),
+  size: t('更新日時は同じで、大きさが違います'),
+  kind: t('同じ名前が、片方ではファイル、もう片方ではフォルダーです'),
+  form: t('反対側に、表記だけ違う同じ名前があります（Mac から来た名前など）。反対側へは送りません')
+}
 
 /**
  * Effect to announce during dragover. Asking for an effect the drag source didn't allow makes the OS
@@ -299,6 +325,8 @@ export class PaneView {
   private status = h('div', 'statusbar')
 
   private viewCache: Entry[] | null = null
+  /** フォルダーの比較: the marks on this pane's items against the other's (comparemode.ts); null when not comparing */
+  private cmp: CompareView | null = null
   private rafPending = false
   private unwatchChanged: (() => void) | null = null
   /** row under the last mousedown, to turn a plain click on a multi-selection into a single selection */
@@ -362,9 +390,14 @@ export class PaneView {
     const source = t.search ? t.search.hits : t.entries
     // like Explorer: "show hidden" reveals hidden items but not protected OS files (hidden + system)
     let list = source.filter((e) => !e.system && (settings.showHidden || !e.hidden))
-    // the filter box: words in the name, wildcards (*.jpg) and conditions (kind:画像, size:>10MB, date:今日)
-    const match = compileFilter(t.filter)
+    // the filter box: words in the name, wildcards (*.jpg) and conditions (kind:画像, size:>10MB, date:今日, label:赤)
+    const match = compileFilter(t.filter, Date.now(), labelOf)
     if (match) list = list.filter(match)
+    // フォルダーの比較 → 違いだけ表示: the items with a mark
+    if (this.cmp?.onlyDiff && !t.search) {
+      const marks = this.cmp.marks
+      list = list.filter((e) => (marks.get(compareKey(e.name)) ?? 'same') !== 'same')
+    }
     this.groupCache = null
     if (t.usage && !t.search) {
       // 容量の内訳: biggest first, folders and files together (a folder still being counted sorts by what is known)
@@ -1195,6 +1228,7 @@ export class PaneView {
     this.scroller.scrollTop = this.tab.scrollTop
     this.watchCurrent()
     this.host.persist()
+    this.host.listChanged(this) // (another folder on show: フォルダーの比較 compares that one)
     // the list or home page that had the keyboard may have just gone out of sight (a home tab and a folder tab show
     // different ones): what is shown now takes it — left alone, Chromium put it on <body> (6 switches in 6)
     const had = document.activeElement
@@ -1419,6 +1453,7 @@ export class PaneView {
       if (t === this.tab) {
         this.invalidate()
         this.render()
+        this.host.listChanged(this) // (no folder to compare now)
       }
       return true
     }
@@ -1432,6 +1467,7 @@ export class PaneView {
       if (t === this.tab) {
         this.invalidate()
         this.render()
+        this.host.listChanged(this) // (フォルダーの比較: the other pane's marks were against the folder left)
       }
     }
     if (!silent) opening.add(t)
@@ -1508,6 +1544,7 @@ export class PaneView {
       this.scroller.classList.add('enter')
       benchMark('em:listed', { path: t.path, n: t.entries.length })
     }
+    this.host.listChanged(this)
   }
 
   private watchCurrent(): void {
@@ -1678,7 +1715,7 @@ export class PaneView {
     const where = tab && !this.isHome ? baseName(tab.path) : ''
     this.filterInput.placeholder = on ? t('{where} とサブフォルダーを検索（Enter）', { where }) : t('{where} を絞り込み', { where })
     // what the filter understands besides a part of the name
-    this.filterInput.title = on ? '' : t('名前の一部のほか、*.jpg　ext:png　kind:画像　size:>10MB　date:今日 のように書けます')
+    this.filterInput.title = on ? '' : t('名前の一部のほか、*.jpg　ext:png　kind:画像　size:>10MB　date:今日　label:赤 のように書けます')
     this.filterMode.replaceChildren(svg(on ? ICON.subfolders : ICON.search))
     // 中身も検索 only means something when searching subfolders through the index
     this.contentBtn.hidden = !on || !feature('indexSearch')
@@ -2004,6 +2041,35 @@ export class PaneView {
    * 撮影日時 for the pictures and videos listed, read (from Windows' property system, online-only files from its
    * cache only) when something shows them: the column, sorting or grouping by them. Kept by path and date.
    */
+  /** 撮影日時 into these items (まとめて名前を変更's {date}): what is known at once, the rest read in batches. An item
+   *  with none — not a picture or a video, or it has no date — gets 0 (its modified time stands in). */
+  async loadPhotoDates(entries: Entry[]): Promise<void> {
+    const need: Entry[] = []
+    for (const e of entries) {
+      if (e.taken !== undefined) continue
+      if (e.isDir || e.virt || !isPictureOrVideo(e.ext)) {
+        e.taken = 0
+        continue
+      }
+      const known = takenCache.get(`${e.path.toLowerCase()}|${e.mtime}`)
+      if (known !== undefined) e.taken = known
+      else need.push(e)
+    }
+    for (let i = 0; i < need.length; i += 500) {
+      const part = need.slice(i, i + 500)
+      let dates: number[] | null = null
+      try {
+        dates = await api.fs.photoDates(part.map((e) => e.path))
+      } catch {
+        // (not read: no date for now, nothing remembered)
+      }
+      part.forEach((e, k) => {
+        const d = dates?.[k] ?? 0
+        e.taken = d
+        if (dates) takenCache.set(`${e.path.toLowerCase()}|${e.mtime}`, d)
+      })
+    }
+  }
   async ensurePhotoDates(t: Tab): Promise<void> {
     const wanted = t.sortKey === 'taken' || t.group === 'taken' || (t.view === 'details' && settings.columns.visible.includes('taken'))
     if (!wanted) return
@@ -2400,7 +2466,7 @@ export class PaneView {
   /** まとめて名前を変更: dialog → sequential renames (two-phase when names rotate) → one undo entry. */
   private async batchRename(entries: Entry[]): Promise<void> {
     const dir = this.tab.path
-    const pairs = await batchRenameDialog(entries, this.tab.entries)
+    const pairs = await batchRenameDialog(entries, this.tab.entries, { loadDates: (es) => this.loadPhotoDates(es) })
     if (!pairs?.length || this.tab.path !== dir) return
     this.host.releasePreview()
     let done: RenamePair[] = pairs
@@ -2438,21 +2504,33 @@ export class PaneView {
     const tab = this.tab
     const dir = tab.path
     const i = tab.cursor
+    if (!(await this.removeItems(paths, permanent))) return
+    await this.afterOp(tab, dir, () => {
+      this.selectOnly(Math.min(i, this.view.length - 1))
+      this.focus()
+    })
+  }
+  /**
+   * Delete `paths` — to the recycle bin with its undo (and the labels it takes along), or for good. False when nothing
+   * went. `ask` false: the question was asked already (クイックルック asks once while it is up). The list is not re-read
+   * here: the caller does, and puts its cursor where it wants it.
+   */
+  async removeItems(paths: string[], permanent: boolean, ask = true): Promise<boolean> {
     // what went to the recycle bin can come back (Ctrl+Z): when it went (from – to: the bin's record of this delete
     // lies between the two, not a later one of the same name), and the labels it takes along
     const since = Date.now()
     const labelled = permanent ? [] : labelsUnder(paths)
     // (the preview lets go of a playing file once the user has confirmed: ops.ts)
-    const ok = permanent ? await removePermanent(paths) : await trash(paths)
+    const ok = permanent ? await removePermanent(paths, ask) : await trash(paths, ask && settings.confirmTrash)
     const until = Date.now()
     let gone = paths
     if (!ok) {
-      if (permanent) return
+      if (permanent) return false
       // declined, failed, or stopped part-way in Windows' own question (an item too big for the bin): whatever did
       // leave is in the bin, and its undo is kept like any other
       const still = await Promise.all(paths.map((p) => api.fs.exists(p)))
       gone = paths.filter((_, k) => !still[k])
-      if (!gone.length) return
+      if (!gone.length) return false
     }
     if (!permanent)
       pushUndo({
@@ -2466,31 +2544,38 @@ export class PaneView {
     this.forgetHits(gone)
     this.host.other(this).forgetHits(gone)
     forgetLabels(gone)
-    await this.afterOp(tab, dir, () => {
-      this.selectOnly(Math.min(i, this.view.length - 1))
-      this.focus()
-    })
+    return true
   }
-  async transferToOther(kind: 'copy' | 'move'): Promise<void> {
-    const paths = this.selectedPaths
-    if (!paths.length) return
+  /** The other pane, when items can go there (two panes, a folder that is not this one and not an archive); else says
+   *  why and gives null. */
+  private async otherTarget(): Promise<PaneView | null> {
     if (!this.host.otherVisible()) {
       await alert(
         t('2画面モードで使えます'),
         t('右上のレイアウトボタン（Ctrl+Shift+D）で2画面にすると、反対側へのコピー／移動ができます。')
       )
-      return
+      return null
     }
     const other = this.host.other(this)
     if (other.isHome) {
       await alert(t('反対側はホーム画面です'), t('反対側のペインでフォルダーを開いてから実行してください。'))
-      return
+      return null
     }
     if (isSamePath(other.tab.path, this.tab.path)) {
       await alert(t('同じフォルダーです'), t('反対側のペインが同じフォルダーを表示しています。'))
-      return
+      return null
     }
-    if (other.inArchive) return readOnlyNotice()
+    if (other.inArchive) {
+      readOnlyNotice()
+      return null
+    }
+    return other
+  }
+  async transferToOther(kind: 'copy' | 'move'): Promise<void> {
+    const paths = this.selectedPaths
+    if (!paths.length) return
+    const other = await this.otherTarget()
+    if (!other) return
     // out of an archive, a move is a copy: the archive keeps its items (ops.ts copyOrMove makes it one)
     if (kind === 'move' && this.inArchive) infoToast(t('書庫の中の項目はコピーします（書庫はそのまま）'), 3000)
     if (await copyOrMove(kind, paths, other.tab.path)) {
@@ -2690,7 +2775,8 @@ export class PaneView {
       else this.showBackgroundMenu(x, y)
       return
     }
-    if (k === 'F2') return handled(), void this.rename()
+    // (Shift+F2 is フォルダーの比較: main.ts)
+    if (k === 'F2' && !e.shiftKey) return handled(), void this.rename()
     if (k === 'F5' && e.shiftKey) return handled(), void this.transferToOther('copy')
     if (k === 'F6' && e.shiftKey) return handled(), void this.transferToOther('move')
     if (k === 'F5') return handled(), void this.refresh()
@@ -3147,6 +3233,9 @@ export class PaneView {
         ...(feature('syncNav')
           ? [{ label: t('ペインの同期ナビゲーション'), icon: G.link, checked: settings.syncNav, shortcut: keyLabel('sync', 'Ctrl+Shift+S'), action: () => this.host.setSyncNav(!settings.syncNav) }]
           : []),
+        ...(feature('compare') && this.host.otherVisible()
+          ? [{ label: t('左右のフォルダーを比較'), icon: G.compare, checked: this.host.compareOn(), shortcut: keyLabel('compare', 'Shift+F2'), action: () => this.host.toggleCompare() }]
+          : []),
         { label: t('パスのコピー'), icon: G.link, action: () => void api.shell.copyText(p) },
         { label: t('ターミナルで開く'), icon: G.terminal, shortcut: keyLabel('terminal', 'Ctrl+`'), action: () => void api.shell.openTerminal(p) },
         ...(apps.code ? [{ label: t('{app} で開く', { app: apps.code }), icon: G.code, action: () => openInCode(p) }] : []),
@@ -3544,7 +3633,9 @@ export class PaneView {
                 : t('見つかりませんでした')
             : tab.filter
               ? t('一致する項目がありません')
-              : t('このフォルダーは空です')
+              : this.cmp?.onlyDiff && tab.entries.length
+                ? t('違いはありません')
+                : t('このフォルダーは空です')
     this.empty.classList.toggle('error', !!tab.error)
     this.empty.classList.toggle('loading', tab.loading && !tab.error && !v.length)
     this.empty.style.display = v.length ? 'none' : ''
@@ -3716,6 +3807,76 @@ export class PaneView {
       dot.title = LABEL_NAME[c]
     }
   }
+  // ---------- フォルダーの比較 ----------
+  /** The marks to draw (comparemode.ts hands them to both panes at once); null stops. */
+  setCompare(v: CompareView | null): void {
+    const was = this.cmp
+    if (!was && !v) return
+    this.cmp = v
+    // 違いだけ表示: the list itself changes (marks alone are put on the rows as they are)
+    if (was?.onlyDiff || v?.onlyDiff) this.invalidateView()
+    if (!this.isHome) this.renderList()
+  }
+  /** This item's mark against the other side; null when not comparing here — a search / flat list holds items of
+   *  other folders, which a name would pair with the wrong item. */
+  compareMark(e: Entry): CompareMark | null {
+    if (!this.cmp || this.tab.search || this.isHome) return null
+    return this.cmp.marks.get(compareKey(e.name)) ?? null
+  }
+  private applyCompare(row: HTMLElement, e: Entry): void {
+    const m = this.compareMark(e)
+    let tag = row.querySelector<HTMLElement>('.cmp')
+    if (!m || m === 'same') {
+      tag?.remove()
+      return
+    }
+    if (!tag) {
+      tag = h('span', 'cmp')
+      // in the icon views on the picture's corner (the cell's height is fixed), else after the name
+      const thumb = row.querySelector('.thumb')
+      if (thumb) thumb.append(tag)
+      else row.querySelector('.name')?.after(tag)
+    }
+    if (tag.dataset['m'] !== m) {
+      tag.dataset['m'] = m
+      tag.textContent = COMPARE_WORD[m]
+      tag.title = COMPARE_TITLE[m]
+    }
+  }
+  /** the status bar's count of the marks: 「比較: こちらだけ 3、新しい 2」 */
+  private compareStatus(): string | null {
+    if (!this.cmp || this.tab.search || this.isHome) return null
+    const c = this.cmp.counts
+    const parts = (['only', 'newer', 'older', 'size', 'kind', 'form'] as const).filter((k) => c[k]).map((k) => `${COMPARE_WORD[k]} ${c[k].toLocaleString()}`)
+    return parts.length ? t('比較: {list}', { list: parts.join(t('、')) }) : t('比較: すべて同じ')
+  }
+  /** 違う項目を選ぶ: every item with a mark, the cursor on the first. */
+  selectCompared(): void {
+    const tab = this.tab
+    const hit: number[] = []
+    this.view.forEach((e, i) => {
+      const m = this.compareMark(e)
+      if (m && m !== 'same') hit.push(i)
+    })
+    if (!hit.length) return infoToast(t('違いはありません'))
+    tab.selected = new Set(hit.map((i) => this.view[i].path))
+    tab.cursor = tab.anchor = hit[0]
+    this.scrollIntoView(hit[0])
+    this.renderList()
+  }
+  /**
+   * 新しい方を反対側へ / こちらだけの項目を反対側へ: those items copied over. The newer ones replace what is older
+   * there without a question (新しい方だけ上書き, by the same 2 seconds as the marks); the ones only here go in beside
+   * (スキップ: anything of the name that turned up meanwhile stays).
+   */
+  async sendCompared(which: 'newer' | 'only'): Promise<void> {
+    const other = await this.otherTarget()
+    if (!other) return
+    const paths = this.tab.entries.filter((e) => this.compareMark(e) === which).map((e) => e.path)
+    if (!paths.length) return infoToast(t('コピーする項目がありません'))
+    if (await copyOrMove('copy', paths, other.tab.path, which === 'newer' ? 'newer' : 'skip')) await other.refresh()
+  }
+
   /** カラーラベル: every item with this color, wherever it lives, as a result list in this tab (Esc returns). */
   async showLabelled(color: LabelColor): Promise<void> {
     if (this.isHome) await this.navigate(this.host.homePath())
@@ -3818,6 +3979,7 @@ export class PaneView {
       row.dataset['i'] = String(i)
       this.applyLabel(row, e)
       this.applyUsage(row, e)
+      this.applyCompare(row, e)
       const selected = t.selected.has(e.path)
       row.classList.toggle('selected', selected)
       row.classList.toggle('cursor', i === t.cursor)
@@ -3931,6 +4093,8 @@ export class PaneView {
     }
     this.statusText.replaceChildren(h('span', '', {}, text))
     if (extra) this.statusText.append(extra)
+    const cmp = this.compareStatus()
+    if (cmp) this.statusText.append(h('span', 'sb-compare', {}, cmp))
     if (sel.length) {
       // files count as they are; folders count once their total is known (Alt+S), "…" while computing
       let size = 0

@@ -18,6 +18,11 @@ export interface CommandHost {
   togglePreview(): void
   openSettings(): void
   openHistory(page: 'steps' | 'deleted'): void
+  /** フォルダーの比較 (comparemode.ts) */
+  compareOn(): boolean
+  toggleCompare(): void
+  compareOnlyDiff(): boolean
+  setCompareOnlyDiff(on: boolean): void
 }
 
 const VIEW_ICON = { details: G.details, list: G.list, icons: G.icons, large: G.large } as const
@@ -127,6 +132,25 @@ export class CommandBar {
     this.dual.push(
       this.button('toOtherMove', G.toOtherMove, () => withKey(t('反対側へ移動'), keyLabel('toOtherMove', 'Shift+F6')), () => void p().transferToOther('move'), t('反対側へ移動'))
     )
+    // フォルダーの比較: on / off, and while on what it offers
+    this.dual.push(
+      this.menuButton('compare', G.compare, t('比較'), t('左右のフォルダーを比較'), () => {
+        const on = host.compareOn()
+        const items: MenuItem[] = [
+          { label: on ? t('比較をやめる') : t('左右のフォルダーを比較'), icon: G.compare, shortcut: keyLabel('compare', 'Shift+F2'), action: () => host.toggleCompare() }
+        ]
+        if (!on) return items
+        return [
+          ...items,
+          { separator: true },
+          { label: t('違いだけ表示'), checked: host.compareOnlyDiff(), action: () => host.setCompareOnlyDiff(!host.compareOnlyDiff()) },
+          { label: t('違う項目を選ぶ'), disabled: p().isHome, action: () => p().selectCompared() },
+          { separator: true },
+          { label: t('新しい方を反対側へコピー'), icon: G.toOtherCopy, disabled: p().isHome, action: () => void p().sendCompared('newer') },
+          { label: t('こちらだけの項目を反対側へコピー'), icon: G.toOtherCopy, disabled: p().isHome, action: () => void p().sendCompared('only') }
+        ]
+      })
+    )
     // buttons are not focus stops: keyboard focus stays in the file list
     root.addEventListener('mousedown', (e) => {
       if ((e.target as HTMLElement).closest('button')) e.preventDefault()
@@ -150,7 +174,7 @@ export class CommandBar {
     this.overflowed = []
     if (fits()) return
     root.classList.add('compact')
-    for (const id of ['toOtherMove', 'toOtherCopy', 'view', 'sort', 'delete', 'rename', 'paste', 'copy', 'cut', 'new']) {
+    for (const id of ['compare', 'toOtherMove', 'toOtherCopy', 'view', 'sort', 'delete', 'rename', 'paste', 'copy', 'cut', 'new']) {
       if (fits()) break
       const b = this.btns.get(id)
       if (!b || b.hidden) continue
@@ -266,6 +290,12 @@ export class CommandBar {
     set('toOtherCopy', sel > 0)
     set('toOtherMove', sel > 0 && !ro)
     for (const el of this.dual) el.hidden = !this.host.otherVisible()
+    // (設定 → 機能 can switch フォルダーの比較 off)
+    const cmp = this.btns.get('compare')
+    if (cmp) {
+      cmp.hidden ||= !feature('compare')
+      cmp.classList.toggle('on', this.host.compareOn())
+    }
     this.fit() // (the two-pane buttons came or went)
   }
 }

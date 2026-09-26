@@ -29,6 +29,7 @@ export type FeatureKey =
   | 'indexSearch'
   | 'thumbnails'
   | 'history'
+  | 'compare'
 export const FEATURE_KEYS: FeatureKey[] = [
   'quickLook',
   'palette',
@@ -41,7 +42,8 @@ export const FEATURE_KEYS: FeatureKey[] = [
   'everything',
   'indexSearch',
   'thumbnails',
-  'history'
+  'history',
+  'compare'
 ]
 
 export interface Prefs {
@@ -75,6 +77,9 @@ export interface Prefs {
   /** コピーの検証: each file copied is read back and compared with its original (fsops.ts); a moved file's original
    *  goes only after that */
   verifyCopies: boolean
+  /** 写真の組 (companions.ts): クイックルック shows a picture once with its raw file, sidecars and Live Photo video, and
+   *  deletes / labels them together; まとめて名前を変更's numbering gives them one name */
+  rawPairs: boolean
   /** one click opens (Explorer's 「シングルクリックで開く」) */
   singleClick: boolean
   /** double-clicking the empty part of the list goes up a folder */
@@ -111,6 +116,7 @@ export const DEFAULT_PREFS: Prefs = {
   confirmTrash: true,
   binReplaced: true,
   verifyCopies: false,
+  rawPairs: true,
   singleClick: false,
   dblClickUp: false,
   backspaceUp: false,
@@ -157,6 +163,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
     confirmTrash: bool(s['confirmTrash'], d.confirmTrash),
     binReplaced: bool(s['binReplaced'], d.binReplaced),
     verifyCopies: bool(s['verifyCopies'], d.verifyCopies),
+    rawPairs: bool(s['rawPairs'], d.rawPairs),
     singleClick: bool(s['singleClick'], d.singleClick),
     dblClickUp: bool(s['dblClickUp'], d.dblClickUp),
     backspaceUp: bool(s['backspaceUp'], d.backspaceUp),

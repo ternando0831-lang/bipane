@@ -175,5 +175,12 @@ export const settings: Record<string, Phrase> = {
   'Windows のための、タブと 2 画面のファイラー': 'A tabbed, two-pane file manager for Windows',
   'バージョン {version}': 'Version {version}',
   アプリの更新: 'App updates',
-  '新しいバージョンは裏でダウンロードし、アプリを終了したときに更新します': 'New versions download in the background and install when you quit the app'
+  '新しいバージョンは裏でダウンロードし、アプリを終了したときに更新します': 'New versions download in the background and install when you quit the app',
+  // v0.8.0
+  '写真の RAW と JPEG を組にする': "Keep a photo's RAW and JPEG together",
+  'クイックルックでの写真の選別で、同じ名前の JPEG／HEIC と RAW・.xmp・.aae・Live Photo の .mov を 1 枚として表示し、削除とカラーラベルを組ごとに行います。まとめて名前を変更（連番）でも同じ名前にします。一覧ではそれぞれ表示します':
+    'When culling photos in Quick Look, a JPEG / HEIC and the RAW, .xmp, .aae and Live Photo .mov of the same name show as one photo and are deleted and labelled together. Batch renaming (numbering) gives them one name too. The list still shows each file',
+  フォルダーの比較: 'Folder comparison',
+  '2 画面で、左右のフォルダーの違い（片側だけ・新しい・古い・大きさ違い）に印を付け、違う項目だけを反対側へコピーできます（Shift+F2）':
+    'In two panes, marks how the two folders differ (only on one side, newer, older, another size) and copies just what differs to the other side (Shift+F2)'
 }

@@ -11,7 +11,9 @@ import { isDialogOpen } from './dialog'
 import { inArchive, readOnlyNotice } from './archives'
 import { setEjectHooks } from './eject'
 import { existsCached, forgetExists } from './exists'
-import { checkClipboard, copyOrMove, onClipboardState, onOpCompleted, onRenamed, setFileHolder, whenOpsIdle } from './ops'
+import { askRemovePermanent, askTrash, checkClipboard, copyOrMove, onClipboardState, onOpCompleted, onRenamed, setFileHolder, whenOpsIdle } from './ops'
+import { compareListChanged, compareOn, compareOnlyDiff, holdCompare, setCompare, setCompareOnlyDiff, setupCompare } from './comparemode'
+import { usesLabels } from './filter'
 import { applyColumnStyles, PaneView, type PaneHost } from './pane'
 import { Preview } from './preview'
 import { Sidebar } from './sidebar'
@@ -52,7 +54,7 @@ import { FEATURE_KEYS, sanitizePatch, sanitizePrefs, type Prefs } from './prefs'
 import { setFormatPrefs } from './format'
 import { EASE, motionOk } from './motion'
 import { actionToast, alert, confirm, dismissUndoToast, infoToast, prompt, undoToast } from './dialog'
-import { allLabeledPaths, batchLabelChanges, exportLabels, importLabels, onLabelsChanged } from './labels'
+import { allLabeledPaths, batchLabelChanges, exportLabels, importLabels, onLabelsChanged, setLabel } from './labels'
 import {
   exportWorkspaces,
   findWorkspace,
@@ -192,7 +194,10 @@ const host: PaneHost = {
   navigated: (p, from, to) => void syncOther(p, from, to),
   setSyncNav,
   revealInNav: (p) => void sidebar.reveal(p),
-  quickLook: () => openQuickLook()
+  quickLook: () => openQuickLook(),
+  listChanged: () => compareListChanged(),
+  compareOn,
+  toggleCompare: () => toggleCompare()
 }
 
 // ---- クイックルック / コマンドパレット ----
@@ -203,11 +208,32 @@ function openQuickLook(): void {
   quickLook ??= new QuickLook()
   quickLook.open({
     items: () => p.view,
-    cursor: () => p.tab.cursor,
-    moveTo: (i) => p.goTo(i),
+    cursorPath: () => p.cursorEntry?.path ?? null,
+    moveTo: (path) => p.focusPath(path),
     open: (e) => p.openEntry(e),
     reveal: (path) => preview.onReveal?.(path),
-    closed: () => p.focus()
+    closed: () => p.focus(),
+    writable: () => !p.inArchive,
+    // 写真の選別: what goes along is said, and that it is asked once while the viewer is up
+    confirmRemove: (e, companions, permanent) => {
+      const paths = [e.path]
+      if (permanent) {
+        const more = companions ? t('同じ名前のファイル {n} 個（RAW など）も一緒に削除します。', { n: companions }) : ''
+        return askRemovePermanent(paths, more)
+      }
+      const more = [companions ? t('同じ名前のファイル {n} 個（RAW など）も一緒に移動します。', { n: companions }) : '', t('クイックルックを閉じるまで、次からは確認しません。')]
+      return askTrash(paths, more.filter(Boolean).join('\n'))
+    },
+    remove: async (paths, permanent) => {
+      const ok = await p.removeItems(paths, permanent, false)
+      if (ok) await p.refresh()
+      return ok
+    },
+    label: (paths, color) => setLabel(paths, color),
+    undo: async (isRedo) => {
+      await doUndo(isRedo)
+      await Promise.all(panes.map((x) => x.refresh()))
+    }
   })
 }
 function commandContext(): CommandContext {
@@ -241,7 +267,11 @@ function commandContext(): CommandContext {
     showLabel: (col) => {
       const p = active()
       void p.showLabelled(col).then(() => p.focus())
-    }
+    },
+    compareOn,
+    toggleCompare,
+    compareOnlyDiff,
+    setCompareOnlyDiff
   }
 }
 function showPalette(): void {
@@ -271,16 +301,37 @@ async function syncOther(p: PaneView, from: string, to: string): Promise<void> {
     target = parentOf(base)
   }
   if (!target || isSamePath(target, base)) return
-  if (!(await api.fs.exists(target))) {
-    infoToast(t('反対側に同じフォルダーがありません: {name}', { name: baseName(to) }))
-    return
-  }
-  syncing = true
+  // フォルダーの比較: the pane that moved has listed its new folder already; compare once the other has followed (the
+  // new folder against the one being left lit every row up as "only here")
+  const release = holdCompare()
   try {
-    await other.navigate(target)
+    if (!(await api.fs.exists(target))) {
+      infoToast(t('反対側に同じフォルダーがありません: {name}', { name: baseName(to) }))
+      return
+    }
+    syncing = true
+    try {
+      await other.navigate(target)
+    } finally {
+      syncing = false
+    }
   } finally {
-    syncing = false
+    release()
   }
+}
+
+// ---- フォルダーの比較 (Shift+F2) ----
+function toggleCompare(): void {
+  if (!feature('compare')) return
+  if (compareOn()) setCompare(false)
+  else if (single) {
+    void alert(t('2画面モードで使えます'), t('右上のレイアウトボタン（Ctrl+Shift+D）で2画面にすると、左右のフォルダーを比較できます。'))
+    return
+  } else {
+    setCompare(true)
+    if (panes.some((p) => p.isHome)) infoToast(t('比較するには、両方のペインでフォルダーを開いてください'), 3000)
+  }
+  commandBar?.update() // (the button shows it is on)
 }
 
 function doToggleFavorite(p: string): void {
@@ -410,6 +461,7 @@ function setShowHidden(on: boolean): void {
     p.render()
   }
   sidebar.refreshTree() // (the tree lists hidden folders too while they are shown)
+  compareListChanged() // (hidden items are compared while they are shown)
   persist()
 }
 
@@ -493,6 +545,7 @@ function applyFeatures(): void {
     settings.syncNav = false
     document.getElementById('btn-sync')!.classList.remove('on')
   }
+  if (!feature('compare') && compareOn()) setCompare(false)
   sidebar.renderLabels()
   sidebar.renderWorkspaces()
   if (booted) commandBar?.update() // at boot the panes have no tabs yet
@@ -609,6 +662,7 @@ function setSingle(on: boolean, homeOnReveal = true): void {
   }
   for (const p of panes) p.relayout()
   commandBar?.update()
+  compareListChanged() // (one pane: nothing to compare with; two again: compared)
   active().focus()
   persist()
 }
@@ -616,6 +670,10 @@ let booted = false
 
 const panes: [PaneView, PaneView] = [new PaneView(host, 0), new PaneView(host, 1)]
 panesEl.append(panes[0].root, splitter, panes[1].root)
+setupCompare(
+  () => panes,
+  () => !single
+)
 
 function active(): PaneView {
   return panes[activeIndex]
@@ -643,7 +701,11 @@ commandBar = new CommandBar(document.getElementById('cmdbar')!, {
   previewVisible: () => preview.visible,
   togglePreview: () => setPreview(!preview.visible),
   openSettings: () => void openSettings(),
-  openHistory: (page) => openHistory(page)
+  openHistory: (page) => openHistory(page),
+  compareOn,
+  toggleCompare,
+  compareOnlyDiff,
+  setCompareOnlyDiff
 })
 
 let storageFullWarned = false
@@ -986,7 +1048,12 @@ onWorkspacesChanged(() => {
 })
 onLabelsChanged(() => {
   persist()
-  for (const p of panes) if (!p.isHome) p.renderList()
+  for (const p of panes) {
+    if (p.isHome) continue
+    // a list filtered by label: lets other items through now
+    if (usesLabels(p.tab.filter)) p.invalidateView()
+    p.renderList()
+  }
 })
 
 /** Items moved / renamed: tabs, search hits, pins, the tray, labels and workspaces follow — all pairs as one mapping
@@ -1170,6 +1237,12 @@ window.addEventListener('keydown', (e) => {
   if (e.ctrlKey && e.shiftKey && !e.altKey && !inInput && k === 'h') {
     e.preventDefault()
     openHistory('steps')
+    return
+  }
+  // フォルダーの比較 (F2 without Shift is 名前の変更: pane.ts)
+  if (e.key === 'F2' && e.shiftKey && !e.ctrlKey && !e.altKey && !inInput) {
+    e.preventDefault()
+    toggleCompare()
     return
   }
   if (e.ctrlKey && e.shiftKey && !e.altKey && k === 's') {

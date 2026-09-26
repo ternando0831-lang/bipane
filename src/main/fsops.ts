@@ -4,6 +4,7 @@ import path from 'node:path'
 import { app, shell, WebContents } from 'electron'
 import type { ConflictInfo, ConflictPolicy, OpFailure, OpProgress, OpRequest, OpResultItem } from '@shared/types'
 import { t } from '@shared/i18n'
+import { timeOrder } from '@shared/compare'
 import { removeEmptyFolders, sameBytes } from './filetools'
 import { describeError, isFixedDrive } from './listing'
 import * as host from './shellhost'
@@ -129,9 +130,10 @@ function isInside(child: string, parent: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
 }
 
-/** `src` is newer than `dest` (「新しい方だけ上書き」). FAT keeps times to 2 seconds: closer than that is the same. */
+/** `src` is newer than `dest` (「新しい方だけ上書き」). FAT keeps times to 2 seconds: closer than that is the same —
+ *  the one rule (@shared/compare) the conflict dialog and フォルダーの比較 go by too. */
 function isNewer(src: Stats, dest: Stats): boolean {
-  return src.mtimeMs > dest.mtimeMs + 2000
+  return timeOrder(src.mtimeMs, dest.mtimeMs) > 0
 }
 
 /** A refusal that trying again would meet again (a folder into itself, a file too big for the file system): reported,

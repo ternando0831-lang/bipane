@@ -264,8 +264,8 @@ export const features: Record<string, Phrase> = {
   '巨大 (4 GB 超)': 'Gigantic (over 4 GB)',
 
   // the filter box, the path's separators, previews
-  '名前の一部のほか、*.jpg　ext:png　kind:画像　size:>10MB　date:今日 のように書けます':
-    'Part of a name, or: *.jpg   ext:png   kind:picture   size:>10MB   date:today',
+  '名前の一部のほか、*.jpg　ext:png　kind:画像　size:>10MB　date:今日　label:赤 のように書けます':
+    'Part of a name, or: *.jpg   ext:png   kind:picture   size:>10MB   date:today   label:red',
   フォルダーを開けませんでした: 'Could not open the folder',
   '（フォルダーはありません）': '(no folders)',
   この中のフォルダー: 'Folders in here',
@@ -413,5 +413,47 @@ export const features: Record<string, Phrase> = {
   '書庫から取り出しています…': 'Taking items out of the archive…',
   書庫から取り出せませんでした: "Couldn't take it out of the archive",
   '項目が多すぎるため（{n} 件）、フォルダーとしては開けません。展開してから開いてください': (v) =>
-    `Too many items (${v['n']}) to open it as a folder. Extract it first`
+    `Too many items (${v['n']}) to open it as a folder. Extract it first`,
+
+  // フォルダーの比較 (comparemode.ts, Shift+F2)
+  左右のフォルダーを比較: 'Compare the two folders',
+  比較をやめる: 'Stop comparing',
+  比較: 'Compare',
+  違いだけ表示: 'Show only differences',
+  違う項目を選ぶ: 'Select what differs',
+  新しい方を反対側へコピー: 'Copy the newer items to the other side',
+  こちらだけの項目を反対側へコピー: 'Copy the items only on this side to the other side',
+  '比較: 違いだけ表示': 'Compare: show only differences',
+  '比較: 違う項目を選ぶ': 'Compare: select what differs',
+  '比較: 新しい方を反対側へコピー': 'Compare: copy the newer items to the other side',
+  '比較: こちらだけの項目を反対側へコピー': 'Compare: copy the items only on this side to the other side',
+  こちらだけ: 'Only here',
+  古い: 'Older',
+  大きさ違い: 'Other size',
+  種類違い: 'Other kind',
+  表記違い: 'Spelled differently',
+  反対側にはありません: 'Not on the other side',
+  反対側より新しい: 'Newer than the other side',
+  反対側より古い: 'Older than the other side',
+  '更新日時は同じで、大きさが違います': 'The same date modified, another size',
+  '同じ名前が、片方ではファイル、もう片方ではフォルダーです': 'The same name is a file on one side and a folder on the other',
+  '反対側に、表記だけ違う同じ名前があります（Mac から来た名前など）。反対側へは送りません':
+    "The other side has the same name written differently (a name that came from a Mac, say). It isn't sent across",
+  '比較: {list}': (v) => `Compared: ${v['list']}`,
+  '比較: すべて同じ': 'Compared: all the same',
+  違いはありません: 'No differences',
+  '比較するには、両方のペインでフォルダーを開いてください': 'To compare, open a folder in both panes',
+  '右上のレイアウトボタン（Ctrl+Shift+D）で2画面にすると、左右のフォルダーを比較できます。':
+    'Switch to two panes with the layout button at the top right (Ctrl+Shift+D) to compare their folders.',
+  コピーする項目がありません: 'Nothing to copy',
+  '左右のフォルダーを比較（こちらだけ・新しい・古い・大きさ違いに印。もう一度押すと終わる）':
+    'Compare the two folders (marks what is only on one side, newer, older or another size; press again to stop)',
+
+  // 写真の選別 in クイックルック
+  '+動画': '+Video',
+  'クイックルックで写真の選別: Delete でごみ箱へ（次の写真へ進む）、1〜7 でカラーラベル（同じ数字でもう一度押すと外す）、0 で外す、Ctrl+Z で元に戻す':
+    'Culling photos in Quick Look: Delete sends one to the Recycle Bin (and shows the next), 1–7 put a color label on it (the same number again takes it off), 0 takes it off, Ctrl+Z undoes',
+  '同じ名前のファイル {n} 個（RAW など）も一緒に移動します。': (v) => `The ${plural(v['n'] ?? '', 'file')} of the same name (RAW and the like) go with it.`,
+  '同じ名前のファイル {n} 個（RAW など）も一緒に削除します。': (v) => `The ${plural(v['n'] ?? '', 'file')} of the same name (RAW and the like) are deleted with it.`,
+  'クイックルックを閉じるまで、次からは確認しません。': "You won't be asked again until Quick Look closes."
 }

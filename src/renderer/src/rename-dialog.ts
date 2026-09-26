@@ -2,6 +2,14 @@ import type { Entry } from '@shared/types'
 import { t } from '@shared/i18n'
 import { modal } from './dialog'
 import { validateName } from './format'
+import { settings } from './state'
+import { photoGroups } from './companions'
+import { expandSeqPattern, usesDate } from './renamepattern'
+
+export interface RenameOptions {
+  /** 撮影日時 into `taken` for these items (the pattern's {date}); resolves once they have it */
+  loadDates?: (entries: Entry[]) => Promise<void>
+}
 
 export interface RenamePair {
   from: string
@@ -30,8 +38,11 @@ function splitExt(e: Entry): { base: string; ext: string } {
  * preview that flags invalid names, duplicates and collisions with untouched siblings.
  * Resolves with the pairs that actually change, or null on cancel.
  */
-export async function batchRenameDialog(entries: Entry[], siblings: Entry[]): Promise<RenamePair[] | null> {
+export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opts: RenameOptions = {}): Promise<RenamePair[] | null> {
   const selected = new Set(entries.map((e) => e.path.toLowerCase()))
+  /** {date}: the pictures' times being read (OK waits for them: "{date}" must not become a name) */
+  let reading = false
+  let open = true
   const others = new Set(siblings.filter((s) => !selected.has(s.path.toLowerCase())).map((s) => s.name.toLowerCase()))
   /** the folder `siblings` were listed from */
   const siblingDir = siblings[0] ? siblings[0].path.slice(0, siblings[0].path.length - siblings[0].name.length).toLowerCase() : ''
@@ -78,13 +89,48 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[]): Pr
         problems++
       }
     }
+    // 連番: a number (and {date}) per item — per picture with 写真の組, whose raw file and sidecars take its new name
+    /** item → its new name without the extension (the ones that go with a picture are not in it) */
+    const seqBase = new Map<Entry, string>()
+    /** item → the picture it is named with */
+    const withPicture = new Map<Entry, Entry>()
+    /** items whose {date} is their modified time (no 撮影日時) */
+    const byMtime = new Set<Entry>()
+    let unread = false
+    if (mode === 'seq') {
+      const pattern = f.pattern.value
+      const wantsDate = usesDate(pattern)
+      if (wantsDate) readDates()
+      const groups = settings.rawPairs ? photoGroups(entries) : null
+      for (const e of entries) {
+        const main = groups?.primaryOf.get(e.path.toLowerCase())
+        if (main && selected.has(main.path.toLowerCase())) {
+          withPicture.set(e, main)
+          continue
+        }
+        const num = String(n++).padStart(digits, '0')
+        let date: number | null = null
+        if (wantsDate) {
+          // (not read yet: OK waits — unless nothing can read it, and the modified time stands in)
+          if (e.taken === undefined && opts.loadDates) unread = true
+          else if (e.taken) date = e.taken
+          else {
+            date = e.mtime
+            byMtime.add(e)
+          }
+        }
+        // one pass, values as they are: a name holding "$&" or "{n}" stays as written
+        seqBase.set(e, expandSeqPattern(pattern, { base: splitExt(e).base, num, date }))
+      }
+    }
     // every item's final name first: an item that keeps its name still occupies it, and names may rotate (a ↔ b)
     const finals = entries.map((e) => {
       const { base, ext } = splitExt(e)
       if (mode === 'seq') {
-        // one pass, values as they are: a name holding "$&" or "{n}" stays as written
-        const num = String(n++).padStart(digits, '0')
-        return f.pattern.value.replace(/\{(name|n)\}/g, (_, k: string) => (k === 'name' ? base : num)) + ext
+        const main = withPicture.get(e)
+        // the picture's new name, and the rest of this one's after the part they share (IMG_0001.CR3.xmp → ….CR3.xmp)
+        if (main) return seqBase.get(main)! + e.name.slice(splitExt(main).base.length)
+        return seqBase.get(e)! + ext
       }
       if (mode === 'replace') {
         // plain text search: the replacement is plain text too ("$1" only means a group with 正規表現)
@@ -105,6 +151,7 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[]): Pr
       const name = finals[i]
       const row = el('div', 'rn-row')
       row.append(el('span', 'rn-old', e.name), el('span', 'rn-arrow', '→'), el('span', 'rn-new', name))
+      if (byMtime.has(e)) row.append(el('span', 'rn-note', t('撮影日時なし: 更新日時')))
       if (name === e.name) row.classList.add('same')
       else {
         let why = validateName(name)
@@ -121,9 +168,30 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[]): Pr
       preview.append(row)
     })
     pairs = out
-    summary.textContent = problems ? t('{n} 件変更 ／ {p} 件に問題', { n: out.length, p: problems }) : t('{n} 件変更', { n: out.length })
-    summary.classList.toggle('bad', problems > 0)
-    if (okBtn) okBtn.disabled = problems > 0 || out.length === 0
+    waiting = unread
+    summary.textContent = unread
+      ? t('撮影日時を読んでいます…')
+      : problems
+        ? t('{n} 件変更 ／ {p} 件に問題', { n: out.length, p: problems })
+        : t('{n} 件変更', { n: out.length })
+    summary.classList.toggle('bad', problems > 0 && !unread)
+    if (okBtn) okBtn.disabled = unread || problems > 0 || out.length === 0
+  }
+  /** {date} needs the pictures' times: read the ones not known yet (once), then work the names out again. */
+  let waiting = false
+  const readDates = (): void => {
+    if (reading || !opts.loadDates) return
+    const missing = entries.filter((e) => e.taken === undefined)
+    if (!missing.length) return
+    reading = true
+    void opts
+      .loadDates(missing)
+      .catch(() => {
+        for (const e of missing) e.taken ??= 0 // (not read: their modified time stands in, as for any file without one)
+      })
+      .finally(() => {
+        if (open) compute()
+      })
   }
 
   const r = await modal({
@@ -162,7 +230,7 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[]): Pr
       }
       const numbers = el('div', 'rn-inline')
       numbers.append(field(t('開始'), f.start), field(t('桁数'), f.digits))
-      panels.seq.append(field(t('パターン（{name} = 元の名前, {n} = 番号）'), f.pattern), numbers)
+      panels.seq.append(field(t('パターン（{name} = 元の名前、{n} = 番号、{date} = 撮影日時）'), f.pattern), numbers)
       panels.replace.append(
         field(t('検索'), f.search),
         field(t('置換'), f.replace),
@@ -179,7 +247,7 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[]): Pr
       { label: t('キャンセル'), value: 'cancel' },
       { label: t('変更'), value: 'ok', primary: true }
     ],
-    isDisabled: (v) => v === 'ok' && (problems > 0 || pairs.length === 0),
+    isDisabled: (v) => v === 'ok' && (waiting || problems > 0 || pairs.length === 0),
     initialFocus: () => {
       setTimeout(() => {
         okBtn = preview.closest('.dialog')?.querySelector<HTMLButtonElement>('.btn.primary') ?? null
@@ -190,5 +258,6 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[]): Pr
       return f.pattern
     }
   })
+  open = false
   return r === 'ok' ? pairs : null
 }

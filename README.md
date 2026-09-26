@@ -70,7 +70,9 @@ src/renderer/  UI（フレームワーク不使用の TypeScript）
   ops.ts       ファイル操作の進行管理（衝突ダイアログ・進捗・完了通知・失敗の報告と再試行＝opreport.ts）
   undo.ts      元に戻す／やり直す
   journal.ts   操作の履歴の保存（前のセッションの分も）。history-panel.ts がその一覧と「このフォルダーで削除した項目」
-  settings-dialog.ts / rename-dialog.ts / dirsize.ts / thumbs.ts / dialog.ts / menu.ts / icons.ts / format.ts / state.ts
-src/shared/    型定義（IPC の契約）
+  comparemode.ts フォルダーの比較（Shift+F2）の状態。判定は src/shared/compare.ts
+  quicklook.ts クイックルック（写真の選別: Delete・1〜7 のラベル。companions.ts が RAW＋JPEG などの組）
+  settings-dialog.ts / rename-dialog.ts（renamepattern.ts: {date}）/ dirsize.ts / thumbs.ts / dialog.ts / menu.ts / icons.ts / format.ts / state.ts
+src/shared/    型定義（IPC の契約）、compare.ts（「新しい」の 2 秒と比較の判定）
 design/        旧デザイン（Claude Design「新UI」）の記録。現在の見た目の基準は Windows 11 のエクスプローラー
 ```

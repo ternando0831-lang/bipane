@@ -47,6 +47,11 @@ export interface CommandContext {
   saveWorkspace(): void
   openWorkspace(id: string): void
   showLabel(color: LabelColor): void
+  /** フォルダーの比較 (comparemode.ts) */
+  compareOn(): boolean
+  toggleCompare(): void
+  compareOnlyDiff(): boolean
+  setCompareOnlyDiff(on: boolean): void
 }
 
 interface Cmd {
@@ -139,6 +144,12 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'layout', key: '2 画面と 1 画面を切り替え', icon: G.otherPane, shortcut: 'Ctrl+Shift+D', run: () => c.setSingle(c.dual()) },
     { id: 'swap', key: '左右のペインを入れ替え', icon: G.otherPane, shortcut: 'Ctrl+U', when: () => c.dual(), run: () => c.swapPanes() },
     { id: 'sync', key: 'ペインの同期ナビゲーション', icon: G.link, shortcut: 'Ctrl+Shift+S', feature: 'syncNav', when: () => c.dual(), run: () => c.setSyncNav(!settings.syncNav) },
+    // フォルダーの比較: on / off, then what it offers while on
+    { id: 'compare', key: '左右のフォルダーを比較', icon: G.compare, shortcut: 'Shift+F2', feature: 'compare', when: () => c.dual(), run: () => c.toggleCompare() },
+    { id: 'compareOnlyDiff', key: '比較: 違いだけ表示', icon: G.compare, feature: 'compare', when: () => c.compareOn(), run: () => c.setCompareOnlyDiff(!c.compareOnlyDiff()) },
+    { id: 'compareSelect', key: '比較: 違う項目を選ぶ', icon: G.compare, feature: 'compare', when: () => c.compareOn() && folder(), run: () => a().selectCompared() },
+    { id: 'compareNewer', key: '比較: 新しい方を反対側へコピー', icon: G.toOtherCopy, feature: 'compare', when: () => c.compareOn() && folder(), run: () => void a().sendCompared('newer') },
+    { id: 'compareOnly', key: '比較: こちらだけの項目を反対側へコピー', icon: G.toOtherCopy, feature: 'compare', when: () => c.compareOn() && folder(), run: () => void a().sendCompared('only') },
     { id: 'revealNav', key: 'ナビゲーション ウィンドウで表示', shortcut: 'Ctrl+Shift+E', when: folder, run: () => c.revealInNav(a().tab.path) },
     { id: 'theme', key: 'テーマを切り替え（システム → ライト → ダーク）', icon: G.theme, shortcut: 'Ctrl+Shift+L', run: () => c.cycleTheme() },
     { id: 'settings', key: '設定', icon: G.settings, shortcut: 'Ctrl+,', run: () => c.openSettings() },

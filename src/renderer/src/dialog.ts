@@ -1,5 +1,6 @@
 import type { ConflictInfo, ConflictPolicy } from '@shared/types'
 import { t } from '@shared/i18n'
+import { timeOrder } from '@shared/compare'
 import { formatDate, formatSize } from './format'
 import { closeMenu } from './menu'
 
@@ -208,8 +209,9 @@ export async function conflict(items: Array<string | ConflictInfo>, destDir: str
             if (newer) d.append(el('span', 'conflict-badge', t('新しい')))
             return d
           }
-          const diff = info.src.mtime - info.dest.mtime
-          li.append(side(t('入ってくる項目'), info.src, diff > 2000), side(t('既にある項目'), info.dest, diff < -2000))
+          // (the 2 seconds 新しい方だけ上書き and フォルダーの比較 go by: @shared/compare)
+          const newer = timeOrder(info.src.mtime, info.dest.mtime)
+          li.append(side(t('入ってくる項目'), info.src, newer > 0), side(t('既にある項目'), info.dest, newer < 0))
         } else if (info?.src.isDir && info.dest.isDir) li.append(el('span', 'conflict-note muted', t('フォルダーの中身を統合します')))
         ul.append(li)
       })

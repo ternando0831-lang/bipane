@@ -1,11 +1,35 @@
 // The filter box: what used to be "the name contains this" also takes wildcards and a few conditions, like
-// Explorer's search box — `*.jpg`, `ext:png`, `kind:画像`, `size:>10MB`, `date:今日` / `date:>2024-01-01`. Every term
-// must hold. Windows names cannot contain * ? " : so none of this can mean a real name. Pure (tests run it in Node).
+// Explorer's search box — `*.jpg`, `ext:png`, `kind:画像`, `size:>10MB`, `date:今日` / `date:>2024-01-01`,
+// `label:赤` (カラーラベル). Every term must hold. Windows names cannot contain * ? " : so none of this can mean a real
+// name. Pure (tests run it in Node): the labels come in as `labelOf`.
 import type { Entry } from '@shared/types'
 import { formatKind } from '@shared/formats'
 import { fold, foldKana, wildMatch } from '@shared/textmatch'
+import type { LabelColor } from './labels'
 
 export type Matcher = (e: Entry) => boolean
+/** an item's カラーラベル (labels.ts labelOf) */
+export type LabelOf = (path: string) => LabelColor | undefined
+
+/** label: words (English and Japanese, compared as fold does with kana folding on) → a color, or none / any */
+const LABEL_WORDS: Array<{ words: string[]; value: LabelColor | 'none' | 'any' }> = [
+  { words: ['red', '赤', 'あか', 'レッド'], value: 'red' },
+  { words: ['orange', 'オレンジ', '橙', 'だいだい'], value: 'orange' },
+  { words: ['yellow', '黄', '黄色', 'きいろ', 'イエロー'], value: 'yellow' },
+  { words: ['green', '緑', 'みどり', 'グリーン'], value: 'green' },
+  { words: ['blue', '青', 'あお', 'ブルー'], value: 'blue' },
+  { words: ['purple', '紫', 'むらさき', 'パープル'], value: 'purple' },
+  { words: ['gray', 'grey', 'グレー', 'グレイ', '灰色', '灰', 'はいいろ'], value: 'gray' },
+  { words: ['none', 'no', 'なし', '無し'], value: 'none' },
+  { words: ['any', 'yes', 'あり', '有り'], value: 'any' }
+]
+let labelWords: Map<string, LabelColor | 'none' | 'any'> | null = null
+function labelWord(w: string): LabelColor | 'none' | 'any' | undefined {
+  // (folded the same way whatever the setting says: ｸﾞﾚｰ and ぐれー are grey either way)
+  labelWords ??= new Map(LABEL_WORDS.flatMap((x) => x.words.map((k) => [fold(k, true), x.value] as const)))
+  return labelWords.get(fold(w.trim(), true))
+}
+const LABEL_KEYS = new Set(['label', 'ラベル'])
 
 /** An entry's name as it is compared (textmatch.ts fold), kept per entry: the filter tests every row on each key. */
 const folded = new WeakMap<Entry, { on: boolean; name: string }>()
@@ -125,7 +149,7 @@ function globMatcher(pattern: string): Matcher {
 }
 
 /** One term → a matcher. */
-function term(raw: string, now: number): Matcher {
+function term(raw: string, now: number, labelOf?: LabelOf): Matcher {
   // the condition is read in its NFKC form: typed with the IME on, `種類：画像` / `サイズ：＞１０ＭＢ` come with full-width
   // characters (the Japanese keys cannot even be typed with it off). Text to find in names is taken as it is
   const norm = raw.normalize('NFKC')
@@ -171,6 +195,17 @@ function term(raw: string, now: number): Matcher {
         if (op === '<=') return (e) => e.mtime < to
         return (e) => e.mtime >= from && e.mtime < to
       }
+      case 'label':
+      case 'ラベル': {
+        // one color or several (label:red,blue), none / any; a word that is no color leaves it as text
+        const want = arg.split(/[,;|]/).filter((x) => x.trim()).map(labelWord)
+        if (!want.length || want.some((x) => x === undefined)) break
+        const set = new Set(want)
+        return (e) => {
+          const c = labelOf?.(e.path)
+          return c ? set.has(c) || set.has('any') : set.has('none')
+        }
+      }
     }
   }
   if (/[*?]/.test(raw)) return globMatcher(raw)
@@ -183,9 +218,23 @@ function term(raw: string, now: number): Matcher {
  * "double quotes" may hold spaces); all of them must hold. A condition that makes no sense ("size:big") is taken as
  * text to find in the names, as the plain filter always did.
  */
-export function compileFilter(query: string, now = Date.now()): Matcher | null {
-  const terms = [...query.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => (m[1] ?? m[2]).trim()).filter(Boolean)
+export function compileFilter(query: string, now = Date.now(), labelOf?: LabelOf): Matcher | null {
+  const terms = splitTerms(query)
   if (!terms.length) return null
-  const tests = terms.map((x) => term(x, now))
+  const tests = terms.map((x) => term(x, now, labelOf))
   return (e) => tests.every((f) => f(e))
+}
+
+/** The terms: separated by spaces, a term in "double quotes" may hold spaces. */
+function splitTerms(query: string): string[] {
+  return [...query.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => (m[1] ?? m[2]).trim()).filter(Boolean)
+}
+
+/** The query has a label: condition (a label put on or taken off changes what it lets through). */
+export function usesLabels(query: string): boolean {
+  return splitTerms(query).some((x) => {
+    const n = x.normalize('NFKC')
+    const colon = n.indexOf(':')
+    return colon > 0 && LABEL_KEYS.has(n.slice(0, colon).toLowerCase())
+  })
 }

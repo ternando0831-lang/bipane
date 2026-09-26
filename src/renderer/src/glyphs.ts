@@ -47,5 +47,7 @@ export const G = {
   redo: 'M11 3.5l3 3-3 3M14 6.5H6.5a4 4 0 0 0 0 8H9',
   refresh: 'M13 8a5 5 0 1 1-1.5-3.6M13 3v3h-3',
   /** 操作の履歴: a clock with the hands going back */
-  history: 'M2.6 8a5.5 5.5 0 1 0 1.6-3.9M2.2 2.4v2.8H5M8 5v3.3l2.2 1.4'
+  history: 'M2.6 8a5.5 5.5 0 1 0 1.6-3.9M2.2 2.4v2.8H5M8 5v3.3l2.2 1.4',
+  /** フォルダーの比較: two lists side by side, one line missing on the right */
+  compare: 'M1.5 2.5h5v11h-5zM9.5 2.5h5v11h-5zM3 5.5h2M3 8h2M3 10.5h2M11 5.5h2M11 10.5h2'
 }

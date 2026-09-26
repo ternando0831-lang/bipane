@@ -408,6 +408,17 @@ const sections: Section[] = [
           )
         }),
         card({
+          title: t('写真の RAW と JPEG を組にする'),
+          desc: t(
+            'クイックルックでの写真の選別で、同じ名前の JPEG／HEIC と RAW・.xmp・.aae・Live Photo の .mov を 1 枚として表示し、削除とカラーラベルを組ごとに行います。まとめて名前を変更（連番）でも同じ名前にします。一覧ではそれぞれ表示します'
+          ),
+          keywords: 'raw jpeg heic pair photo cull quick look live photo',
+          control: toggle(
+            (p) => p.rawPairs,
+            (on) => update({ rawPairs: on })
+          )
+        }),
+        card({
           title: t('シングルクリックで開く'),
           desc: t('クリックでフォルダーやファイルを開きます。選ぶときは Ctrl か Shift を押しながらクリック'),
           keywords: 'single click open',
@@ -487,6 +498,10 @@ const sections: Section[] = [
         history: [
           t('操作の履歴'),
           t('コピー・移動・削除などの操作を 60 日分記録し、アプリを閉じた後でも一覧から元に戻せます（Ctrl+Shift+H）。フォルダーごとに、削除してごみ箱にある項目も一覧できます。オフにすると以後は記録しません（記録した分は残り、オンに戻すと使えます。消すときはオフにする前に履歴の「履歴を消去」で）')
+        ],
+        compare: [
+          t('フォルダーの比較'),
+          t('2 画面で、左右のフォルダーの違い（片側だけ・新しい・古い・大きさ違い）に印を付け、違う項目だけを反対側へコピーできます（Shift+F2）')
         ]
       }
       for (const k of FEATURE_KEYS) {
