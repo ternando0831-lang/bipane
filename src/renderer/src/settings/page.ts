@@ -196,7 +196,19 @@ const sections: Section[] = [
         }),
         group(t('既定のアプリ')),
         defaultFmCard(),
-        winECard()
+        winECard(),
+        group(t('ピン留め')),
+        card({
+          title: t('Windows のクイック アクセスと共有する'),
+          desc: t(
+            'ピン留めをエクスプローラーのクイック アクセスと同じにします（ファイルを開く・保存するダイアログにも出ます）。並びと名前はエクスプローラーと同じで、変えるときはエクスプローラーで変えます。オフにすると、そのときのピン留めを Explore Me だけのものとして残します'
+          ),
+          keywords: 'quick access pin pinned favorites explorer クイックアクセス お気に入り',
+          control: toggle(
+            (p) => p.shareQuickAccess,
+            (on) => update({ shareQuickAccess: on })
+          )
+        })
       )
     }
   },
@@ -281,7 +293,18 @@ const sections: Section[] = [
             (p) => (p.newTabAtEnd ? 'end' : 'next'),
             (v) => update({ newTabAtEnd: v === 'end' })
           )
-        })
+        }),
+        group(t('常駐')),
+        card({
+          title: t('閉じても通知領域に残す'),
+          desc: t('× で閉じてもバックグラウンドで待機し、次に開くのがすぐになります。終了するときは、通知領域のアイコンを右クリックして「終了」を選びます'),
+          keywords: 'resident tray background notification area 常駐 タスクトレイ',
+          control: toggle(
+            (p) => p.resident,
+            (on) => update({ resident: on })
+          )
+        }),
+        loginItemCard()
       )
     }
   },
@@ -675,6 +698,57 @@ function winECard(): HTMLElement {
     desc: t('Windows キー + E で、エクスプローラーの代わりに Explore Me が開きます（起動中なら新しいタブ）。切り替えは、サインインし直すか PC を再起動すると反映されます'),
     keywords: 'win+e windows key shortcut explorer',
     control: wrap
+  })
+  c.append(note)
+  return c
+}
+
+// ---------------------------------------------------------------- サインイン時に起動 (the registry too: HKCU\…\Run)
+function loginItemCard(): HTMLElement {
+  const wrap = el('label', 's-toggle')
+  const text = el('span', 's-toggle-text')
+  const input = el('input')
+  input.type = 'checkbox'
+  input.setAttribute('role', 'switch')
+  const track = el('span', 's-toggle-track')
+  wrap.append(text, input, track)
+  const note = el('div', 's-card-note')
+  const show = (s: { on: boolean; blocked: boolean; allowed: boolean }): void => {
+    input.checked = s.on
+    input.disabled = !s.allowed
+    text.textContent = s.on ? t('オン') : t('オフ')
+    note.textContent = !s.allowed
+      ? t('インストールした Explore Me でだけ設定できます')
+      : s.blocked
+        ? t('Windows の設定（アプリ → スタートアップ）でオフになっているため、サインイン時には起動しません')
+        : ''
+  }
+  const read = (): void => void api.app.loginItem().then(show)
+  read()
+  // (turning 常駐 off takes this off too, in the main process)
+  let resident: boolean | null = null
+  syncers.push((p) => {
+    if (resident !== null && resident !== p.resident) setTimeout(read, 300)
+    resident = p.resident
+  })
+  input.addEventListener('change', () => {
+    const on = input.checked
+    input.disabled = true
+    note.textContent = ''
+    void api.app
+      .setLoginItem(on)
+      .then(read)
+      .catch((err: Error) => {
+        read()
+        setTimeout(() => (note.textContent = `${t('サインイン時の起動を変更できませんでした')}: ${err.message}`), 100)
+      })
+  })
+  const c = card({
+    title: t('サインイン時に起動する'),
+    desc: t('Windows にサインインしたとき、ウィンドウを出さずに起動して通知領域で待機します'),
+    keywords: 'startup login sign in background スタートアップ 自動起動',
+    control: wrap,
+    when: (p) => p.resident
   })
   c.append(note)
   return c

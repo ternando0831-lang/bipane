@@ -229,6 +229,37 @@ namespace ShellHost {
     }
 
     /// <summary>
+    /// Rename through the shell's own file operation (クイック アクセスと共有): a pin on the folder moves along with it and
+    /// keeps its place — Node's rename leaves the pin at the old path, and no change notice sent afterwards moves it
+    /// (measured 2026-09-27). Nothing is shown: the app has checked the new name, and says what went wrong itself.
+    /// </summary>
+    public static string Rename(string from, string to) {
+      if (from.Length >= 260 || to.Length >= 260) throw new HostError("ELONG", "path too long for SHFileOperation");
+      // onto a folder that is there, the shell merges the two without a word (measured): never (a change of case only
+      // names the same folder)
+      if (!string.Equals(from, to, StringComparison.OrdinalIgnoreCase) && (Directory.Exists(to) || File.Exists(to)))
+        throw new HostError("EEXIST", "exists: " + to);
+      IntPtr pFrom = Marshal.StringToHGlobalUni(from + "\0\0");
+      IntPtr pTo = Marshal.StringToHGlobalUni(to + "\0\0");
+      try {
+        var op = new SHFILEOPSTRUCT();
+        op.hwnd = IntPtr.Zero;
+        op.wFunc = 4; // FO_RENAME
+        op.pFrom = pFrom;
+        op.pTo = pTo;
+        // NOCONFIRMATION | SILENT | NOERRORUI | NOCONFIRMMKDIR
+        op.fFlags = (ushort)(0x10 | 0x4 | 0x400 | 0x200);
+        int rc = Win.SHFileOperationW(ref op);
+        if (op.fAnyOperationsAborted) throw new HostError("ECANCELED", "rename aborted");
+        if (rc != 0) throw rc < 0x70 ? Listing.ErrorFor(rc, from) : new HostError("ERENAME", "0x" + rc.ToString("x"));
+        return "null";
+      } finally {
+        Marshal.FreeHGlobal(pFrom);
+        Marshal.FreeHGlobal(pTo);
+      }
+    }
+
+    /// <summary>
     /// Electron 33 drops the window's glass margins when it maximizes and never puts them back, so Mica comes out
     /// black while maximized and stays black after restoring. main calls this after a restore: extending the frame over
     /// the whole client area again brings Mica back (works from this process too).

@@ -303,6 +303,10 @@ namespace ShellHost {
         case "shellNewCreate": OnPool(id, delegate { return ShellNew.Create(a.Str("ext"), a.Str("path")); }); break;
         case "photoDates": PhotoDates.Enqueue(id, a.Strs("paths"), a.StrOr("key", "")); break;
         case "photoDatesCancel": PhotoDates.Cancel(a.Strs("keys")); Reply(id, "null"); break;
+        case "qaList": OnOwnSta(id, delegate { return QuickAccess.List(); }); break;
+        case "qaPin": OnOwnSta(id, delegate { return QuickAccess.Pin(a.Str("path")); }); break;
+        case "qaUnpin": OnOwnSta(id, delegate { return QuickAccess.Unpin(a.Str("path")); }); break;
+        case "shellRename": OnOwnSta(id, delegate { return ShellOps.Rename(a.Str("from"), a.Str("to")); }); break;
         default: Fail(id, new HostError("EINVAL", "unknown op " + op)); break;
       }
     }

@@ -94,7 +94,16 @@ export class HomeView {
             { label: t('新しいタブで開く'), action: () => open('tab') },
             { label: t('反対側のペインで開く'), action: () => open('other') },
             { separator: true },
-            { label: isFavorite(opts.path) ? t('お気に入りから削除') : t('お気に入りに追加'), action: () => this.host.toggleFavorite(opts.path) }
+            {
+              label: settings.shareQuickAccess
+                ? isFavorite(opts.path)
+                  ? t('クイック アクセスから外す')
+                  : t('クイック アクセスにピン留め')
+                : isFavorite(opts.path)
+                  ? t('お気に入りから削除')
+                  : t('お気に入りに追加'),
+              action: () => this.host.toggleFavorite(opts.path)
+            }
           ]
         : [
             { label: t('開く'), action: () => open('active') },
@@ -122,17 +131,22 @@ export class HomeView {
   /** Rebuild everything. Drives and recent files come from IPC; the rest from `settings`. */
   async render(): Promise<void> {
     const my = ++this.seq
-    const places = this.host.places()
-    const quick = places.map((p) =>
-      this.card({
-        label: p.kind === 'home' ? t('ユーザー フォルダー') : p.name,
-        sub: p.path,
-        path: p.path,
-        isDir: true,
-        icon: iconEl(stubEntry(p.path, true, 0, true), 32)
-      })
-    )
-    const favs = settings.favorites.map((f) => this.card({ label: f.name, sub: f.path, path: f.path, isDir: true, icon: iconEl(stubEntry(f.path, true, 0, true), 32) }))
+    const pinCards = settings.favorites.map((f) => this.card({ label: f.name, sub: f.path, path: f.path, isDir: true, icon: iconEl(stubEntry(f.path, true, 0, true), 32) }))
+    // shared with Quick Access (設定 → 全般): クイックアクセス is Windows' pins, as in Explorer's home — no お気に入り of
+    // its own then
+    const shared = settings.shareQuickAccess
+    const quick = shared
+      ? pinCards
+      : this.host.places().map((p) =>
+          this.card({
+            label: p.kind === 'home' ? t('ユーザー フォルダー') : p.name,
+            sub: p.path,
+            path: p.path,
+            isDir: true,
+            icon: iconEl(stubEntry(p.path, true, 0, true), 32)
+          })
+        )
+    const favs = shared ? [] : pinCards
     const recent = settings.recent.map((p) =>
       this.card({
         label: baseName(p) || p,

@@ -71,7 +71,7 @@ import {
   DEFAULT_COLUMNS,
   detailsMax,
   inTray,
-  isFavorite,
+  pinLabel,
   newTab,
   rememberFolderSort,
   rememberFolderView,
@@ -3218,7 +3218,7 @@ export class PaneView {
           ]
         : []),
       ...(one && one.isDir
-        ? [{ label: isFavorite(one.path) ? t('ピン留めを外す') : t('ナビゲーションにピン留め'), icon: G.star, action: () => this.host.toggleFavorite(one.path) }]
+        ? [{ label: pinLabel(one.path), icon: G.star, action: () => this.host.toggleFavorite(one.path) }]
         : []),
       ...(one && one.isDir
         ? [
@@ -3291,7 +3291,7 @@ export class PaneView {
         { separator: true },
         { label: t('最新の情報に更新'), icon: G.refresh, shortcut: keyLabel('refresh', 'F5'), action: () => void this.refresh() },
         { label: t('隠しファイル'), icon: G.hidden, checked: settings.showHidden, shortcut: keyLabel('hidden', 'Ctrl+H'), action: () => this.host.setShowHidden(!settings.showHidden) },
-        { label: isFavorite(p) ? t('ピン留めを外す') : t('ナビゲーションにピン留め'), icon: G.star, shortcut: keyLabel('pin', 'Ctrl+D'), action: () => this.host.toggleFavorite(p) },
+        { label: pinLabel(p), icon: G.star, shortcut: keyLabel('pin', 'Ctrl+D'), action: () => this.host.toggleFavorite(p) },
         ...(feature('syncNav')
           ? [{ label: t('ペインの同期ナビゲーション'), icon: G.link, checked: settings.syncNav, shortcut: keyLabel('sync', 'Ctrl+Shift+S'), action: () => this.host.setSyncNav(!settings.syncNav) }]
           : []),

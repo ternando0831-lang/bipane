@@ -31,6 +31,7 @@ import {
   runOp,
   setArchiveStager,
   setWatchForeground,
+  setWatchHidden,
   trashPaths,
   unwatchDir,
   watchDir,
@@ -64,7 +65,9 @@ import { checkZipPassword, createArchive, listZip, readZipParts, unzip, zipEntri
 import { archiveOptions, check7zPassword, entries7z, extract7z, list7z } from './sevenzip'
 import { SEVEN_ZIP_EXTS } from '@shared/archives'
 import { isDefaultFileManager, isWinE, repairDefaultFileManager, setDefaultFileManager, setWinE } from './defaultfm'
-import { checkForUpdates, initUpdates, installUpdate, updateState } from './updater'
+import { checkForUpdates, initUpdates, installUpdate, onUpdateStateChange, updateState } from './updater'
+import { qaList, qaPin, qaUnpin, renameThroughShell, shellRename, watchQuickAccess } from './quickaccess'
+import { loginItemAllowed, loginItemState, setLoginItem, showTray, startedInBackground, trayLanguageChanged, trayUpdateReady, type TrayActions } from './resident'
 
 let win: BrowserWindow | null = null
 
@@ -159,11 +162,35 @@ function createWindow(): void {
       plugins: true // Chromium's built-in PDF viewer for the preview pane
     }
   })
-  if (state.maximized) win.maximize()
+  // (maximize() shows a hidden window: started at sign-in, it waits for the first time the window is asked for)
+  if (state.maximized) {
+    if (startedInBackground) maximizeOnShow = true
+    else win.maximize()
+  }
   trackWindowState(win)
   initUpdates()
   shellhost.setOwnerWindow(win.getNativeWindowHandle().readBigInt64LE(0).toString())
-  win.once('ready-to-show', () => win?.show())
+  win.once('ready-to-show', () => {
+    if (!startedInBackground) win?.show()
+  })
+  // started at sign-in: hidden from the start — no watch handles (they would block renaming the folders above the tabs'
+  // and ejecting their drives) and no polling, until the window is first shown
+  if (startedInBackground) {
+    setWatchHidden(true)
+    setWatchForeground(false)
+  }
+  // 常駐: hidden, the lists are not polled (fsops.ts) and a change of the pins waits until the window is back
+  win.on('hide', () => setWatchHidden(true))
+  win.on('show', () => {
+    shownOnce = true
+    setWatchHidden(false)
+    if (qaPending && win && !win.isDestroyed()) {
+      qaPending = false
+      win.webContents.send('qa:changed')
+    }
+  })
+  // Windows is signing out or shutting down: the × must not keep the app hidden then
+  win.on('session-end', () => (quitting = true))
   // The renderer owns every shortcut. Without this the default menu grabs Alt (menu bar), Ctrl+R (reload)
   // and friends before the page sees them; DevTools stays reachable on F12 while unpackaged.
   win.webContents.on('before-input-event', (e, input) => {
@@ -172,9 +199,10 @@ function createWindow(): void {
       e.preventDefault()
     }
   })
-  // safety net: never leave the user with an invisible window
+  // safety net: never leave the user with an invisible window (started at sign-in, it is meant to be one; and one
+  // hidden already with × (常駐) stays so — it brought such a window back 3 s after the start)
   setTimeout(() => {
-    if (win && !win.isDestroyed() && !win.isVisible()) win.show()
+    if (!startedInBackground && !shownOnce && win && !win.isDestroyed() && !win.isVisible()) win.show()
   }, 3000)
   win.webContents.on('did-fail-load', (_e, code, desc, url) => console.error('[load failed]', code, desc, url))
   win.webContents.on('did-finish-load', () => console.log('[loaded]', win?.webContents.getURL()))
@@ -223,8 +251,14 @@ function createWindow(): void {
   })
   // nothing the app shows is a download (a link in a previewed document could offer one): no save dialogs
   win.webContents.session.on('will-download', (e) => e.preventDefault())
-  // quitting in the middle of a copy / an extraction leaves damaged files under their final names: ask first
   win.on('close', (e) => {
+    // 常駐: the × hides the window (a copy under way goes on); the app ends from the notification area's 終了
+    if (resident && !quitting) {
+      e.preventDefault()
+      hideWindow()
+      return
+    }
+    // quitting in the middle of a copy / an extraction leaves damaged files under their final names: ask first
     if (closeAnyway || !writingJobs()) return
     e.preventDefault()
     void confirmCloseDuringJobs()
@@ -252,6 +286,79 @@ function createWindow(): void {
 
 /** Set once the user chose to stop the file operations still running and close. */
 let closeAnyway = false
+/** 常駐 (設定 → 起動とウィンドウ, from the page): the × hides the window */
+let resident = false
+/** the app is really ending (the notification area's 終了, Windows signing out, an update): the × hides no more */
+let quitting = false
+/** the window has been on screen (started at sign-in, it has not until asked for) */
+let shownOnce = false
+/** started hidden from a maximized window: maximized when first shown */
+let maximizeOnShow = false
+/** the Quick Access pins changed while the window was hidden: the page hears of it when it is shown */
+let qaPending = false
+
+/** Bring the window up: from the notification area, a second launch, a folder opened from Windows. */
+function showWindow(): void {
+  if (!win || win.isDestroyed()) return
+  if (maximizeOnShow) {
+    maximizeOnShow = false
+    win.maximize() // (shows it)
+  } else if (win.isMinimized()) win.restore()
+  else if (!win.isVisible()) win.show()
+  win.focus()
+}
+/** 常駐: × hides the window instead of ending the app. The settings window, which belongs to it, closes. */
+function hideWindow(): void {
+  if (!win || win.isDestroyed()) return
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close()
+  win.hide()
+}
+/** Hand a path to the page (a new tab), or keep it for the page's first launch paths while it is still starting. */
+function openInPage(p: string): void {
+  if (rendererBooted && win && !win.isDestroyed()) win.webContents.send('app:openPath', p)
+  else launchQueue.push(p)
+}
+const trayActions: TrayActions = {
+  open: () => showWindow(),
+  newTab: () => {
+    showWindow()
+    openInPage('home:')
+  },
+  settings: () => {
+    showWindow()
+    openSettingsWindow('')
+  },
+  installUpdate: () => {
+    showWindow() // (asked about a copy under way in the window)
+    void installUpdateWhenIdle()
+  },
+  quit: () => {
+    quitting = true
+    if (writingJobs()) showWindow() // (asked about a copy under way in the window)
+    app.quit()
+  }
+}
+/** The page said whether it stays resident (at start-up, and on a change in the settings). */
+function setResident(on: boolean): void {
+  resident = on
+  // started at sign-in: the icon is there from the start (the page says so a moment later)
+  showTray(on || (startedInBackground && !shownOnce), trayActions)
+  if (on) return
+  // サインイン時に起動 goes with it: started hidden with no way back to the window, the app would only be using memory
+  if (loginItemAllowed() && loginItemState().on) {
+    try {
+      setLoginItem(false)
+    } catch (err) {
+      console.error('[resident] login item', describeError(err))
+    }
+  }
+  // started at sign-in by an entry no longer wanted (resident turned off meanwhile): nothing to show — end
+  if (startedInBackground && !shownOnce) {
+    quitting = true
+    app.quit()
+  }
+}
+
 /** page-side changes under way (fs:busy): id → unregister */
 const pageBusy = new Map<string, () => void>()
 let askingToClose = false
@@ -269,7 +376,10 @@ async function confirmCloseDuringJobs(): Promise<void> {
       cancelId: 0,
       noLink: true
     })
-    if (r.response !== 1) return
+    if (r.response !== 1) {
+      quitting = false // (the notification area's 終了 waits: the × hides the window again meanwhile)
+      return
+    }
     // each job removes what it was writing when it stops; give them the time to
     await cancelWritingJobs(15_000)
     closeAnyway = true
@@ -594,6 +704,17 @@ function registerIpc(): void {
       }
       // a pane showing the inside of the folder holds a watch that would make Windows refuse the rename
       try {
+        // クイック アクセスと共有: a pinned folder (or one with a pin inside) is renamed by the shell — only its own rename
+        // takes the pin along, in its place. A path too long for it, or no helper: Node's (the page moves the pin then)
+        if (await renameThroughShell(from)) {
+          try {
+            await releaseWatches([from], () => shellRename(from, to))
+            return
+          } catch (err) {
+            const code = (err as { code?: string }).code
+            if (!shellhost.isHostFailure(err) && code !== 'ELONG') throw err
+          }
+        }
         await releaseWatches([from], () => fs.rename(from, to))
       } catch (err) {
         // in use: say by what (Restart Manager), as Explorer's own message does
@@ -828,10 +949,27 @@ function registerIpc(): void {
   ipc.handle('archive:openItem', wrap((p: string) => takeOutToOpen(p)))
   ipc.handle('archive:clipFolder', wrap(() => clipFolder()))
 
+  // ---- クイック アクセス (quickaccess.ts) ----
+  const aPath = (p: unknown): string => {
+    if (typeof p !== 'string' || !p || p.length > 32_767) throw new Error('bad path')
+    return p
+  }
+  ipc.handle('qa:list', wrap(() => qaList()))
+  ipc.handle('qa:pin', wrap((p: unknown) => qaPin(aPath(p))))
+  ipc.handle('qa:unpin', wrap((p: unknown) => qaUnpin(aPath(p))))
+  ipc.on('qa:watch', (_e, on: unknown) =>
+    watchQuickAccess(on === true, () => {
+      if (!win || win.isDestroyed()) return
+      if (!win.isVisible()) qaPending = true
+      else win.webContents.send('qa:changed')
+    })
+  )
+
   // ---- app ----
   let repaired = false
   ipc.on('app:setLang', (_e, lang: unknown) => {
     if (lang === 'ja' || lang === 'en') setLang(lang)
+    trayLanguageChanged()
     // the default-file-manager check writes a label Windows shows: in the language the app uses, so after this
     if (!repaired) {
       repaired = true
@@ -847,6 +985,9 @@ function registerIpc(): void {
   ipc.handle('app:setDefaultFileManager', wrap((on: boolean) => setDefaultFileManager(on === true)))
   ipc.handle('app:isWinE', () => isWinE().catch(() => false))
   ipc.handle('app:setWinE', wrap((on: boolean) => setWinE(on === true)))
+  ipc.on('app:setResident', (_e, on: unknown) => setResident(on === true))
+  ipc.handle('app:loginItem', () => ({ ...loginItemState(), allowed: loginItemAllowed() }))
+  ipc.handle('app:setLoginItem', wrap((on: boolean) => setLoginItem(on === true)))
   ipc.handle('app:updateState', () => updateState())
   ipc.handle('app:checkForUpdates', () => checkForUpdates())
   ipc.on('app:installUpdate', () => void installUpdateWhenIdle())
@@ -994,16 +1135,15 @@ if (!primary) {
   app.quit()
 } else {
   app.on('second-instance', (_e, argv, cwd) => {
+    // the sign-in start of a copy already running: nothing to show
+    if (argv.includes('--background')) return
     // Win+E (defaultfm.ts): no folder, a new tab on the home page — as it opens a new window in Explorer
     const p = pathFromArgv(argv, cwd) ?? (argv.includes('--new-tab') ? 'home:' : null)
-    if (win && !win.isDestroyed()) {
-      if (win.isMinimized()) win.restore()
-      win.focus()
-    }
+    // (hidden in the notification area too: 常駐)
+    showWindow()
     if (!p) return
     // still starting up: the page picks it up with its own launch path(s) once it has booted
-    if (rendererBooted && win && !win.isDestroyed()) win.webContents.send('app:openPath', p)
-    else launchQueue.push(p)
+    openInPage(p)
   })
 }
 {
@@ -1026,7 +1166,11 @@ app.whenReady().then(() => {
     if (hadModal && win && !win.isDestroyed()) win.setEnabled(true)
   })
   registerIpc()
+  // a downloaded update: the notification area's menu offers it (the window may be hidden: 常駐)
+  onUpdateStateChange((s) => trayUpdateReady(s.status === 'ready' ? (s.version ?? null) : null))
   createWindow()
+  // started at sign-in: the icon is up before the page has said anything (it may take a moment)
+  if (startedInBackground) showTray(true, trayActions)
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
@@ -1035,6 +1179,8 @@ app.whenReady().then(() => {
 })
 
 app.on('window-all-closed', () => app.quit())
+// (app.quit() from anywhere — an update, the notification area — closes the window for real)
+app.on('before-quit', () => (quitting = true))
 // the tarballs unwrapped to show them as folders can be big: not left behind in %TEMP%
 app.on('will-quit', () => {
   dropTrees()

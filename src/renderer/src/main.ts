@@ -75,6 +75,7 @@ import { isPaletteOpen, openPalette } from './palette'
 import { commandList, commandReady, paletteSource, type CommandContext } from './commands'
 import { comboOf, keyLabel, sameCombo, withKey } from './keys'
 import { isMenuOpen } from './menu'
+import { followSharedMoves, initSharing, pinShared, setSharing, startSharing, toggleShared } from './sharing'
 
 const app = document.getElementById('app')!
 const panesEl = document.getElementById('panes')!
@@ -337,12 +338,19 @@ function toggleCompare(): void {
 function doToggleFavorite(p: string): void {
   if (isHomePath(p)) return
   if (inArchive(p)) return infoToast(t('書庫の中のフォルダーはピン留めできません'))
-  const r = toggleFavorite(p, baseName(p) || p)
   const name = baseName(p) || p
-  if (r === 'full') {
+  const full = (): void =>
     void alert(t('これ以上ピン留めできません'), t('ピン留めできるのは {n} 件までです。使わなくなったものを外してから追加してください。', { n: FAVORITES_MAX }))
+  // クイック アクセスと共有: Windows' pins change first, and the list follows them
+  if (settings.shareQuickAccess) {
+    void toggleShared(p).then((r) => {
+      if (r === 'full') full()
+      else if (r !== 'failed') infoToast(r === 'added' ? t('クイック アクセスにピン留めしました: {name}', { name }) : t('クイック アクセスから外しました: {name}', { name }))
+    })
     return
   }
+  const r = toggleFavorite(p, name)
+  if (r === 'full') return full()
   infoToast(r === 'added' ? t('お気に入りに追加: {name}', { name }) : t('お気に入りから削除: {name}', { name }))
   listsChanged()
 }
@@ -496,6 +504,8 @@ function applyPrefs(patch: Partial<Prefs>): void {
   }
   if (changed('theme')) applyTheme()
   if (changed('features')) applyFeatures()
+  if (changed('shareQuickAccess')) void setSharing(settings.shareQuickAccess)
+  if (changed('resident')) api.app.setResident(settings.resident)
   if (changed('showHidden')) setShowHidden(settings.showHidden)
   if (changed('keymap')) labelTitleButtons()
   applyListPrefs()
@@ -725,6 +735,7 @@ function persist(): void {
     preview: preview.visible,
     columns: settings.columns,
     favorites: settings.favorites,
+    qaAsked: settings.qaAsked,
     recent: settings.recent,
     tray: settings.tray,
     syncNav: settings.syncNav,
@@ -800,6 +811,14 @@ async function boot(): Promise<void> {
   if (saved) Object.assign(settings, sanitizePrefs(saved))
   if (saved?.columns) settings.columns = saved.columns
   settings.favorites = saved?.favorites ?? []
+  // クイック アクセスと共有: on for a first run, and for an earlier version's profile with no pins; one with pins of its
+  // own shares them only if the user says so (asked once, a moment after the window is up — not shared meanwhile)
+  const askShare = !!saved && !saved.qaAsked && settings.favorites.length > 0
+  if (askShare) settings.shareQuickAccess = false
+  else if (!saved?.qaAsked) {
+    settings.shareQuickAccess = true
+    settings.qaAsked = true
+  } else settings.qaAsked = true
   settings.recent = saved?.recent ?? []
   settings.tray = saved?.tray ?? []
   settings.syncNav = (saved?.syncNav ?? false) && feature('syncNav')
@@ -808,8 +827,12 @@ async function boot(): Promise<void> {
   applyListPrefs()
   applyFeatures()
   labelTitleButtons()
-  // a quiet check a little after startup (the first listing matters more); an installed build with a feed only
+  // a quiet check a little after startup (the first listing matters more); an installed build with a feed only. And
+  // every 12 hours: a copy left running (常駐) would otherwise never hear of a new version
   if (settings.autoUpdate) setTimeout(() => void api.app.checkForUpdates(), 8000)
+  setInterval(() => {
+    if (settings.autoUpdate) void api.app.checkForUpdates()
+  }, 12 * 3600_000)
   void api.win.hideExtensions().then((h) => {
     if (system.hideExtensions === h) return
     system.hideExtensions = h
@@ -842,6 +865,9 @@ async function boot(): Promise<void> {
   applyColumnStyles()
   sidebar.renderFavorites()
   sidebar.renderRecent()
+  startSharing(askShare)
+  // 常駐: the main process hides the window on × from now on (and keeps its icon in the notification area)
+  api.app.setResident(settings.resident)
   void pruneRecent()
   void tray.validate()
   systemDark = await api.win.systemDark()
@@ -975,19 +1001,32 @@ const sidebar = new Sidebar(sideEl, {
     })
   },
   pin: (paths) => {
-    void Promise.all(paths.map((p) => api.fs.stat(p))).then((stats) => {
+    const full = (): void =>
+      void alert(t('これ以上ピン留めできません'), t('ピン留めできるのは {n} 件までです。使わなくなったものを外してから追加してください。', { n: FAVORITES_MAX }))
+    void Promise.all(paths.map((p) => api.fs.stat(p))).then(async (stats) => {
+      const dirs = paths.filter((p, i) => stats[i]?.isDir && !isFavorite(p) && !inArchive(p))
+      if (settings.shareQuickAccess) {
+        const r = await pinShared(dirs)
+        if (r.added) infoToast(t('クイック アクセスにピン留めしました: {n} 件', { n: r.added }))
+        if (r.failed.length) void alert(t('クイック アクセスにピン留めできませんでした'), r.failed.slice(0, 8).join('\n'))
+        if (r.full) full()
+        return
+      }
       let n = 0
-      let full = false
-      stats.forEach((st, i) => {
-        if (st?.isDir && !isFavorite(paths[i])) {
-          if (toggleFavorite(paths[i], baseName(paths[i])) === 'added') n++
-          else full = true
-        }
-      })
+      let isFull = false
+      for (const p of dirs) {
+        if (toggleFavorite(p, baseName(p)) === 'added') n++
+        else isFull = true
+      }
       if (n) infoToast(t('お気に入りに追加: {n} 件', { n }))
-      if (full) void alert(t('これ以上ピン留めできません'), t('ピン留めできるのは {n} 件までです。使わなくなったものを外してから追加してください。', { n: FAVORITES_MAX }))
+      if (isFull) full()
       listsChanged()
     })
+  },
+  unpin: (path) => {
+    if (settings.shareQuickAccess) return doToggleFavorite(path)
+    settings.favorites = settings.favorites.filter((x) => x.path.toLowerCase() !== path.toLowerCase())
+    listsChanged()
   },
   listsChanged,
   tray,
@@ -1003,6 +1042,12 @@ const sidebar = new Sidebar(sideEl, {
     const p = active()
     void p.showLabelled(c).then(() => p.focus())
   }
+})
+initSharing({
+  listsChanged,
+  persist,
+  // (the user folder is on the home page only: a pin of it stays a pin)
+  places: () => sidebar.placesList.filter((p) => p.kind !== 'home').map((p) => p.path)
 })
 
 // ---- ワークスペース ----
@@ -1072,6 +1117,8 @@ function followMoves(pairs: Array<{ from: string; to: string }>): void {
   }
   listsChanged()
   void tray.validate()
+  // クイック アクセスと共有: a pin Windows still has on an old path goes to the new one (and the list is read again)
+  void followSharedMoves(map)
 }
 
 /**

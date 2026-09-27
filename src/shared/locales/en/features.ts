@@ -485,5 +485,28 @@ export const features: Record<string, Phrase> = {
     "\"{name}\" is made again with a password. Passwords aren't saved: enter it once more.",
   '完了（Mac 用の付属ファイル {n} 件を除きました）': (v) => `Done (left out ${plural(v['n'] ?? '', 'file')} a Mac adds)`,
   'パスワード付き（名前も暗号化されています）': 'Password-protected (the names are encrypted too)',
-  '名前も暗号化されているため、パスワードなしでは中身の一覧を表示できません': "The names are encrypted too: what's inside can't be listed without the password"
+  '名前も暗号化されているため、パスワードなしでは中身の一覧を表示できません': "The names are encrypted too: what's inside can't be listed without the password",
+  // v0.10.0: クイック アクセスと共有
+  'クイック アクセスから外す': 'Unpin from Quick access',
+  'クイック アクセスにピン留め': 'Pin to Quick access',
+  'クイック アクセスにピン留めしました: {name}': 'Pinned to Quick access: {name}',
+  'クイック アクセスから外しました: {name}': 'Unpinned from Quick access: {name}',
+  'クイック アクセスにピン留めしました: {n} 件': (v) => `Pinned to Quick access: ${plural(v['n'] ?? '', 'folder')}`,
+  'クイック アクセスにピン留めできませんでした': "Couldn't pin to Quick access",
+  'クイック アクセスから外せませんでした': "Couldn't unpin from Quick access",
+  'ピン留めを Windows と共有しますか？': 'Share your pins with Windows?',
+  'Explore Me のピン留め {n} 件を Windows のクイック アクセスにも追加し、これからはエクスプローラーやファイルを開くダイアログと同じピン留めを使います。並びと名前はエクスプローラーと同じになります。あとから 設定 → 全般 で切り替えられます。':
+    (v) =>
+      `Your ${plural(v['n'] ?? '', 'pinned folder')} will be added to Windows' Quick access too, and from now on Explore Me uses the same pins as File Explorer and the Open dialogs, in File Explorer's order and under its names. You can change this later in Settings → General.`,
+  共有しない: "Don't share",
+  共有する: 'Share',
+  'クイック アクセスと共有できませんでした': "Couldn't share with Quick access",
+  'Windows のクイック アクセスを読めませんでした: {reason}': "Windows' Quick access couldn't be read: {reason}",
+  'クイック アクセスにピン留め {n} 件を追加しました': (v) => `Added ${plural(v['n'] ?? '', 'pin')} to Quick access`,
+  'クイック アクセスにピン留め {n} 件を追加しています…': (v) => `Adding ${plural(v['n'] ?? '', 'pin')} to Quick access…`,
+  一部のピン留めを追加できませんでした: "Some pins couldn't be added",
+  '次のフォルダーは、見つからないか接続できないため、クイック アクセスに追加できませんでした。あとで改めてピン留めしてください。':
+    "These folders couldn't be found or reached, so they weren't added to Quick access. Pin them again later.",
+  'ほか {n} 件': (v) => `and ${v['n'] ?? ''} more`,
+  'Windows から応答がありませんでした': "Windows didn't respond"
 }

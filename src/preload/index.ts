@@ -127,6 +127,13 @@ const api: ExploreApi = {
     openItem: (p) => invoke('archive:openItem', p),
     clipFolder: () => invoke('archive:clipFolder')
   },
+  qa: {
+    list: () => invoke('qa:list'),
+    pin: (p) => invoke('qa:pin', p),
+    unpin: (p) => invoke('qa:unpin', p),
+    watch: (on) => ipcRenderer.send('qa:watch', on),
+    onChanged: on<void>('qa:changed')
+  },
   app: {
     launchPaths: () => invoke('app:launchPaths'),
     onOpenPath: on<string>('app:openPath'),
@@ -136,6 +143,9 @@ const api: ExploreApi = {
     setDefaultFileManager: (on) => invoke('app:setDefaultFileManager', on),
     isWinE: () => invoke('app:isWinE'),
     setWinE: (on) => invoke('app:setWinE', on),
+    setResident: (on) => ipcRenderer.send('app:setResident', on),
+    loginItem: () => invoke('app:loginItem'),
+    setLoginItem: (on) => invoke('app:setLoginItem', on),
     updateState: () => invoke('app:updateState'),
     checkForUpdates: () => invoke('app:checkForUpdates'),
     onUpdateState: on<UpdateState>('app:updateState'),

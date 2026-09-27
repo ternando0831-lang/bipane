@@ -228,8 +228,11 @@ export interface Favorite {
 /** The preferences (設定 window, prefs.ts) plus what the window itself keeps. */
 export interface Settings extends Prefs {
   columns: ColumnSettings
-  /** pinned folders (sidebar + home) */
+  /** pinned folders (sidebar + home). While shared with Quick Access (Prefs.shareQuickAccess): Windows' pins, as last
+   *  read (sharing.ts) */
   favorites: Favorite[]
+  /** the one-time question 「クイック アクセスと共有しますか？」 has been answered (or never needed asking) */
+  qaAsked: boolean
   /** recently visited folders, most recent first */
   recent: string[]
   /** 仮置き: paths collected for a later move / copy */
@@ -274,6 +277,7 @@ export const settings: Settings = {
   lang: langSetting,
   columns: { visible: [...DEFAULT_COLUMNS], widths: {} },
   favorites: [],
+  qaAsked: false,
   recent: [],
   tray: [],
   syncNav: false,
@@ -289,6 +293,12 @@ export function noteRecent(path: string): void {
 }
 export function isFavorite(path: string): boolean {
   return settings.favorites.some((f) => sameKey(f.path, path))
+}
+/** The menus' words for pinning `path`, or unpinning it: Quick Access's while shared with it (設定 → 全般). */
+export function pinLabel(path: string): string {
+  const on = isFavorite(path)
+  if (settings.shareQuickAccess) return on ? t('クイック アクセスから外す') : t('クイック アクセスにピン留め')
+  return on ? t('ピン留めを外す') : t('ナビゲーションにピン留め')
 }
 /** Pinned folders kept at most (the same limit applies when they are read back at startup). */
 export const FAVORITES_MAX = 100
@@ -365,6 +375,7 @@ export interface PersistedState extends Partial<Prefs> {
   preview?: boolean
   columns?: ColumnSettings
   favorites?: Favorite[]
+  qaAsked?: boolean
   recent?: string[]
   tray?: string[]
   syncNav?: boolean
@@ -439,6 +450,7 @@ export function loadPersisted(): PersistedState | null {
             .map((f) => ({ path: f.path, name: typeof f.name === 'string' && f.name ? f.name : f.path }))
             .slice(0, FAVORITES_MAX)
         : [],
+      qaAsked: s.qaAsked === true,
       recent: stringList(s.recent, RECENT_MAX),
       tray: stringList(s.tray, TRAY_MAX),
       syncNav: !!s.syncNav,

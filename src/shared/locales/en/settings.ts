@@ -186,5 +186,19 @@ export const settings: Record<string, Phrase> = {
     'When an archive made on a Mac is extracted or shown, the __MACOSX folder, .DS_Store and files starting with "._" are left out, and names a Mac wrote with decomposed characters (an accent stored apart from its letter) are put back together',
   フォルダーの比較: 'Folder comparison',
   '2 画面で、左右のフォルダーの違い（片側だけ・新しい・古い・大きさ違い）に印を付け、違う項目だけを反対側へコピーできます（Shift+F2）':
-    'In two panes, marks how the two folders differ (only on one side, newer, older, another size) and copies just what differs to the other side (Shift+F2)'
+    'In two panes, marks how the two folders differ (only on one side, newer, older, another size) and copies just what differs to the other side (Shift+F2)',
+  // v0.10.0
+  ピン留め: 'Pins',
+  'Windows のクイック アクセスと共有する': "Share with Windows' Quick access",
+  'ピン留めをエクスプローラーのクイック アクセスと同じにします（ファイルを開く・保存するダイアログにも出ます）。並びと名前はエクスプローラーと同じで、変えるときはエクスプローラーで変えます。オフにすると、そのときのピン留めを Explore Me だけのものとして残します':
+    "Your pins are File Explorer's Quick access (they show in the Open and Save dialogs too), in File Explorer's order and under its names — change those in File Explorer. Turned off, the pins you have then stay as Explore Me's own",
+  常駐: 'Keep running',
+  閉じても通知領域に残す: 'Stay in the notification area when closed',
+  '× で閉じてもバックグラウンドで待機し、次に開くのがすぐになります。終了するときは、通知領域のアイコンを右クリックして「終了」を選びます':
+    'Closing the window with × leaves Explore Me waiting in the background, so it opens again at once. To exit, right-click its icon in the notification area and choose Exit',
+  'Windows の設定（アプリ → スタートアップ）でオフになっているため、サインイン時には起動しません':
+    "It's turned off in Windows Settings (Apps → Startup), so it won't start when you sign in",
+  サインイン時の起動を変更できませんでした: "Couldn't change starting at sign-in",
+  サインイン時に起動する: 'Start when I sign in',
+  'Windows にサインインしたとき、ウィンドウを出さずに起動して通知領域で待機します': 'When you sign in to Windows, Explore Me starts without a window and waits in the notification area'
 }

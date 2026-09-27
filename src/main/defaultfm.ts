@@ -24,7 +24,7 @@ const verbArgs = (): Record<string, unknown> => ({ command: command(), label: t(
  * without one (a copied build) could be deleted with the keys still pointing at it, and then no folder opened from
  * Windows would open at all — so only an installed copy (or a development run) may register.
  */
-function installed(): boolean {
+export function installed(): boolean {
   if (!app.isPackaged) return true
   try {
     return readdirSync(path.dirname(process.execPath)).some((n) => /^Uninstall .*\.exe$/i.test(n))

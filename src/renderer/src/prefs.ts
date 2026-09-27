@@ -51,7 +51,12 @@ export interface Prefs {
   theme: Theme
   /** UI language: follow Windows, or fixed (applied at the next page load, see lang.ts) */
   lang: LangSetting
+  /** クイック アクセスと共有: the pins are Windows' Quick Access (Explorer's navigation pane, the Open / Save dialogs),
+   *  in Explorer's order and names (qapins.ts, sharing.ts) */
+  shareQuickAccess: boolean
   // 起動とウィンドウ
+  /** 常駐: the × hides the window to the notification area (the main process's resident.ts) */
+  resident: boolean
   startup: StartupMode
   /** the folder for startup: 'folder' */
   startupFolder: string
@@ -105,6 +110,8 @@ export interface Prefs {
 export const DEFAULT_PREFS: Prefs = {
   theme: 'system',
   lang: 'auto',
+  shareQuickAccess: true,
+  resident: false,
   startup: 'home',
   startupFolder: '',
   startupLayout: 'last',
@@ -153,6 +160,8 @@ export function sanitizePrefs(raw: unknown): Prefs {
   return {
     theme: oneOf(s['theme'], ['system', 'light', 'dark'], d.theme),
     lang: oneOf(s['lang'], ['auto', 'ja', 'en'], d.lang),
+    shareQuickAccess: bool(s['shareQuickAccess'], d.shareQuickAccess),
+    resident: bool(s['resident'], d.resident),
     startup: oneOf(s['startup'], ['home', 'restore', 'folder'], d.startup),
     startupFolder: typeof s['startupFolder'] === 'string' ? s['startupFolder'].slice(0, 1000) : '',
     startupLayout: oneOf(s['startupLayout'], ['last', 'dual', 'single'], d.startupLayout),

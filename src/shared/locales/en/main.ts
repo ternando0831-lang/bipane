@@ -70,5 +70,10 @@ export const main: Record<string, Phrase> = {
   公開されている版がまだありません: 'No version has been published yet',
   'ダウンロードしたファイルが壊れていました。次の確認でやり直します': 'The download was damaged; it will be tried again at the next check',
   '名前の文字コードを読み取れない項目が {n} 件あります（古い日本語の書庫など）。名前が正しく展開されていない可能性があります':
-    '{n} item names are in an encoding that could not be read (an old Japanese archive, for example). Their names may not have come out right'
+    '{n} item names are in an encoding that could not be read (an old Japanese archive, for example). Their names may not have come out right',
+  // v0.10.0: Quick Access, the notification area
+  フォルダーではありません: 'This is not a folder',
+  'Explore Me を開く': 'Open Explore Me',
+  '再起動して更新 ({version})': 'Restart to update ({version})',
+  終了: 'Exit'
 }

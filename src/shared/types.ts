@@ -67,6 +67,14 @@ export interface QuickPlace {
   kind: 'home' | 'desktop' | 'documents' | 'downloads' | 'pictures' | 'music' | 'videos'
 }
 
+/** A folder pinned in Windows' Quick Access, in its order, under the name Explorer shows. `fs` false: no folder on a
+ *  disk (the Recycle Bin, a library) — Explore Me leaves those out. */
+export interface QaPin {
+  path: string
+  name: string
+  fs: boolean
+}
+
 /** A file the user opened recently (from the shell's Recent folder), for the home page. */
 export interface RecentFile {
   name: string
@@ -588,6 +596,19 @@ export interface ExploreApi {
     /** a fresh folder for what Ctrl+C takes out of an archive (the clipboard gets its items) */
     clipFolder(): Promise<string>
   }
+  /** Windows' Quick Access, shared with the pins (設定 → 全般 → クイック アクセスと共有). */
+  qa: {
+    /** the pinned items, in Explorer's order (rejects when the helper cannot read them) */
+    list(): Promise<QaPin[]>
+    /** pin a folder at the end; true once Quick Access has it */
+    pin(path: string): Promise<boolean>
+    /** take a pin off; true once it is gone */
+    unpin(path: string): Promise<boolean>
+    /** watch the pins (while sharing is on; a pinned folder is then renamed by the shell, which takes the pin along) */
+    watch(on: boolean): void
+    /** the pins may have changed (Explorer, a dialog, another app) */
+    onChanged(cb: () => void): () => void
+  }
   app: {
     /** folders / files passed on the command line (this launch and any second launch before the page was ready) */
     launchPaths(): Promise<string[]>
@@ -605,6 +626,13 @@ export interface ExploreApi {
     isWinE(): Promise<boolean>
     /** Rejects with a message when the registry could not be written. */
     setWinE(on: boolean): Promise<void>
+    /** 常駐: the × hides the window to the notification area (and サインイン時に起動 is dropped when this goes off) */
+    setResident(on: boolean): void
+    /** サインイン時に起動: registered for this copy; `blocked`: switched off in Windows' スタートアップ アプリ; `allowed`:
+     *  this copy may register (an installed one, or a development run) */
+    loginItem(): Promise<{ on: boolean; blocked: boolean; allowed: boolean }>
+    /** Rejects with a message when this copy may not register. */
+    setLoginItem(on: boolean): Promise<void>
     updateState(): Promise<UpdateState>
     checkForUpdates(): Promise<UpdateState>
     onUpdateState(cb: (s: UpdateState) => void): () => void

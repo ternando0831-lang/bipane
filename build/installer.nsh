@@ -80,11 +80,37 @@
   SetRegView lastused
 !macroend
 
+; "Start when I sign in" (src/main/resident.ts: Electron's setLoginItemSettings writes it under the AppUserModelId):
+; the Run entry, and the one Windows keeps when it is switched off in Settings > Apps > Startup. Only when it runs this
+; copy (another copy of Explore Me installed elsewhere writes its own under the same name).
+!define EM_RUN "Software\Microsoft\Windows\CurrentVersion\Run"
+!define EM_RUN_APPROVED "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+!macro exploreMeRemoveLoginItem NAME
+  SetRegView 64
+  ClearErrors
+  ReadRegStr $0 HKCU "${EM_RUN}" "${NAME}"
+  ${IfNot} ${Errors}
+    ; the exe, quoted (a path with a space) or not
+    StrLen $2 "$\"$INSTDIR\"
+    StrCpy $3 $0 $2
+    StrLen $4 "$INSTDIR\"
+    StrCpy $5 $0 $4
+    ${If} $3 == "$\"$INSTDIR\"
+    ${OrIf} $5 == "$INSTDIR\"
+      DeleteRegValue HKCU "${EM_RUN}" "${NAME}"
+      DeleteRegValue HKCU "${EM_RUN_APPROVED}" "${NAME}"
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  SetRegView lastused
+!macroend
+
 !macro customUnInstall
   ${ifNot} ${isUpdated}
     !insertmacro exploreMeRestoreFolders "Directory"
     !insertmacro exploreMeRestoreFolders "Drive"
     !insertmacro exploreMeRestoreWinE
+    !insertmacro exploreMeRemoveLoginItem "dev.terua.exploreme"
     ; SHCNE_ASSOCCHANGED: Explorer drops its cached verbs
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
     ; electron-updater's downloads (a copy of the installer for differential updates, a pending one): ~160 MB that

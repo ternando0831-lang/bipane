@@ -23,6 +23,8 @@ export interface SidebarHost {
   drop(paths: string[], dest: string, forceCopy: boolean): void
   /** folders dropped onto the pinned section */
   pin(paths: string[]): void
+  /** a pin's ピン留めを外す (from Quick Access while sharing) */
+  unpin(path: string): void
   /** favorites were edited here: persist and re-render whatever else shows them */
   listsChanged(): void
   tray: TrayPanel
@@ -236,15 +238,26 @@ export class Sidebar {
     return row
   }
 
-  /** Standard places and the user's pinned folders, with their Windows icons. */
+  /** Standard places and the user's pinned folders, with their Windows icons. Shared with Quick Access (設定 → 全般):
+   *  Windows' pins only, in Explorer's order and names — the standard places are among them when they are pinned there,
+   *  and the order and names are changed in Explorer. */
   renderFavorites(): void {
     const rows: HTMLElement[] = []
-    for (const p of this.placeList) {
+    const shared = settings.shareQuickAccess
+    for (const p of shared ? [] : this.placeList) {
       if (p.kind === 'home') continue
       rows.push(this.item(p.name, p.path, iconEl(stubEntry(p.path, true, 0, true), 16), { folderDrop: true, pinned: true }))
     }
     const list = settings.favorites
+    const unpin: (f: { path: string }) => MenuItem = (f) => ({
+      label: shared ? t('クイック アクセスから外す') : t('ピン留めを外す'),
+      action: () => this.host.unpin(f.path)
+    })
     list.forEach((f, i) => {
+      if (shared) {
+        rows.push(this.item(f.name, f.path, iconEl(stubEntry(f.path, true, 0, true), 16), { folderDrop: true, pinned: true, menu: [unpin(f)] }))
+        return
+      }
       // the pin this row stands for, found again when its menu acts: the list may have been rebuilt meanwhile (a
       // folder renamed elsewhere remaps every pin), so neither this object nor this position is reliable by then
       const pinPath = f.path.toLowerCase()
@@ -287,13 +300,7 @@ export class Sidebar {
               }
             },
             { separator: true },
-            {
-              label: t('ピン留めを外す'),
-              action: () => {
-                settings.favorites = settings.favorites.filter((x) => !isPin(x))
-                this.host.listsChanged()
-              }
-            }
+            unpin(f)
           ]
         })
       )

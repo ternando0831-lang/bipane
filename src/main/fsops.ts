@@ -928,8 +928,24 @@ export function setWatchForeground(on: boolean): void {
       close(rec)
       void statMtime(rec.dir).then((m) => (rec.mtime = m))
     }
-    poller = setInterval(poll, POLL_MS)
+    if (!hidden) poller = setInterval(poll, POLL_MS)
   }
+}
+
+let hidden = false
+/** 常駐: the window is hidden in the notification area — nobody sees the lists, so no polling either (a stat of every
+ *  folder shown, every 1.5 s, all day). Shown again, every folder is caught up with. */
+export function setWatchHidden(on: boolean): void {
+  if (hidden === on) return
+  hidden = on
+  if (on) {
+    if (poller) clearInterval(poller)
+    poller = null
+    return
+  }
+  if (foreground) return // (it came back in front: the watches are open again already)
+  for (const rec of watchers.values()) changed(rec)
+  poller ??= setInterval(poll, POLL_MS)
 }
 
 export function watchDir(dir: string, wc: WebContents): void {

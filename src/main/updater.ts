@@ -17,10 +17,17 @@ export function updatesSupported(): boolean {
   return app.isPackaged && existsSync(path.join(process.resourcesPath, 'app-update.yml'))
 }
 
+const stateListeners = new Set<(s: UpdateState) => void>()
+/** Main-side subscribers (the notification area's menu offers a downloaded update). */
+export function onUpdateStateChange(fn: (s: UpdateState) => void): void {
+  stateListeners.add(fn)
+}
+
 function set(next: UpdateState): void {
   state = next
   // the main window (its toast) and the settings window (its status line)
   for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('app:updateState', state)
+  for (const fn of stateListeners) fn(state)
 }
 
 // one load for everyone: the start-up check and 更新を確認 pressed meanwhile must not each wire the listeners
