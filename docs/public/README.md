@@ -167,7 +167,7 @@ To make sure the file is the genuine one, compare its SHA-256 with the value on 
 Get-FileHash .\ExploreMe-Setup-0.10.0.exe -Algorithm SHA256
 ```
 
-VirusTotal: the v0.7.0 installer, [0 / 67 detections](https://www.virustotal.com/gui/file/677cee4620ffdb58d03f1ab58b951aca6733bc4b3da6b59b7f6f0f8ebba3eb64) (scanned on 2026-09-27).
+VirusTotal: the v0.10.0 installer, [1 / 65 detections](https://www.virustotal.com/gui/file/32afcb1a9798c484a7c7fd8d41394bbdda5807c57bb2cb1fff289e975dcd334f) (scanned on 2026-09-27). The one is a heuristic detection by Kaspersky (`HEUR:Trojan-PSW.JS.Stealer.gen`); it also flags 0.9.0, and not 0.7.0 ([0 / 67](https://www.virustotal.com/gui/file/677cee4620ffdb58d03f1ab58b951aca6733bc4b3da6b59b7f6f0f8ebba3eb64)). It is a false positive and is being reported to Kaspersky: Explore Me reads no saved passwords and sends nothing anywhere — the password code added in 0.9.0 opens password-protected archives on your PC, with the password you type.
 
 ## Updates
 
@@ -377,7 +377,7 @@ Ask questions, share ideas or report bugs in [Discussions](../../discussions). Y
 Get-FileHash .\ExploreMe-Setup-0.10.0.exe -Algorithm SHA256
 ```
 
-VirusTotal での検査結果（v0.7.0 のインストーラー）: [検出 0 / 67](https://www.virustotal.com/gui/file/677cee4620ffdb58d03f1ab58b951aca6733bc4b3da6b59b7f6f0f8ebba3eb64)（2026-09-27 に検査）。
+VirusTotal での検査結果（v0.10.0 のインストーラー）: [検出 1 / 65](https://www.virustotal.com/gui/file/32afcb1a9798c484a7c7fd8d41394bbdda5807c57bb2cb1fff289e975dcd334f)（2026-09-27 に検査）。1 件は Kaspersky の推定による検出（`HEUR:Trojan-PSW.JS.Stealer.gen`）で、0.9.0 も同じく検出され、0.7.0 は検出されません（[0 / 67](https://www.virustotal.com/gui/file/677cee4620ffdb58d03f1ab58b951aca6733bc4b3da6b59b7f6f0f8ebba3eb64)）。誤検出として Kaspersky に報告しています。Explore Me は保存されたパスワードを読まず、どこにも何も送りません。0.9.0 で入ったパスワードの処理は、入力したパスワードでパスワード付きの書庫を PC の中で開くためのものです。
 
 ## 更新
 
