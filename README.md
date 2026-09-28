@@ -60,7 +60,7 @@ src/main/      メインプロセス（IPC ハンドラ）
   zipcrypto.ts パスワード付き zip の復号（ZipCrypto と WinZip AES。名前は yauzl のまま読むので Shift_JIS も化けない）
   tarwriter.ts tar の書き出し（名前は PAX の見出しに UTF-8 で）
   passwords.ts 入力された書庫のパスワード（main のメモリだけ、15 分）
-  sevenzip.ts  zip 以外の展開と 7z の作成（7-Zip の WebAssembly 版を sevenzip-worker.ts のスレッドで実行。出力の読み取りは sevenzip-text.ts）
+  sevenzip.ts  zip 以外の展開と 7z の作成（7-Zip の WebAssembly 版を sevenzip-worker.ts のスレッドで実行。出力の読み取りは sevenzip-text.ts、パスワードを試す項目の選び方は probe.ts＝ワーカーだけが使う）
   archivefs.ts / archivetree.ts 書庫をフォルダーのように開く（読み取り専用）
   dirsize.ts   フォルダーサイズ集計
   search.ts    再帰検索（Everything → Windows のインデックス → 幅優先でたどる。バッチ送信・キャンセル可）

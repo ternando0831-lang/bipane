@@ -18,6 +18,7 @@ import { lstatSync, readFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { diskName, safeName } from '@shared/archives'
+import { probeItem, type ProbeItem } from './probe'
 
 interface Job {
   moduleDir: string
@@ -31,6 +32,8 @@ interface Job {
   /** extract / test: only these archive paths (as the listing printed them). 7-Zip takes them as wildcards: a name with
    *  * or ? may bring others along — the caller picks what it asked for out of what arrived */
   include?: string[]
+  /** test: the archive's listing, to try the password on one item of it picked here (probe.ts) — instead of `include` */
+  probe?: ProbeItem[]
   /** list: keep the full lines of the first this many items only, and count the rest (an ISO's install.wim or a big
    *  source tarball holds a million items: every line of them would go to the main process to be parsed there) */
   maxItems?: number
@@ -400,9 +403,20 @@ async function main(): Promise<void> {
       return
     }
     if (job.op === 'test') {
+      let include = job.include
+      if (job.probe) {
+        const pick = probeItem(job.probe)
+        if (!pick) {
+          // nothing in it needs a password
+          cleanup()
+          post({ type: 'done', rc: 0, out: [], err: [], untested: true })
+          return
+        }
+        include = [pick.path]
+      }
       const args = ['t', '-bsp0', '-sccUTF-8', ...pw]
-      if (job.include?.length) {
-        FS.writeFile('/include.txt', job.include.join('\n'))
+      if (include?.length) {
+        FS.writeFile('/include.txt', include.join('\n'))
         args.push('-scsUTF-8', '-i@/include.txt')
       }
       args.push(arc)

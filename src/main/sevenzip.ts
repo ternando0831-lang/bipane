@@ -42,6 +42,8 @@ interface Result {
   summary?: { count: number; size: number; tops: string[] }
   /** making a 7z: the links and junctions among the items that were left out */
   hidden?: string[]
+  /** a password check (test with `probe`): nothing in the archive needs a password, nothing was tried */
+  untested?: boolean
 }
 
 /** 7-Zip could not read it; `notArchive`: not an archive of any kind it knows (as opposed to a damaged one);
@@ -175,9 +177,9 @@ export async function list7zItems(archive: string, max: number, track?: (r: Run)
 /**
  * Whether `password` opens `archive` (7-Zip's formats). Names encrypted too: listing with it tells. Otherwise one item
  * is tested: the smallest of those a solid block starts with (one in the middle of a block would have everything before
- * it decoded first) — and an answer that takes more than 5 seconds counts as right (a wrong password fails at once: the
- * decoder meets garbage; extracting reports it item by item should it slip through). True / false, or throws when the
- * archive cannot be read at all.
+ * it decoded first; the worker picks it, probe.ts) — and an answer that takes more than 5 seconds counts as right (a
+ * wrong password fails at once: the decoder meets garbage; extracting reports it item by item should it slip through).
+ * True / false, or throws when the archive cannot be read at all.
  */
 export async function check7zPassword(archive: string, password: string): Promise<boolean> {
   let items: Item[] | null
@@ -193,24 +195,12 @@ export async function check7zPassword(archive: string, password: string): Promis
       throw e
     }
   }
-  const locked = (items ?? []).filter((i) => i.encrypted && !i.isDir && i.size > 0)
-  if (!locked.length) return true // nothing in it needs one
-  let pick = locked[0]
-  if (locked.some((i) => i.block !== undefined)) {
-    let prev: number | undefined
-    const starts: Item[] = []
-    for (const i of items ?? []) {
-      if (i.isDir || i.block === undefined) continue
-      if (i.block !== prev && i.encrypted && i.size > 0) starts.push(i)
-      prev = i.block
-    }
-    if (starts.length) pick = starts.reduce((a, b) => (b.size < a.size ? b : a))
-  }
-  const test = run({ op: 'test', archive, include: [pick.path], password })
+  const test = run({ op: 'test', archive, probe: items ?? [], password })
   const timer = setTimeout(() => test.cancel(), 5000)
   const r = await test.result
   clearTimeout(timer)
   if (r.cancelled) return true
+  if (r.untested) return true // nothing in it needs one
   if (passwordState(r)) return false
   if (r.rc === 0 || r.rc === 1) return true
   throw new ArchiveError(failure(r), notAnArchive(r))
