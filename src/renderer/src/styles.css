@@ -1739,10 +1739,19 @@ body.resizing * {
   border-width: 0 7px;
   border-image-width: 0 7px;
 }
-/* a folder's picture (Windows 11: the folder with a look at what is inside) is a shape of its own: no frame */
+/* a folder's picture (Windows 11: the folder with a look at what is inside) is a shape of its own: no frame, and the
+   icon's size, as Explorer draws it (folders with a picture and without one line up) */
 .thumb-img.dir {
   border-radius: 0;
   box-shadow: none;
+}
+.list.mode-icons .thumb-img.dir {
+  width: 48px;
+  height: 48px;
+}
+.list.mode-large .thumb-img.dir {
+  width: 96px;
+  height: 96px;
 }
 .list.mode-icons .row .name,
 .list.mode-large .row .name {

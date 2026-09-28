@@ -3791,7 +3791,11 @@ export class PaneView {
         // Windows makes no thumbnail for SVG: the page draws it (as an image it runs no script and loads nothing)
         if (e.ext === '.svg' && e.cloud !== 1) put(fileUrl(e.path), false)
         else {
-          const now = shellThumb(e, size.thumb, this.thumbOwner, later)
+          // a folder's picture at the icon's size, as Explorer draws it: it lines up with the folders that have none
+          const px = e.isDir ? size.icon : size.thumb
+          // kept alive by renderRows while this row is on screen (pruneThumbs cancels every other request)
+          row.dataset['thumb'] = thumbKey(e, px)
+          const now = shellThumb(e, px, this.thumbOwner, later)
           if (now === 'fallback') this.pageThumb(e, put)
           else if (now) put(now, false)
         }
@@ -4081,11 +4085,13 @@ export class PaneView {
     // a screen reader follows the cursor item (when it is drawn: the list is virtual)
     if (cursorShown) this.scroller.setAttribute('aria-activedescendant', this.cursorRowId)
     else this.scroller.removeAttribute('aria-activedescendant')
-    // thumbnails still queued for rows that scrolled away: drop them so the visible ones come first
+    // thumbnails still queued for rows that scrolled away: drop them so the visible ones come first. What stays is
+    // what the rows on screen asked for (buildRow notes it), not a second guess at which items have pictures: a guess
+    // that left folders out cancelled each folder's picture in the very pass that asked for it
     const live = new Set<string>()
-    if (t.view === 'icons' || t.view === 'large') {
-      const px = GRID_ICON[t.view].thumb
-      for (const i of shown) if (!v[i].isDir) live.add(thumbKey(v[i], px))
+    for (const i of shown) {
+      const key = this.rowEls.get(v[i].path)?.dataset['thumb']
+      if (key) live.add(key)
     }
     pruneThumbs(this.thumbOwner, live)
   }
