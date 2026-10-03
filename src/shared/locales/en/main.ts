@@ -73,7 +73,7 @@ export const main: Record<string, Phrase> = {
     '{n} item names are in an encoding that could not be read (an old Japanese archive, for example). Their names may not have come out right',
   // v0.10.0: Quick Access, the notification area
   フォルダーではありません: 'This is not a folder',
-  'Explore Me を開く': 'Open Explore Me',
+  'Bipane を開く': 'Open Bipane',
   '再起動して更新 ({version})': 'Restart to update ({version})',
   終了: 'Exit'
 }

@@ -51,7 +51,7 @@ function openWithRundll(p: string): void {
 
 /**
  * A folder in Explorer. explorer.exe is run directly: shell.openPath goes through the folders' default verb, which
- * is Explore Me itself once it is the default file manager.
+ * is Bipane itself once it is the default file manager.
  */
 export async function openInExplorer(p: string): Promise<void> {
   // explorer.exe splits its command line at commas ("C:\2024,Q1" would open two wrong places): always quote the path.

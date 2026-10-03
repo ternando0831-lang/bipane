@@ -1,7 +1,7 @@
-// Explore Me benchmark over the DevTools port: startup, opening big folders, memory, and whether the app stays quick
+// Bipane benchmark over the DevTools port: startup, opening big folders, memory, and whether the app stays quick
 // while servers do not answer. Results: scripts/bench/out/<label>.json and .md.
 //
-//   node scripts/bench/bench.mjs [--label before] [--runs 5] [--exe "C:\...\Explore Me.exe"] [--port 9333]
+//   node scripts/bench/bench.mjs [--label before] [--runs 5] [--exe "C:\...\Bipane.exe"] [--port 9333]
 //
 // Without --exe it runs the development build (node_modules\electron\dist\electron.exe with this folder; run
 // `npx electron-vite build` first). A profile of its own (%TEMP%\explore-me-bench\profile) keeps the user's tabs and
@@ -221,7 +221,7 @@ async function main() {
   const n = result.network
   const d = result.deadRecent
   const lines = [
-    `# Explore Me benchmark: ${label}`,
+    `# Bipane benchmark: ${label}`,
     '',
     `${result.when} · ${result.exe} · ${runs} runs (median / p90, ms)`,
     '',

@@ -1,3 +1,4 @@
+import './userdata' // first: picks the profile folder before anything reads it (the rename from Explore Me)
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, shell, systemPreferences } from 'electron'
 import { existsSync, promises as fs } from 'node:fs'
 import os from 'node:os'
@@ -67,7 +68,7 @@ import { SEVEN_ZIP_EXTS } from '@shared/archives'
 import { isDefaultFileManager, isWinE, repairDefaultFileManager, setDefaultFileManager, setWinE } from './defaultfm'
 import { checkForUpdates, initUpdates, installUpdate, onUpdateStateChange, updateState } from './updater'
 import { qaList, qaPin, qaUnpin, renameThroughShell, shellRename, watchQuickAccess } from './quickaccess'
-import { loginItemAllowed, loginItemState, setLoginItem, showTray, startedInBackground, trayLanguageChanged, trayUpdateReady, type TrayActions } from './resident'
+import { loginItemAllowed, loginItemOn, loginItemState, repairLoginItem, setLoginItem, showTray, startedInBackground, trayLanguageChanged, trayUpdateReady, type TrayActions } from './resident'
 
 let win: BrowserWindow | null = null
 
@@ -345,7 +346,7 @@ function setResident(on: boolean): void {
   showTray(on || (startedInBackground && !shownOnce), trayActions)
   if (on) return
   // サインイン時に起動 goes with it: started hidden with no way back to the window, the app would only be using memory
-  if (loginItemAllowed() && loginItemState().on) {
+  if (loginItemAllowed() && loginItemOn()) {
     try {
       setLoginItem(false)
     } catch (err) {
@@ -368,7 +369,7 @@ async function confirmCloseDuringJobs(): Promise<void> {
   try {
     const r = await dialog.showMessageBox(win, {
       type: 'warning',
-      title: 'Explore Me',
+      title: 'Bipane',
       message: t('ファイルの操作が終わっていません'),
       detail: t('今閉じると、コピー中・展開中のファイルが途中のまま残ります。操作を中止して閉じますか？'),
       buttons: [t('終わるまで待つ'), t('中止して閉じる')],
@@ -397,7 +398,7 @@ async function installUpdateWhenIdle(): Promise<void> {
   if (writingJobs() && win && !win.isDestroyed()) {
     const r = await dialog.showMessageBox(win, {
       type: 'warning',
-      title: 'Explore Me',
+      title: 'Bipane',
       message: t('ファイルの操作が終わっていません'),
       detail: t('今更新すると、コピー中・展開中のファイルが途中のまま残ります。操作を中止して更新しますか？'),
       buttons: [t('終わるまで待つ'), t('中止して更新')],
@@ -974,6 +975,7 @@ function registerIpc(): void {
     if (!repaired) {
       repaired = true
       void repairDefaultFileManager().catch((err) => console.error('[defaultfm]', describeError(err)))
+      repairLoginItem().catch((err) => console.error('[login]', describeError(err)))
     }
   })
   ipc.handle('app:launchPaths', () => {
@@ -986,7 +988,7 @@ function registerIpc(): void {
   ipc.handle('app:isWinE', () => isWinE().catch(() => false))
   ipc.handle('app:setWinE', wrap((on: boolean) => setWinE(on === true)))
   ipc.on('app:setResident', (_e, on: unknown) => setResident(on === true))
-  ipc.handle('app:loginItem', () => ({ ...loginItemState(), allowed: loginItemAllowed() }))
+  ipc.handle('app:loginItem', async () => ({ ...(await loginItemState()), allowed: loginItemAllowed() }))
   ipc.handle('app:setLoginItem', wrap((on: boolean) => setLoginItem(on === true)))
   ipc.handle('app:updateState', () => updateState())
   ipc.handle('app:checkForUpdates', () => checkForUpdates())
@@ -995,12 +997,12 @@ function registerIpc(): void {
     'app:composeFeedback',
     wrap(async (req: { kind?: unknown; text?: unknown; includeInfo?: unknown }) => {
       const kind: FeedbackKind = req.kind === 'bug' || req.kind === 'idea' ? req.kind : 'other'
-      const subject = `[Explore Me] ${t(kind === 'bug' ? '不具合の報告' : kind === 'idea' ? '要望' : 'その他')}`
+      const subject = `[Bipane] ${t(kind === 'bug' ? '不具合の報告' : kind === 'idea' ? '要望' : 'その他')}`
       // a mailto: travels through the shell as one command line: keep the text well under its limits
       let text = typeof req.text === 'string' ? req.text.slice(0, 1500) : ''
       if (req.includeInfo !== false) {
         const info = [
-          `Explore Me ${app.getVersion()}${app.isPackaged ? '' : ' (dev)'}`,
+          `Bipane ${app.getVersion()}${app.isPackaged ? '' : ' (dev)'}`,
           `Windows ${os.release()} ${process.arch}`,
           `Electron ${process.versions.electron}`,
           `${t('言語')}: ${app.getPreferredSystemLanguages()[0] ?? app.getLocale()}`

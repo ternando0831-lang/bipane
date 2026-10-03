@@ -3,10 +3,14 @@
 // a new tab or the settings, installs a downloaded update, and quits. サインイン時に起動 starts it hidden at sign-in
 // (HKCU\…\Run, written by Electron under the app's AppUserModelId).
 import { app, Menu, Tray } from 'electron'
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { t } from '@shared/i18n'
 import { installed } from './defaultfm'
 import { loginArgs } from './loginargs'
+import { legacyName } from './userdata'
+import { system32 } from './winpaths'
 
 export interface TrayActions {
   open(): void
@@ -36,7 +40,7 @@ export function showTray(on: boolean, a: TrayActions): void {
   }
   if (tray) return
   tray = new Tray(iconPath())
-  tray.setToolTip('Explore Me')
+  tray.setToolTip('Bipane')
   tray.on('click', () => actions?.open())
   buildMenu()
 }
@@ -61,7 +65,7 @@ function buildMenu(): void {
   if (!tray || !actions) return
   const a = actions
   const items: Electron.MenuItemConstructorOptions[] = [
-    { label: t('Explore Me を開く'), click: () => a.open() },
+    { label: t('Bipane を開く'), click: () => a.open() },
     { label: t('新しいタブ'), click: () => a.newTab() },
     { label: t('設定'), click: () => a.settings() }
   ]
@@ -85,15 +89,57 @@ export function loginItemAllowed(): boolean {
   return installed()
 }
 
-/** `on`: registered for this copy; `blocked`: registered, but switched off in Windows (スタートアップ アプリ). */
-export function loginItemState(): { on: boolean; blocked: boolean } {
-  const s = app.getLoginItemSettings({ path: process.execPath, args: args() })
-  return { on: s.openAtLogin, blocked: s.openAtLogin && !s.executableWillLaunchAtLogin }
+/** Registered for this copy: `openAtLogin` compares the value with this exe's command line, as Electron writes it. */
+export function loginItemOn(): boolean {
+  return app.getLoginItemSettings({ path: process.execPath, args: args() }).openAtLogin
+}
+
+/**
+ * `on`: registered for this copy; `blocked`: registered, but switched off in Windows (スタートアップ アプリ). Not from
+ * Electron's `executableWillLaunchAtLogin`: it misreads an entry whose path has a space — the installed copy's
+ * `…\Programs\Explore Me\` — and says false (launchItems stays empty), so the settings said it was switched off when
+ * it was not (measured 2026-10-03; a path without a space reads right, the exe there or not).
+ */
+export async function loginItemState(): Promise<{ on: boolean; blocked: boolean }> {
+  const on = loginItemOn()
+  return { on, blocked: on && !(await startupApproved()) }
 }
 
 export function setLoginItem(on: boolean): void {
-  if (on && !loginItemAllowed()) throw new Error(t('インストールした Explore Me でだけ設定できます'))
+  if (on && !loginItemAllowed()) throw new Error(t('インストールした Bipane でだけ設定できます'))
   app.setLoginItemSettings({ openAtLogin: on, path: process.execPath, args: args() })
+}
+
+/** The Run value's name: Electron names it after the AppUserModelId (index.ts), which the rename kept. */
+const RUN_NAME = 'dev.terua.exploreme'
+
+/**
+ * At start-up, after the update to 0.11.0 renamed the exe (Explore Me.exe → Bipane.exe in the same folder): the
+ * sign-in entry still runs the old exe, which is gone. It is pointed at this exe, keeping whether it was switched off
+ * in Windows (スタートアップ アプリ). The entry is matched by the old exe's exact command line (`openAtLogin` compares
+ * the value with it) and whether it is switched off is read from the registry: Electron's `launchItems` stays empty
+ * for a path with a space, as the old one has (see loginItemState).
+ */
+export async function repairLoginItem(): Promise<void> {
+  const legacy = legacyName()
+  if (!legacy || !app.isPackaged || !loginItemAllowed() || app.commandLine.hasSwitch('user-data-dir')) return
+  const old = path.join(path.dirname(process.execPath), `${legacy}.exe`)
+  if (old.toLowerCase() === process.execPath.toLowerCase() || existsSync(old)) return
+  if (!app.getLoginItemSettings({ path: old, args: args() }).openAtLogin) return
+  const enabled = await startupApproved()
+  app.setLoginItemSettings({ openAtLogin: true, path: process.execPath, args: args(), enabled })
+  console.log('[login] re-pointed the sign-in entry at', process.execPath, enabled ? '' : '(switched off in Windows)')
+}
+
+/** Whether the entry is switched on in スタートアップ アプリ: the first byte of its StartupApproved value is even (no value = on). */
+function startupApproved(): Promise<boolean> {
+  const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run'
+  return new Promise((resolve) => {
+    execFile(system32('reg.exe'), ['query', key, '/v', RUN_NAME], { windowsHide: true, timeout: 5000 }, (err, out) => {
+      const first = err ? null : /REG_BINARY\s+([0-9A-F]{2})/i.exec(String(out))?.[1]
+      resolve(first ? (parseInt(first, 16) & 1) === 0 : true)
+    })
+  })
 }
 
 /** Started by the sign-in entry: no window until asked for one. */

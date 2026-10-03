@@ -1,10 +1,10 @@
-// File Explorer, Files and Explore Me side by side, measured the same way: open a folder from the command line and
+// File Explorer, Files and Bipane side by side, measured the same way: open a folder from the command line and
 // time until the window's status bar shows its item count (native/test-tools/UiaBench.exe: read-only UI Automation,
 // no keys or clicks). Only windows this run opened are closed. Results: scripts/bench/out/<label>.json and .md.
 //
 //   node scripts/bench/compare.mjs --uia C:\path\to\UiaBench.exe [--runs 5] [--label compare]
 //
-// "cold": the app was not running (Files and Explore Me); "warm": it was (File Explorer always is).
+// "cold": the app was not running (Files and Bipane); "warm": it was (File Explorer always is).
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -42,7 +42,7 @@ function closeOurs(app) {
   spawnSync(uia, ['closeall', app, 'System32', 'files-10k'], { timeout: 10_000 })
 }
 
-/** The test copy of Explore Me that UiaBench starts (development build or EM_EXE, with the profile-uia profile): found
+/** The test copy of Bipane that UiaBench starts (development build or EM_EXE, with the profile-uia profile): found
  *  by its command line — never the user's own copy, which runs under the same name. */
 function stopExploreMe() {
   for (const pid of pidsWithArg('profile-uia')) kill(pid)
@@ -107,7 +107,7 @@ async function main() {
     closeOurs('files')
   }
 
-  // Explore Me (a profile of its own): once from not running, then new tabs in its window; memory as for Files
+  // Bipane (a profile of its own): once from not running, then new tabs in its window; memory as for Files
   if (apps.has('explore-me')) {
     stopExploreMe()
     await sleep(1500)
@@ -136,17 +136,17 @@ async function main() {
   const a = { explorer: {}, files: {}, 'explore-me': {}, ...result.apps }
   const row = (what, key) => `| ${what} | ${median(a.explorer[key] ?? []) ?? '—'} | ${median(a.files[key] ?? []) ?? '—'} | ${median(a['explore-me'][key] ?? []) ?? '—'} |`
   const lines = [
-    `# File Explorer, Files and Explore Me: ${label}`,
+    `# File Explorer, Files and Bipane: ${label}`,
     '',
     `${result.when} · median of ${runs} (ms from the command line until the status bar shows the item count)`,
     '',
-    '| | File Explorer | Files | Explore Me |',
+    '| | File Explorer | Files | Bipane |',
     '| --- | --- | --- | --- |',
     row('System32, app not running', 'System32 (cold)'),
     row('System32, app running', 'System32'),
     row('10,000 files, app running', '10k files'),
     '',
-    `Memory with System32 open (private working set MB): Files ${a.files.memory?.workingSetPrivateMB ?? '—'}, Explore Me ${a['explore-me'].memory?.workingSetPrivateMB ?? '—'}. Files kept running after its window closed: ${a.files.stillRunningAfterClose}`
+    `Memory with System32 open (private working set MB): Files ${a.files.memory?.workingSetPrivateMB ?? '—'}, Bipane ${a['explore-me'].memory?.workingSetPrivateMB ?? '—'}. Files kept running after its window closed: ${a.files.stillRunningAfterClose}`
   ]
   writeFileSync(join(outDir, `${label}.md`), lines.join('\n') + '\n')
   console.log('\n' + lines.join('\n'))

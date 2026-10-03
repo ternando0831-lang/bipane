@@ -1,4 +1,4 @@
-// Other apps Explore Me hands things to (VS Code, Windows' share sheet), asked once at start.
+// Other apps Bipane hands things to (VS Code, Windows' share sheet), asked once at start.
 import { t } from '@shared/i18n'
 import { api } from './api'
 import { alert } from './dialog'

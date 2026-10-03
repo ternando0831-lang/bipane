@@ -7,9 +7,9 @@ import { netCall } from './netguard'
 
 /**
  * Windows' Quick Access (クイック アクセス): the pinned folders of Explorer's navigation pane — and of every app's Open /
- * Save dialogs — shared with Explore Me's pins (設定 → 全般). Read and changed by the helper (QuickAccess.cs: the
+ * Save dialogs — shared with Bipane's pins (設定 → 全般). Read and changed by the helper (QuickAccess.cs: the
  * shell's own verbs, as the Files app does it). Windows rewrites one jump-list file whenever the pins change (and when
- * its frequent folders do): watched here, so a pin made in Explorer shows up in Explore Me at once.
+ * its frequent folders do): watched here, so a pin made in Explorer shows up in Bipane at once.
  */
 
 /** (lower case: compared with the name reported, lowered) */

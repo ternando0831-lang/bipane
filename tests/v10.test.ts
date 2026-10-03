@@ -57,7 +57,7 @@ test('samePins: order, path and name all count', () => {
   assert.ok(!samePins(a, [a[0]]))
 })
 
-test('missingFromQa: what Quick Access lacks, in Explore Me order, each once, whatever the case', () => {
+test('missingFromQa: what Quick Access lacks, in Bipane order, each once, whatever the case', () => {
   const local: Pin[] = [
     { path: 'C:\\Users\\t\\Downloads', name: 'Downloads' },
     { path: 'D:\\Photos', name: '写真' },

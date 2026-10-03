@@ -74,7 +74,7 @@ export function pidsOf(name) {
 /** Ids of the processes named one of `names` whose command line holds `text` (a test copy started with a profile of its
  *  own), without their children. The names matter: the shell that started the benchmark has the profile in its own
  *  command line too (an environment variable), and stopping it stopped the benchmark. */
-export function pidsWithArg(text, names = ['Explore Me.exe', 'electron.exe']) {
+export function pidsWithArg(text, names = ['Bipane.exe', 'Explore Me.exe', 'electron.exe']) {
   const out = execFileSync(
     POWERSHELL,
     ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress'],

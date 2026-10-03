@@ -84,7 +84,7 @@ export class CommandBar {
         { separator: true },
         { label: t('隠しファイル'), checked: settings.showHidden, shortcut: keyLabel('hidden', 'Ctrl+H'), action: () => host.setShowHidden(!settings.showHidden) },
         { label: t('プレビュー ウィンドウ'), checked: host.previewVisible(), shortcut: keyLabel('preview', 'Alt+P'), action: () => host.togglePreview() },
-        // Explore Me's own ways of looking at a folder (設定 → 機能 can switch them off)
+        // Bipane's own ways of looking at a folder (設定 → 機能 can switch them off)
         ...(feature('flat') || feature('usage') ? [{ separator: true }] : []),
         ...(feature('flat') ? [{ label: t('フラット表示'), checked: !!tab.search?.flat, disabled: p().inArchive, action: () => void p().toggleFlat() }] : []),
         ...(feature('usage') ? [{ label: t('容量の内訳'), checked: !!tab.usage, disabled: p().inArchive, action: () => p().toggleUsage() }] : [])
@@ -125,7 +125,7 @@ export class CommandBar {
         { label: t('設定'), icon: G.settings, shortcut: keyLabel('settings', 'Ctrl+,'), action: () => host.openSettings() }
       ]
     })
-    // Explore Me's own: the two-pane transfers (only while two panes are shown)
+    // Bipane's own: the two-pane transfers (only while two panes are shown)
     this.dual.push(this.sep())
     this.dual.push(
       this.button('toOtherCopy', G.toOtherCopy, () => withKey(t('反対側へコピー'), keyLabel('toOtherCopy', 'Shift+F5')), () => void p().transferToOther('copy'), t('反対側へコピー'))

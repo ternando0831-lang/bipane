@@ -3,7 +3,7 @@
 // writes a blank one, so the helper was named " " there.
 using System.Reflection;
 
-[assembly: AssemblyTitle("Explore Me helper")]
-[assembly: AssemblyDescription("Explore Me helper")]
-[assembly: AssemblyProduct("Explore Me helper")]
+[assembly: AssemblyTitle("Bipane helper")]
+[assembly: AssemblyDescription("Bipane helper")]
+[assembly: AssemblyProduct("Bipane helper")]
 [assembly: AssemblyCompany("ternando0831-lang")]

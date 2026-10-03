@@ -1,8 +1,10 @@
-﻿Explore Me Terms of Use
+﻿Bipane Terms of Use
+
+Effective date: October 5, 2026 (the Software was renamed from Explore Me to Bipane; nothing else has changed)
 
 Copyright (c) 2026 ternando0831-lang. All rights reserved.
 
-By installing or using Explore Me (the "Software"), you agree to these terms. The Software is made by ternando0831-lang (the "author").
+By installing or using Bipane, formerly Explore Me (the "Software"), you agree to these terms. The Software is made by ternando0831-lang (the "author").
 
 1. License
 The author grants you a free, non-exclusive, non-transferable license to install and use the Software on your devices, for personal or business purposes.

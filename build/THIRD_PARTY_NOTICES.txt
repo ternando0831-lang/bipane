@@ -1,6 +1,6 @@
-Explore Me — third-party software
+Bipane — third-party software
 
-Explore Me includes the following packages. Each is distributed under its own license, reproduced below.
+Bipane includes the following packages. Each is distributed under its own license, reproduced below.
 Electron and Chromium: see LICENSE.electron.txt and LICENSES.chromium.html in the installation folder.
 
 ==============================================================================
@@ -799,9 +799,9 @@ SOFTWARE.
 7-Zip 24.09, as 7z-wasm 1.2.0 (GNU LGPL 2.1 + unRAR restriction)
 https://www.7-zip.org/ / https://github.com/use-strict/7z-wasm
 
-Files: resources\7z\7zz.umd.js and resources\7z\7zz.wasm in the installation folder. Explore Me uses them
+Files: resources\7z\7zz.umd.js and resources\7z\7zz.wasm in the installation folder. Bipane uses them
 only to extract archives (7z, rar, tar and others); they can be replaced with another build of the library.
-The full text of the GNU LGPL 2.1 is resources\7z\LGPL-2.1.txt. Source code: attached to each Explore Me
+The full text of the GNU LGPL 2.1 is resources\7z\LGPL-2.1.txt. Source code: attached to each Bipane
 release on https://github.com/ternando0831-lang/explore-me/releases (7z2409-src.7z: 7-Zip 24.09;
 7z-wasm-1.2.0-source.zip: the WebAssembly build, with its patch and build scripts). Also at
 https://github.com/ip7z/7zip and https://github.com/use-strict/7z-wasm.

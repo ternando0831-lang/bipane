@@ -91,7 +91,7 @@ interface ItemOpts {
 
 /**
  * Explorer's navigation pane: ホーム, the pinned folders (standard places + the user's favorites), PC (a lazily
- * expanded drive → folder tree) and Explore Me's own 仮置き. Recently visited folders live on the home page.
+ * expanded drive → folder tree) and Bipane's own 仮置き. Recently visited folders live on the home page.
  */
 export class Sidebar {
   private currentPath = ''

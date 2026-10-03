@@ -12,12 +12,12 @@ export const settings: Record<string, Phrase> = {
   '変更すると、開いているウィンドウを読み込み直します（タブはそのまま）': 'The windows reload when you change it (your tabs stay)',
   '表示言語は、実行中の処理が終わってから切り替わります':'The language changes once the running operations finish',
   既定のアプリ: 'Default apps',
-  'インストールした Explore Me でだけ設定できます': 'Only an installed Explore Me can do this',
-  'Win+E で Explore Me を開く': 'Open Explore Me with Win+E',
-  'Windows キー + E で、エクスプローラーの代わりに Explore Me が開きます（起動中なら新しいタブ）。切り替えは、サインインし直すか PC を再起動すると反映されます':
-    'Windows key + E opens Explore Me instead of File Explorer (a new tab when it is running). The change takes effect once you sign in again or restart the PC',
-  'Win+E で Explore Me が開くようにしました。サインインし直すか PC を再起動すると反映されます':
-    'Win+E will open Explore Me. Sign in again or restart the PC for it to take effect',
+  'インストールした Bipane でだけ設定できます': 'Only an installed Bipane can do this',
+  'Win+E で Bipane を開く': 'Open Bipane with Win+E',
+  'Windows キー + E で、エクスプローラーの代わりに Bipane が開きます（起動中なら新しいタブ）。切り替えは、サインインし直すか PC を再起動すると反映されます':
+    'Windows key + E opens Bipane instead of File Explorer (a new tab when it is running). The change takes effect once you sign in again or restart the PC',
+  'Win+E で Bipane が開くようにしました。サインインし直すか PC を再起動すると反映されます':
+    'Win+E will open Bipane. Sign in again or restart the PC for it to take effect',
   'Win+E でエクスプローラーが開くように戻しました。サインインし直すか PC を再起動すると反映されます':
     'Win+E will open File Explorer again. Sign in again or restart the PC for it to take effect',
   'Win+E の設定を変更できませんでした': "Couldn't change what Win+E opens",
@@ -190,15 +190,15 @@ export const settings: Record<string, Phrase> = {
   // v0.10.0
   ピン留め: 'Pins',
   'Windows のクイック アクセスと共有する': "Share with Windows' Quick access",
-  'ピン留めをエクスプローラーのクイック アクセスと同じにします（ファイルを開く・保存するダイアログにも出ます）。並びと名前はエクスプローラーと同じで、変えるときはエクスプローラーで変えます。オフにすると、そのときのピン留めを Explore Me だけのものとして残します':
-    "Your pins are File Explorer's Quick access (they show in the Open and Save dialogs too), in File Explorer's order and under its names — change those in File Explorer. Turned off, the pins you have then stay as Explore Me's own",
+  'ピン留めをエクスプローラーのクイック アクセスと同じにします（ファイルを開く・保存するダイアログにも出ます）。並びと名前はエクスプローラーと同じで、変えるときはエクスプローラーで変えます。オフにすると、そのときのピン留めを Bipane だけのものとして残します':
+    "Your pins are File Explorer's Quick access (they show in the Open and Save dialogs too), in File Explorer's order and under its names — change those in File Explorer. Turned off, the pins you have then stay as Bipane's own",
   常駐: 'Keep running',
   閉じても通知領域に残す: 'Stay in the notification area when closed',
   '× で閉じてもバックグラウンドで待機し、次に開くのがすぐになります。終了するときは、通知領域のアイコンを右クリックして「終了」を選びます':
-    'Closing the window with × leaves Explore Me waiting in the background, so it opens again at once. To exit, right-click its icon in the notification area and choose Exit',
+    'Closing the window with × leaves Bipane waiting in the background, so it opens again at once. To exit, right-click its icon in the notification area and choose Exit',
   'Windows の設定（アプリ → スタートアップ）でオフになっているため、サインイン時には起動しません':
     "It's turned off in Windows Settings (Apps → Startup), so it won't start when you sign in",
   サインイン時の起動を変更できませんでした: "Couldn't change starting at sign-in",
   サインイン時に起動する: 'Start when I sign in',
-  'Windows にサインインしたとき、ウィンドウを出さずに起動して通知領域で待機します': 'When you sign in to Windows, Explore Me starts without a window and waits in the notification area'
+  'Windows にサインインしたとき、ウィンドウを出さずに起動して通知領域で待機します': 'When you sign in to Windows, Bipane starts without a window and waits in the notification area'
 }

@@ -1,4 +1,4 @@
-// exploreme-shell: Explore Me's resident Windows helper.
+// exploreme-shell: Bipane's resident Windows helper.
 // Protocol: one JSON request per stdin line {"id":n,"op":"...",...}; one JSON reply per stdout line
 // {"id":n,"ok":true,"r":<result>} or {"id":n,"ok":false,"e":"message","code":"ENOENT"}. A long operation may send
 // progress lines {"id":n,"ev":<json>} (no "ok": not finished yet) before its reply.

@@ -1,4 +1,4 @@
-// "Win+E opens Explore Me": Win+E runs the opennewwindow verb of the CLSID below, and a command set on that verb in the
+// "Win+E opens Bipane": Win+E runs the opennewwindow verb of the CLSID below, and a command set on that verb in the
 // user's own hive (HKCU\Software\Classes; no admin, nothing machine-wide) runs instead of Explorer's window. An empty
 // DelegateExecute beside it is what makes Windows use the command: the machine's registration of the same verb names
 // a DelegateExecute handler (Explorer's), which would otherwise still be the one run. Only Win+E changes: the

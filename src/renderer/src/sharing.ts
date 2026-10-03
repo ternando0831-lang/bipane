@@ -1,4 +1,4 @@
-// クイック アクセスと共有 (設定 → 全般): Explore Me's pins are Windows' Quick Access — Explorer's navigation pane and
+// クイック アクセスと共有 (設定 → 全般): Bipane's pins are Windows' Quick Access — Explorer's navigation pane and
 // every app's Open / Save dialogs show the same folders, in the same order and under the same names (Explorer's).
 // `settings.favorites` stays what the sidebar, the home page and the palette draw: while sharing it mirrors Quick
 // Access (read at start-up, when Windows rewrites the pins, when the window comes back), and pinning or unpinning goes
@@ -75,7 +75,7 @@ async function askOnce(): Promise<void> {
       const p = document.createElement('p')
       p.className = 'dialog-text'
       p.textContent = t(
-        'Explore Me のピン留め {n} 件を Windows のクイック アクセスにも追加し、これからはエクスプローラーやファイルを開くダイアログと同じピン留めを使います。並びと名前はエクスプローラーと同じになります。あとから 設定 → 全般 で切り替えられます。',
+        'Bipane のピン留め {n} 件を Windows のクイック アクセスにも追加し、これからはエクスプローラーやファイルを開くダイアログと同じピン留めを使います。並びと名前はエクスプローラーと同じになります。あとから 設定 → 全般 で切り替えられます。',
         { n }
       )
       c.append(p)
@@ -91,8 +91,8 @@ async function askOnce(): Promise<void> {
 }
 
 /**
- * Sharing on: what Explore Me had pinned and Quick Access has not is added at its end (in order), and from then on the
- * pins are Quick Access's. Off: the pins stay as they are, as Explore Me's own (without the standard places, which the
+ * Sharing on: what Bipane had pinned and Quick Access has not is added at its end (in order), and from then on the
+ * pins are Quick Access's. Off: the pins stay as they are, as Bipane's own (without the standard places, which the
  * sidebar shows on its own then); nothing is taken out of Quick Access.
  */
 export async function setSharing(on: boolean): Promise<void> {

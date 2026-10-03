@@ -1,4 +1,4 @@
-// "Open folders with Explore Me": our verb made the default one for file-system folders and drives, in the user's
+// "Open folders with Bipane": our verb made the default one for file-system folders and drives, in the user's
 // own hive (HKCU\Software\Classes; no admin, nothing machine-wide). Only Directory and Drive: the virtual folders
 // (This PC, Control Panel, the Recycle Bin) have no path to open and stay with Explorer. The uninstaller removes the
 // same keys (build/installer.nsh). reg.exe is not used: its output for an unset default value is a localized

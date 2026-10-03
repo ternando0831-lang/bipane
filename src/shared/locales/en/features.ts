@@ -11,7 +11,7 @@ export const features: Record<string, Phrase> = {
   '言語 / Language': '言語 / Language',
   'Windows の表示言語に合わせる': 'Use Windows display language',
   // help (index.html)
-  'Explore Me の機能': 'Explore Me extras',
+  'Bipane の機能': 'Bipane extras',
   'コマンドパレット（操作・タブ・フォルダーを名前で探して実行。パスを入力すると移動）':
     'Command palette (find any command, tab or folder by name; type a path to go there)',
   'クイックルック（大きなプレビュー。←→ で前後の項目、Enter で開く、Space / Esc で閉じる）':
@@ -67,12 +67,12 @@ export const features: Record<string, Phrase> = {
   オンライン時に利用可能: 'Available when online',
   '{path} にアクセスできません': "Can't open {path}",
   // 既定のファイラー / 更新 / バージョン情報
-  'フォルダーを Explore Me で開く': 'Open folders with Explore Me',
-  'デスクトップ・スタート・ほかのアプリから開いたフォルダーも Explore Me で開きます。エクスプローラーは右クリックの「エクスプローラーで開く」から使えます':
-    'Folders opened from the desktop, Start or other apps open in Explore Me too. File Explorer stays one right-click away ("Open in File Explorer").',
-  'Explore Me で開く': 'Open with Explore Me',
+  'フォルダーを Bipane で開く': 'Open folders with Bipane',
+  'デスクトップ・スタート・ほかのアプリから開いたフォルダーも Bipane で開きます。エクスプローラーは右クリックの「エクスプローラーで開く」から使えます':
+    'Folders opened from the desktop, Start or other apps open in Bipane too. File Explorer stays one right-click away ("Open in File Explorer").',
+  'Bipane で開く': 'Open with Bipane',
   補助プロセスが動いていないため設定できません: "Can't change this: the helper process isn't running",
-  'フォルダーを Explore Me で開くようにしました': 'Folders now open with Explore Me',
+  'フォルダーを Bipane で開くようにしました': 'Folders now open with Bipane',
   'フォルダーをエクスプローラーで開くように戻しました': 'Folders open with File Explorer again',
   既定のファイラーを変更できませんでした: "Couldn't change the default file manager",
   バージョン情報: 'About',
@@ -495,9 +495,9 @@ export const features: Record<string, Phrase> = {
   'クイック アクセスにピン留めできませんでした': "Couldn't pin to Quick access",
   'クイック アクセスから外せませんでした': "Couldn't unpin from Quick access",
   'ピン留めを Windows と共有しますか？': 'Share your pins with Windows?',
-  'Explore Me のピン留め {n} 件を Windows のクイック アクセスにも追加し、これからはエクスプローラーやファイルを開くダイアログと同じピン留めを使います。並びと名前はエクスプローラーと同じになります。あとから 設定 → 全般 で切り替えられます。':
+  'Bipane のピン留め {n} 件を Windows のクイック アクセスにも追加し、これからはエクスプローラーやファイルを開くダイアログと同じピン留めを使います。並びと名前はエクスプローラーと同じになります。あとから 設定 → 全般 で切り替えられます。':
     (v) =>
-      `Your ${plural(v['n'] ?? '', 'pinned folder')} will be added to Windows' Quick access too, and from now on Explore Me uses the same pins as File Explorer and the Open dialogs, in File Explorer's order and under its names. You can change this later in Settings → General.`,
+      `Your ${plural(v['n'] ?? '', 'pinned folder')} will be added to Windows' Quick access too, and from now on Bipane uses the same pins as File Explorer and the Open dialogs, in File Explorer's order and under its names. You can change this later in Settings → General.`,
   共有しない: "Don't share",
   共有する: 'Share',
   'クイック アクセスと共有できませんでした': "Couldn't share with Quick access",

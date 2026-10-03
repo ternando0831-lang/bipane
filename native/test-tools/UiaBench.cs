@@ -1,4 +1,4 @@
-// Measures File Explorer and Files the way scripts/bench measures Explore Me: open a folder from the command line and
+// Measures File Explorer and Files the way scripts/bench measures Bipane: open a folder from the command line and
 // time until the window's status bar shows the folder's item count. Read-only UI Automation: no keys, no clicks. Only
 // a window this run opened is closed afterwards (a folder that opened as a tab of an open Explorer window is left).
 //
@@ -84,8 +84,8 @@ static class UiaBench {
       bool mine;
       if (app == "explorer") mine = ClassOf(h) == "CabinetWClass";
       else if (app == "files") mine = ProcessOf(h).Equals("Files", StringComparison.OrdinalIgnoreCase) && TitleOf(h).Length > 0;
-      // (only the test copy: the user's own Explore Me runs under the same name)
-      else mine = TitleOf(h).EndsWith("Explore Me", StringComparison.Ordinal) && ProcessOf(h).Equals(Path.GetFileNameWithoutExtension(ExploreMeExe()), StringComparison.OrdinalIgnoreCase)
+      // (only the test copy: the user's own Bipane runs under the same name)
+      else mine = TitleOf(h).EndsWith("Bipane", StringComparison.Ordinal) && ProcessOf(h).Equals(Path.GetFileNameWithoutExtension(ExploreMeExe()), StringComparison.OrdinalIgnoreCase)
         && CommandLineOf(h).IndexOf("profile-uia", StringComparison.OrdinalIgnoreCase) >= 0;
       if (mine) list.Add(h);
       return true;
@@ -159,7 +159,7 @@ static class UiaBench {
     while (sw.ElapsedMilliseconds < timeoutMs) {
       if (hwnd == IntPtr.Zero) {
         foreach (var h in Windows(app)) {
-          // a new window; for Explore Me also its one window, as it opens the folder in a new tab (a window of File
+          // a new window; for Bipane also its one window, as it opens the folder in a new tab (a window of File
           // Explorer or Files that was already there — one left over from an earlier run — would answer at once)
           if (!before.Contains(h) || (app == "explore-me" && TitleOf(h).StartsWith(folderName, StringComparison.OrdinalIgnoreCase))) {
             hwnd = h;

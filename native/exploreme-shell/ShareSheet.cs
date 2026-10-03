@@ -37,7 +37,7 @@ namespace ShellHost {
       RECT r;
       if (owner == IntPtr.Zero || !GetWindowRect(owner, out r)) r = new RECT { L = 0, T = 0, R = 2, B = 2 };
       var cp = new CreateParams();
-      cp.Caption = "Explore Me";
+      cp.Caption = "Bipane";
       cp.Style = unchecked((int)0x80000000); // WS_POPUP
       cp.ExStyle = 0x80 | 0x80000; // WS_EX_TOOLWINDOW | WS_EX_LAYERED
       cp.X = (r.L + r.R) / 2;

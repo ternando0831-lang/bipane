@@ -1,7 +1,8 @@
 {
   "name": "explore-me",
-  "productName": "Explore Me",
-  "version": "0.10.2",
+  "productName": "Bipane",
+  "legacyProductName": "Explore Me",
+  "version": "0.11.0",
   "description": "A dual-pane, tabbed file explorer for Windows",
   "main": "./out/main/index.js",
   "author": "ternando0831-lang",
@@ -35,7 +36,7 @@
   },
   "build": {
     "appId": "dev.terua.exploreme",
-    "productName": "Explore Me",
+    "productName": "Bipane",
     "copyright": "Copyright (C) 2026 ternando0831-lang",
     "directories": {
       "output": "dist",
@@ -44,7 +45,7 @@
     "publish": {
       "provider": "github",
       "owner": "ternando0831-lang",
-      "repo": "explore-me",
+      "repo": "bipane",
       "releaseType": "release"
     },
     "files": [
@@ -63,14 +64,14 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Explore Me",
+      "shortcutName": "Bipane",
       "installerLanguages": [
         "ja_JP",
         "en_US"
       ],
       "multiLanguageInstaller": true,
       "include": "build/installer.nsh",
-      "artifactName": "ExploreMe-Setup-${version}.${ext}"
+      "artifactName": "Bipane-Setup-${version}.${ext}"
     },
     "extraResources": [
       {

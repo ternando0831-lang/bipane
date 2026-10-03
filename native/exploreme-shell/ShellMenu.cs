@@ -14,7 +14,7 @@ namespace ShellHost {
     public IContextMenu3 Cm3;
     public MenuHost() {
       var cp = new CreateParams();
-      cp.Caption = "Explore Me shell helper";
+      cp.Caption = "Bipane shell helper";
       cp.Style = unchecked((int)0x80000000); // WS_POPUP, never shown
       cp.ExStyle = 0x80; // WS_EX_TOOLWINDOW: never in the taskbar / Alt+Tab
       CreateHandle(cp);

@@ -18,7 +18,7 @@ import { assignable, comboOf, sameCombo } from '../keys'
 import { FEATURE_KEYS, sanitizePrefs, type FeatureKey, type Prefs } from '../prefs'
 
 applyStaticText()
-document.title = `${t('設定')} - Explore Me`
+document.title = `${t('設定')} - Bipane`
 
 // ---------------------------------------------------------------- window: theme, accent, Mica
 let prefs: Prefs | null = null
@@ -201,7 +201,7 @@ const sections: Section[] = [
         card({
           title: t('Windows のクイック アクセスと共有する'),
           desc: t(
-            'ピン留めをエクスプローラーのクイック アクセスと同じにします（ファイルを開く・保存するダイアログにも出ます）。並びと名前はエクスプローラーと同じで、変えるときはエクスプローラーで変えます。オフにすると、そのときのピン留めを Explore Me だけのものとして残します'
+            'ピン留めをエクスプローラーのクイック アクセスと同じにします（ファイルを開く・保存するダイアログにも出ます）。並びと名前はエクスプローラーと同じで、変えるときはエクスプローラーで変えます。オフにすると、そのときのピン留めを Bipane だけのものとして残します'
           ),
           keywords: 'quick access pin pinned favorites explorer クイックアクセス お気に入り',
           control: toggle(
@@ -641,7 +641,7 @@ function defaultFmCard(): HTMLElement {
       .setDefaultFileManager(on)
       .then(() => {
         show(on)
-        note.textContent = on ? t('フォルダーを Explore Me で開くようにしました') : t('フォルダーをエクスプローラーで開くように戻しました')
+        note.textContent = on ? t('フォルダーを Bipane で開くようにしました') : t('フォルダーをエクスプローラーで開くように戻しました')
       })
       .catch((err: Error) => {
         void api.app.isDefaultFileManager().then(show)
@@ -650,8 +650,8 @@ function defaultFmCard(): HTMLElement {
       .finally(() => (input.disabled = false))
   })
   const c = card({
-    title: t('フォルダーを Explore Me で開く'),
-    desc: t('デスクトップ・スタート・ほかのアプリから開いたフォルダーも Explore Me で開きます。エクスプローラーは右クリックの「エクスプローラーで開く」から使えます'),
+    title: t('フォルダーを Bipane で開く'),
+    desc: t('デスクトップ・スタート・ほかのアプリから開いたフォルダーも Bipane で開きます。エクスプローラーは右クリックの「エクスプローラーで開く」から使えます'),
     keywords: 'default file manager explorer',
     control: wrap
   })
@@ -684,7 +684,7 @@ function winECard(): HTMLElement {
         show(on)
         // (the Explorer that answers Win+E reads the setting when it starts: until then it goes on as it was)
         note.textContent = on
-          ? t('Win+E で Explore Me が開くようにしました。サインインし直すか PC を再起動すると反映されます')
+          ? t('Win+E で Bipane が開くようにしました。サインインし直すか PC を再起動すると反映されます')
           : t('Win+E でエクスプローラーが開くように戻しました。サインインし直すか PC を再起動すると反映されます')
       })
       .catch((err: Error) => {
@@ -694,8 +694,8 @@ function winECard(): HTMLElement {
       .finally(() => (input.disabled = false))
   })
   const c = card({
-    title: t('Win+E で Explore Me を開く'),
-    desc: t('Windows キー + E で、エクスプローラーの代わりに Explore Me が開きます（起動中なら新しいタブ）。切り替えは、サインインし直すか PC を再起動すると反映されます'),
+    title: t('Win+E で Bipane を開く'),
+    desc: t('Windows キー + E で、エクスプローラーの代わりに Bipane が開きます（起動中なら新しいタブ）。切り替えは、サインインし直すか PC を再起動すると反映されます'),
     keywords: 'win+e windows key shortcut explorer',
     control: wrap
   })
@@ -718,7 +718,7 @@ function loginItemCard(): HTMLElement {
     input.disabled = !s.allowed
     text.textContent = s.on ? t('オン') : t('オフ')
     note.textContent = !s.allowed
-      ? t('インストールした Explore Me でだけ設定できます')
+      ? t('インストールした Bipane でだけ設定できます')
       : s.blocked
         ? t('Windows の設定（アプリ → スタートアップ）でオフになっているため、サインイン時には起動しません')
         : ''
@@ -960,7 +960,7 @@ function buildAbout(into: HTMLElement): void {
   const brand = document.querySelector('.s-brand')!.cloneNode(true) as SVGElement
   brand.setAttribute('class', 's-about-icon')
   const text = el('div', 's-card-text')
-  text.append(el('div', 's-about-name', 'Explore Me'))
+  text.append(el('div', 's-about-name', 'Bipane'))
   const ver = el('div', 's-card-desc', '')
   text.append(ver, el('div', 's-card-desc', t('Windows のための、タブと 2 画面のファイラー')), el('div', 's-card-desc', COPYRIGHT))
   hero.append(brand, text)

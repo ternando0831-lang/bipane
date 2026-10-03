@@ -796,7 +796,7 @@ function updateTitle(): void {
     pr.title = p
     titleEl.append(pr)
   }
-  document.title = `${name} — Explore Me`
+  document.title = `${name} — Bipane`
   sidebar.setCurrent(p)
 }
 

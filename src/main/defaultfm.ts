@@ -1,4 +1,4 @@
-// "Open folders with Explore Me" (the default verb of file-system folders and drives, per user). The registry work
+// "Open folders with Bipane" (the default verb of file-system folders and drives, per user). The registry work
 // is the helper's (DefaultFm.cs): reg.exe prints an unset default value as localized text that reads like a value.
 import { app } from 'electron'
 import { readdirSync } from 'node:fs'
@@ -17,7 +17,7 @@ function command(): string {
   return app.isPackaged ? `${exe}${profile} "%1"` : `${exe} "${app.getAppPath()}"${profile} "%1"`
 }
 
-const verbArgs = (): Record<string, unknown> => ({ command: command(), label: t('Explore Me で開く'), icon: `"${process.execPath}",0` })
+const verbArgs = (): Record<string, unknown> => ({ command: command(), label: t('Bipane で開く'), icon: `"${process.execPath}",0` })
 
 /**
  * An installed copy: its uninstaller sits next to the exe and takes the registration away with it. A packaged folder
@@ -40,7 +40,7 @@ export async function isDefaultFileManager(): Promise<boolean> {
 
 export async function setDefaultFileManager(on: boolean): Promise<void> {
   if (!host.available()) throw new Error(t('補助プロセスが動いていないため設定できません'))
-  if (on && !installed()) throw new Error(t('インストールした Explore Me でだけ設定できます'))
+  if (on && !installed()) throw new Error(t('インストールした Bipane でだけ設定できます'))
   await host.call('defaultFmSet', { on, ...verbArgs() })
 }
 
@@ -61,7 +61,7 @@ export async function isWinE(): Promise<boolean> {
 
 export async function setWinE(on: boolean): Promise<void> {
   if (!host.available()) throw new Error(t('補助プロセスが動いていないため設定できません'))
-  if (on && !installed()) throw new Error(t('インストールした Explore Me でだけ設定できます'))
+  if (on && !installed()) throw new Error(t('インストールした Bipane でだけ設定できます'))
   await host.call('winESet', { on, command: winECommand() })
 }
 

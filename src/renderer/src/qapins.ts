@@ -1,4 +1,4 @@
-// クイック アクセスと共有 (設定 → 全般): how Windows' Quick Access pins and Explore Me's own pins turn into each other.
+// クイック アクセスと共有 (設定 → 全般): how Windows' Quick Access pins and Bipane's own pins turn into each other.
 // Pure (no DOM, no api): the sharing itself is main.ts's, through api.qa.
 import type { QaPin } from '@shared/types'
 
@@ -35,7 +35,7 @@ export function samePins(a: Pin[], b: Pin[]): boolean {
   return a.length === b.length && a.every((x, i) => x.path === b[i].path && x.name === b[i].name)
 }
 
-/** Sharing starts: Explore Me's pins that Quick Access does not have yet, in their order (added at its end). */
+/** Sharing starts: Bipane's pins that Quick Access does not have yet, in their order (added at its end). */
 export function missingFromQa(local: Pin[], qa: QaPin[]): Pin[] {
   const have = new Set(qa.map((q) => pinKey(q.path)))
   const out: Pin[] = []
@@ -48,7 +48,7 @@ export function missingFromQa(local: Pin[], qa: QaPin[]): Pin[] {
   return out
 }
 
-/** Sharing stops: the pins stay Explore Me's own — without the standard places, which the sidebar shows on its own
+/** Sharing stops: the pins stay Bipane's own — without the standard places, which the sidebar shows on its own
  *  then (they would be there twice). */
 export function keepWhenUnshared(pins: Pin[], places: string[]): Pin[] {
   const std = new Set(places.map(pinKey))
