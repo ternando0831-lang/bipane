@@ -265,13 +265,16 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opt
     ],
     isDisabled: (v) => v === 'ok' && (waiting || problems > 0 || pairs.length === 0),
     initialFocus: () => {
+      // the first box of the page on show: the mode remembered from last time may be 置換 or 追加, whose page hides the
+      // pattern box — a focus there went nowhere and typing did nothing (R4 review)
+      const first = mode === 'replace' ? f.search : mode === 'affix' ? f.prefix : f.pattern
       setTimeout(() => {
         okBtn = preview.closest('.dialog')?.querySelector<HTMLButtonElement>('.btn.primary') ?? null
         compute()
-        f.pattern.focus()
-        f.pattern.select()
+        first.focus()
+        first.select()
       }, 0)
-      return f.pattern
+      return first
     }
   })
   open = false

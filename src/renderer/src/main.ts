@@ -278,6 +278,8 @@ async function reopenLastSession(): Promise<void> {
     if (!kept.length) continue
     const was = kept.indexOf(s.tabs[s.active])
     panes[i].restoreTabs(kept, was >= 0 ? was : 0)
+    // the right pane's tabs come back where they can be seen: on one pane they were restored out of sight (R4 review)
+    if (i === 1 && single) setSingle(false, false)
   }
   host.activate(panes[last.activePane === 1 && !single ? 1 : 0])
   for (const p of panes) if (p.isHome) void p.render()

@@ -520,7 +520,7 @@ export const features: Record<string, Phrase> = {
   "ファイルを選んでいるときに使えます": "Available when a file is selected",
   "ファイルだけを選んでいるときに使えます": "Available when only files are selected",
   "検索の結果を表示しているときに使えます": "Available while search results are shown",
-  "タブが 1 つだけのときは使えません": "Not available with only one tab",
+  "ホームのタブだけのときは使えません": "Not available when the only tab is Home",
   "今は使えません": "Not available right now",
   "コピー先…": "Copy to…",
   "移動先…": "Move to…",

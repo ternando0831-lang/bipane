@@ -155,7 +155,8 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'openLocation', key: 'ファイルの場所を開く', icon: G.open, when: () => need(!!a().tab.search, () => t('検索の結果を表示しているときに使えます')) && cursor(), run: () => void a().openLocation(a().cursorEntry!.path) },
     { id: 'newTab', key: '新しいタブ', icon: G.newTab, shortcut: 'Ctrl+T', run: () => void a().openTab(HOME_PATH) },
     { id: 'dupTab', key: 'このフォルダーを新しいタブで開く', icon: G.newTab, shortcut: 'Ctrl+N', when: folder, run: () => void a().openTab(a().tab.path) },
-    { id: 'closeTab', key: 'タブを閉じる', shortcut: 'Ctrl+W', when: () => need(a().tabs.length > 1, () => t('タブが 1 つだけのときは使えません')), run: () => a().closeTab(a().active) },
+    // (the last tab closes into a home tab, as Ctrl+W does: only a lone home tab has nothing to close — R4 review)
+    { id: 'closeTab', key: 'タブを閉じる', shortcut: 'Ctrl+W', when: () => need(a().tabs.length > 1 || !a().isHome, () => t('ホームのタブだけのときは使えません')), run: () => a().closeTab(a().active) },
     { id: 'reopenTab', key: '閉じたタブを開き直す', shortcut: 'Ctrl+Shift+T', run: () => a().reopenClosedTab() },
     { id: 'hidden', key: '隠しファイルの表示を切り替え', icon: G.hidden, shortcut: 'Ctrl+H', run: () => c.setShowHidden(!settings.showHidden) },
     { id: 'preview', key: 'プレビュー ウィンドウの表示を切り替え', icon: G.preview, shortcut: 'Alt+P', run: () => c.togglePreview() },
