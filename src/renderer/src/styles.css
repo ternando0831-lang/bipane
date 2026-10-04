@@ -1182,8 +1182,11 @@ body.resizing * {
   background: var(--surface);
 }
 /* 背景の画像 (設定 → 一覧の見た目): the picture under a veil of the list's own color — the setting's strength is how
-   thin the veil is. It stays where it is while the list scrolls (a scroll box's own background does not move with
-   its content), and the frame (tabs, address, navigation, status) keeps its plain colors */
+   thin the veil is. The frame (tabs, address, navigation, status) keeps its plain colors.
+   The picture is laid out against the window, not each list (`fixed`): fitted to the list's own box it moved and
+   changed size whenever that box did — home ↔ a folder, the column header of 詳細 coming and going, a scroll bar —
+   16px for the header alone (measured in Electron 44; the filter on the inactive pane and the panes' container
+   query keep it fixed). Now both panes and the home page show one picture that only a window resize changes */
 html.has-bg .list,
 html.has-bg .home {
   background-color: var(--surface);
@@ -1193,6 +1196,7 @@ html.has-bg .home {
   background-size: auto, var(--bg-size);
   background-repeat: no-repeat, var(--bg-repeat);
   background-position: center, var(--bg-position);
+  background-attachment: scroll, fixed;
 }
 .list.drop-here {
   box-shadow: inset 0 0 0 2px var(--accent-soft);
