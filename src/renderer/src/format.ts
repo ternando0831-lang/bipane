@@ -216,15 +216,21 @@ export type PathMap = (p: string) => string
  * one pair after another, 01's path would follow 02's rename too, and so on down the chain.
  */
 export function pathMapper(pairs: Array<{ from: string; to: string }>): PathMap {
-  const list = pairs.map((x) => ({ f: normalizePath(x.from).toLowerCase(), to: x.to })).sort((a, b) => b.f.length - a.f.length)
+  // looked up by the path itself and then each folder above it, deepest first: the pair that names it or the deepest
+  // folder above it, in a few steps. Trying every pair on every path took seconds once both ran to thousands (5,000
+  // items moved, with 20,000 labels and the search hits to follow them: R4)
+  const byFrom = new Map<string, string>()
+  for (const x of pairs) {
+    const k = normalizePath(x.from).toLowerCase().replace(/\\+$/, '')
+    if (k && !byFrom.has(k)) byFrom.set(k, x.to)
+  }
   return (p) => {
-    if (isHomePath(p) || !list.length) return p
+    if (isHomePath(p) || !byFrom.size) return p
     const n = normalizePath(p)
-    const l = n.toLowerCase()
-    for (const x of list) {
-      if (l === x.f) return x.to
-      const prefix = x.f.endsWith('\\') ? x.f : x.f + '\\'
-      if (l.startsWith(prefix)) return joinPath(x.to, n.slice(prefix.length))
+    const l = n.toLowerCase().replace(/\\+$/, '')
+    for (let at = l.length; at > 0; at = l.lastIndexOf('\\', at - 1)) {
+      const to = byFrom.get(l.slice(0, at))
+      if (to !== undefined) return at === l.length ? to : joinPath(to, n.slice(at + 1))
     }
     return p
   }

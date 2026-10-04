@@ -10,6 +10,8 @@ export type StartupMode = 'home' | 'restore' | 'folder'
 export type StartupLayout = 'last' | 'dual' | 'single'
 export type ExtMode = 'auto' | 'show' | 'hide'
 export type Density = 'normal' | 'compact'
+/** 背景の画像: fill the list (cut to fit), the whole picture in it, at its own size in the middle, or tiled */
+export type BackgroundFit = 'cover' | 'contain' | 'center' | 'tile'
 /** 'auto': 2.4 MB; 'kb': Explorer's "2,458 KB" */
 export type SizeFormat = 'auto' | 'kb'
 /** 'full': 2026/09/23 6:09; 'relative': 今日 6:09 / 昨日 / 3 日前, then the date */
@@ -74,9 +76,15 @@ export interface Prefs {
   dateFormat: DateFormat
   /** Explorer's 「項目チェック ボックス」 */
   checkboxes: boolean
+  /** 背景の画像: the copy in the profile (main background.ts), '' for none; how strongly it shows; how it fits */
+  bgImage: string
+  bgOpacity: number
+  bgFit: BackgroundFit
   // 操作
   /** ask before moving to the recycle bin (deleting for good always asks) */
-  confirmTrash: boolean
+  /** before sending items to the recycle bin: as Explorer does (its own setting, Windows' default not to ask), always,
+   *  or never. A profile from before saved true / false: kept as always / never */
+  confirmTrash: 'explorer' | 'always' | 'never'
   /** a file a copy / move replaces goes to the recycle bin (on a fixed disk), and the undo brings it back */
   binReplaced: boolean
   /** コピーの検証: each file copied is read back and compared with its original (fsops.ts); a moved file's original
@@ -88,6 +96,9 @@ export interface Prefs {
   /** Mac の付属ファイルを除く: extracting / showing an archive leaves out __MACOSX, .DS_Store and ._name, and puts a
    *  Mac's decomposed names back together (NFC) */
   macZipCleanup: boolean
+  /** 書庫のスマート展開: an archive holding one folder (or one file) is extracted as that item, not inside a folder of
+   *  the archive's name (photos.zip → photos\, not photos\photos\) */
+  smartExtract: boolean
   /** one click opens (Explorer's 「シングルクリックで開く」) */
   singleClick: boolean
   /** double-clicking the empty part of the list goes up a folder */
@@ -105,6 +116,8 @@ export interface Prefs {
   // 更新
   /** look for a new version at startup (installed builds with a release feed only) */
   autoUpdate: boolean
+  /** after an update, the first start says once what the new version brought (whatsnew.ts) */
+  whatsNew: boolean
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -123,11 +136,15 @@ export const DEFAULT_PREFS: Prefs = {
   sizeFormat: 'auto',
   dateFormat: 'full',
   checkboxes: false,
-  confirmTrash: true,
+  bgImage: '',
+  bgOpacity: 0.2,
+  bgFit: 'cover',
+  confirmTrash: 'explorer',
   binReplaced: true,
   verifyCopies: false,
   rawPairs: true,
   macZipCleanup: true,
+  smartExtract: true,
   singleClick: false,
   dblClickUp: false,
   backspaceUp: false,
@@ -135,7 +152,8 @@ export const DEFAULT_PREFS: Prefs = {
   foldKana: true,
   features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])) as Record<FeatureKey, boolean>,
   keymap: {},
-  autoUpdate: true
+  autoUpdate: true,
+  whatsNew: true
 }
 
 export const PREF_KEYS = Object.keys(DEFAULT_PREFS) as Array<keyof Prefs>
@@ -173,11 +191,17 @@ export function sanitizePrefs(raw: unknown): Prefs {
     sizeFormat: oneOf(s['sizeFormat'], ['auto', 'kb'], d.sizeFormat),
     dateFormat: oneOf(s['dateFormat'], ['full', 'relative'], d.dateFormat),
     checkboxes: bool(s['checkboxes'], d.checkboxes),
-    confirmTrash: bool(s['confirmTrash'], d.confirmTrash),
+    bgImage: typeof s['bgImage'] === 'string' && s['bgImage'].length <= 1000 ? s['bgImage'] : '',
+    // (in steps of 5 %, never quite gone: 0 would look like a picture that did not load)
+    bgOpacity: typeof s['bgOpacity'] === 'number' && Number.isFinite(s['bgOpacity']) ? Math.round(Math.min(1, Math.max(0.05, s['bgOpacity'])) * 20) / 20 : d.bgOpacity,
+    bgFit: oneOf(s['bgFit'], ['cover', 'contain', 'center', 'tile'], d.bgFit),
+    // (an earlier version kept a yes / no: what the user had stays — 2026-10-04, new profiles follow Explorer)
+    confirmTrash: s['confirmTrash'] === true ? 'always' : s['confirmTrash'] === false ? 'never' : oneOf(s['confirmTrash'], ['explorer', 'always', 'never'], d.confirmTrash),
     binReplaced: bool(s['binReplaced'], d.binReplaced),
     verifyCopies: bool(s['verifyCopies'], d.verifyCopies),
     rawPairs: bool(s['rawPairs'], d.rawPairs),
     macZipCleanup: bool(s['macZipCleanup'], d.macZipCleanup),
+    smartExtract: bool(s['smartExtract'], d.smartExtract),
     singleClick: bool(s['singleClick'], d.singleClick),
     dblClickUp: bool(s['dblClickUp'], d.dblClickUp),
     backspaceUp: bool(s['backspaceUp'], d.backspaceUp),
@@ -185,7 +209,8 @@ export function sanitizePrefs(raw: unknown): Prefs {
     foldKana: bool(s['foldKana'], d.foldKana),
     features,
     keymap,
-    autoUpdate: bool(s['autoUpdate'], d.autoUpdate)
+    autoUpdate: bool(s['autoUpdate'], d.autoUpdate),
+    whatsNew: bool(s['whatsNew'], d.whatsNew)
   }
 }
 

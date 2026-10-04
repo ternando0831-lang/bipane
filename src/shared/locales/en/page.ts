@@ -58,7 +58,6 @@ export const page: Record<string, Phrase> = {
   '左右を入れ替え / 反対側を同じフォルダーにする': 'Swap left and right / match the other pane to this folder',
   'ペインの同期ナビゲーション（サブフォルダーへ入る / 上へ戻る操作に反対側が追従）':
     'Sync navigation between panes (the other pane follows when you go into a subfolder or go up a level)',
-  '今のフォルダーをナビゲーションにピン留め / 外す': 'Pin the current folder to the navigation pane / unpin it',
   '選択項目を仮置きに入れる / 外す（ナビゲーションの「仮置き」からまとめて移動・コピー）':
     'Add the selection to the Shelf / remove it (move or copy them all at once from Shelf in the navigation pane)',
   // help dialog: selection
@@ -76,7 +75,6 @@ export const page: Record<string, Phrase> = {
   選択済みの名前をクリック: 'click a selected name',
   '名前の変更（その場で編集、Tab で次へ）。複数選択は連番・置換・前後追加のまとめて変更':
     'Rename (edit in place; Tab for the next item). With multiple items selected, rename them all at once — numbering, find and replace, or add a prefix/suffix',
-  'ごみ箱へ / 完全に削除': 'To the Recycle Bin / delete permanently',
   '元に戻す / やり直す（移動・コピー・名前変更・新規作成・圧縮・展開・ごみ箱への削除）':
     'Undo / redo (move, copy, rename, create, compress, extract, and moving to the Recycle Bin)',
   ドラッグ: 'Drag',
@@ -93,5 +91,16 @@ export const page: Record<string, Phrase> = {
   'テキスト ドキュメント': 'Text document',
   昇順: 'Ascending',
   降順: 'Descending',
-  その他: 'More'
+  その他: 'More',
+  // v0.12 (R4)
+  "クイックルックで写真を等倍表示（ドラッグで移動、もう一度で全体に戻す）": "Show a photo at actual size in Quick Look (drag to move around; again to fit it back)",
+  "絞り込みの書き方": "Filter syntax",
+  "名前の一部・ワイルドカード（* ?）・拡張子。語を並べるとすべてに当てはまるもの": "Part of a name, wildcards (* ?) and extensions. Several words find the items that fit them all",
+  "種類（画像・動画・音楽・文書・書庫・フォルダー）と大きさ（KB / MB / GB で、より大きい・より小さい）": "Kind (picture, video, music, document, archive, folder) and size (larger or smaller than, in KB / MB / GB)",
+  "更新日時（今日・昨日・今週・今月・今年、2026-10 など）とカラーラベル（なし・あり も）": "Date modified (today, yesterday, this week, this month, this year, 2026-10 …) and color label (none and any too)",
+  "右クリック → ピン留め": "Right-click → Pin",
+  "今のフォルダーをナビゲーションにピン留め / 外す（キーは 設定 → ショートカット で割り当てられます）": "Pin the current folder to the navigation pane / unpin it (a key can be assigned in Settings → Shortcuts)",
+  "右クリック → コピー先… / 移動先…": "Right-click → Copy to… / Move to…",
+  "反対側・開いているタブ・ピン留め・最近のフォルダー・ドライブから行き先を選ぶ（パスの入力も可）": "Choose where items go from the other pane, the open tabs, pinned and recent folders or the drives (or type a path)",
+  "変更したキー": "Keys you changed"
 }

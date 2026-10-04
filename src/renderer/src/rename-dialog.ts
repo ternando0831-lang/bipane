@@ -70,6 +70,17 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opt
   f.digits.value = '2'
   f.digits.type = 'number'
   for (const c of [f.regex, f.caseSensitive, f.withExt]) c.type = 'checkbox'
+  // what was used last time (a pattern made with {date:YYYYMMDD} was typed again every time: R4)
+  const last = rememberedRename()
+  if (last) {
+    mode = last.mode
+    f.pattern.value = last.pattern
+    f.start.value = String(last.start)
+    f.digits.value = String(last.digits)
+    f.regex.checked = last.regex
+    f.caseSensitive.checked = last.caseSensitive
+    f.withExt.checked = last.withExt
+  }
 
   const preview = el('div', 'rn-preview')
   const summary = el('div', 'rn-summary')
@@ -230,7 +241,12 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opt
       }
       const numbers = el('div', 'rn-inline')
       numbers.append(field(t('開始'), f.start), field(t('桁数'), f.digits))
-      panels.seq.append(field(t('パターン（{name} = 元の名前、{n} = 番号、{date} = 撮影日時）'), f.pattern), numbers)
+      panels.seq.append(
+        field(t('パターン（{name} = 元の名前、{n} = 番号、{date} = 撮影日時）'), f.pattern),
+        // (the date's own form was nowhere on the screen)
+        el('div', 'dialog-note rn-hint', t('日時の形は {date:YYYYMMDD_HHmmss} のように書けます（YYYY YY MM DD HH mm ss）')),
+        numbers
+      )
       panels.replace.append(
         field(t('検索'), f.search),
         field(t('置換'), f.replace),
@@ -241,7 +257,7 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opt
       panels.affix.append(field(t('先頭に追加'), f.prefix), field(t('末尾に追加（拡張子の前）'), f.suffix))
       c.append(tabs, panels.seq, panels.replace, panels.affix, preview, summary)
       for (const i of Object.values(f)) i.addEventListener('input', compute)
-      setMode('seq')
+      setMode(mode)
     },
     buttons: [
       { label: t('キャンセル'), value: 'cancel' },
@@ -259,5 +275,53 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opt
     }
   })
   open = false
+  if (r === 'ok')
+    rememberRename({
+      mode,
+      pattern: f.pattern.value,
+      start: Number(f.start.value) || 1,
+      digits: Number(f.digits.value) || 1,
+      regex: f.regex.checked,
+      caseSensitive: f.caseSensitive.checked,
+      withExt: f.withExt.checked
+    })
   return r === 'ok' ? pairs : null
+}
+
+/** How the last batch rename was done (not its words to search and replace, nor what was added: those are per job).
+ *  A key of its own in the page's storage, as その他の形式で圧縮 keeps its choices. */
+interface RenameMemory {
+  mode: Mode
+  pattern: string
+  start: number
+  digits: number
+  regex: boolean
+  caseSensitive: boolean
+  withExt: boolean
+}
+const RENAME_KEY = 'explore-me:rename'
+function rememberedRename(): RenameMemory | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(RENAME_KEY) ?? 'null') as Partial<RenameMemory> | null
+    if (!v || typeof v !== 'object') return null
+    const mode: Mode = v.mode === 'replace' || v.mode === 'affix' ? v.mode : 'seq'
+    return {
+      mode,
+      pattern: typeof v.pattern === 'string' && v.pattern.length < 400 ? v.pattern : '{name} {n}',
+      start: Number.isFinite(v.start) ? Math.max(0, Math.min(1e9, Number(v.start))) : 1,
+      digits: Number.isFinite(v.digits) ? Math.max(1, Math.min(9, Number(v.digits))) : 2,
+      regex: v.regex === true,
+      caseSensitive: v.caseSensitive === true,
+      withExt: v.withExt === true
+    }
+  } catch {
+    return null
+  }
+}
+function rememberRename(m: RenameMemory): void {
+  try {
+    localStorage.setItem(RENAME_KEY, JSON.stringify(m))
+  } catch {
+    /* no room: next time it starts from the defaults */
+  }
 }

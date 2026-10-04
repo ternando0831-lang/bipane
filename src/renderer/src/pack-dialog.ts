@@ -68,7 +68,7 @@ export async function packDialog(base: string, count: number): Promise<PackChoic
   const hint = el('div', 'dialog-hint')
   hint.hidden = true
   const pw1 = passwordField(t('パスワード（空のままならなし）'))
-  const pw2 = passwordField(t('もう一度'))
+  const pw2 = passwordField(t('パスワード（確認）'))
   const encryptNames = el('input')
   encryptNames.type = 'checkbox'
   encryptNames.checked = last.encryptNames
@@ -114,7 +114,8 @@ export async function packDialog(base: string, count: number): Promise<PackChoic
           ? t('tar は項目をまとめるだけで、圧縮しません。')
           : format === 'tgz'
             ? t('tar.gz は Linux や Mac でよく使われる形式です。')
-            : t('zip はどの PC でもそのまま開けます。')
+            : // (the password fields are 7z's: their going away is said, not left a puzzle — R4)
+              t('zip はどの PC でもそのまま開けます。パスワードを付けるときは 7z を選んでください。')
     const p = problem()
     hint.textContent = p
     hint.hidden = !p || (!name.value && p === t('名前を入力してください'))
@@ -192,7 +193,7 @@ export async function packDialog(base: string, count: number): Promise<PackChoic
  */
 export async function askNewPassword(name: string): Promise<string | null> {
   const pw1 = passwordField(t('パスワード'))
-  const pw2 = passwordField(t('もう一度'))
+  const pw2 = passwordField(t('パスワード（確認）'))
   const hint = el('div', 'dialog-hint')
   hint.hidden = true
   const bad = (): boolean => !pw1.input.value || pw1.input.value !== pw2.input.value

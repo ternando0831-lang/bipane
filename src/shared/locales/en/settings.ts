@@ -68,13 +68,15 @@ export const settings: Record<string, Phrase> = {
   // 操作
   操作: 'Behavior',
   ごみ箱に移動する前に確認する: 'Ask before moving to the Recycle Bin',
-  '完全に削除（Shift+Delete）するときは、この設定にかかわらず確認します': 'Deleting permanently (Shift+Delete) always asks',
   上書きしたファイルをごみ箱に移す: 'Move replaced files to the Recycle Bin',
   'コピーや移動で置き換えた元のファイルを、ごみ箱から戻せるようにします（「元に戻す」でも戻ります）。USB メモリやネットワーク上のフォルダーにはごみ箱がないため対象外です':
     'A file replaced by a copy or move can come back from the Recycle Bin (Undo brings it back too). Not on USB drives or network folders: they have no Recycle Bin',
   コピーしたファイルを検証する: 'Verify copied files',
-  'コピー・移動・削除などの操作を 60 日分記録し、アプリを閉じた後でも一覧から元に戻せます（Ctrl+Shift+H）。フォルダーごとに、削除してごみ箱にある項目も一覧できます。オフにすると以後は記録しません（記録した分は残り、オンに戻すと使えます。消すときはオフにする前に履歴の「履歴を消去」で）':
-    'Keeps 60 days of copies, moves, deletes and more, to undo from a list even after the app was closed (Ctrl+Shift+H). Also lists, folder by folder, what was deleted and is still in the Recycle Bin. Off: nothing more is recorded (what was kept stays, for when it is on again; to remove it, use Clear history in the list before turning this off)',
+  書庫のスマート展開: 'Smart extract',
+  '書庫の中身が 1 つのフォルダー（または 1 つのファイル）だけなら、書庫と同じ名前のフォルダーを作らずに、そのまま展開します（photos.zip が「photos」の中の「photos」にならない）。同じ名前の項目が既にあるときは、これまでどおりフォルダーの中に展開します':
+    'An archive holding a single folder (or a single file) is extracted as that item, with no folder named after the archive around it (photos.zip does not end up as a photos folder inside a photos folder). When an item of that name is there already, it goes into a folder as before',
+  'コピー・移動・削除などの操作を 60 日分記録し、アプリを閉じた後でも一覧から元に戻せます{key}。フォルダーごとに、削除してごみ箱にある項目も一覧できます。オフにすると以後は記録しません（記録した分は残り、オンに戻すと使えます。消すときはオフにする前に履歴の「履歴を消去」で）':
+    'Keeps 60 days of copies, moves, deletes and more, to undo from a list even after the app was closed{key}. Also lists, folder by folder, what was deleted and is still in the Recycle Bin. Off: nothing more is recorded (what was kept stays, for when it is on again; to remove it, use Clear history in the list before turning this off)',
   'コピーや別のドライブへの移動のあと、書き込んだファイルを読み直して元のファイルと比べます（そのぶん時間がかかります）。一致しなかったファイルは失敗として報告し、再試行できます。移動では、一致を確かめてから元のファイルを消します':
     'After a copy, or a move to another drive, each file written is read back and compared with its original (this takes longer). A file that does not match is reported as failed and can be tried again. A move removes the original only once its copy matched',
   シングルクリックで開く: 'Open items with a single click',
@@ -185,8 +187,9 @@ export const settings: Record<string, Phrase> = {
   'Mac で作った書庫を展開するときや中を表示するときに、__MACOSX フォルダー・.DS_Store・「._」で始まるファイルを除き、Mac 流に分解された文字（「が」が「か」と「゛」になっているもの）の名前を元に戻します':
     'When an archive made on a Mac is extracted or shown, the __MACOSX folder, .DS_Store and files starting with "._" are left out, and names a Mac wrote with decomposed characters (an accent stored apart from its letter) are put back together',
   フォルダーの比較: 'Folder comparison',
-  '2 画面で、左右のフォルダーの違い（片側だけ・新しい・古い・大きさ違い）に印を付け、違う項目だけを反対側へコピーできます（Shift+F2）':
-    'In two panes, marks how the two folders differ (only on one side, newer, older, another size) and copies just what differs to the other side (Shift+F2)',
+  '2 画面で、左右のフォルダーの違い（片側だけ・新しい・古い・大きさ違い）に印を付け、違う項目だけを反対側へコピーできます{key}':
+    'In two panes, marks how the two folders differ (only on one side, newer, older, another size) and copies just what differs to the other side{key}',
+  '（{key}）': ' ({key})',
   // v0.10.0
   ピン留め: 'Pins',
   'Windows のクイック アクセスと共有する': "Share with Windows' Quick access",
@@ -200,5 +203,29 @@ export const settings: Record<string, Phrase> = {
     "It's turned off in Windows Settings (Apps → Startup), so it won't start when you sign in",
   サインイン時の起動を変更できませんでした: "Couldn't change starting at sign-in",
   サインイン時に起動する: 'Start when I sign in',
-  'Windows にサインインしたとき、ウィンドウを出さずに起動して通知領域で待機します': 'When you sign in to Windows, Bipane starts without a window and waits in the notification area'
+  'Windows にサインインしたとき、ウィンドウを出さずに起動して通知領域で待機します': 'When you sign in to Windows, Bipane starts without a window and waits in the notification area',
+  // v0.12 (R4)
+  "「エクスプローラーに合わせる」は、ごみ箱のプロパティの「削除の確認メッセージを表示する」に従います（Windows の既定は確認しません。消した後は「元に戻す」と Ctrl+Z で戻せます）。完全に削除（Shift+Delete）するときは、この設定にかかわらず確認します": "\"Same as File Explorer\" follows \"Display delete confirmation dialog\" in the Recycle Bin's properties (by default Windows doesn't ask; deleted items come back with Undo and Ctrl+Z). Deleting permanently (Shift+Delete) always asks, whatever this setting",
+  "エクスプローラーに合わせる": "Same as File Explorer",
+  "確認する": "Ask",
+  "確認しない": "Don't ask",
+  "次のタブ（一覧ではカーソルを 1 ページ移動）": "Next tab (in the list, moves the cursor a page)",
+  "前のタブ（一覧ではカーソルを 1 ページ移動）": "Previous tab (in the list, moves the cursor a page)",
+  "Windows 本来のメニュー": "Windows' own menu",
+  "反対側のペインで同じフォルダーを開く": "Open the same folder in the other pane",
+  "表示方法の切り替え": "Change the view",
+  "画像を選ぶ…": "Choose a picture…",
+  "この画像は使えません: {message}": "This picture can't be used: {message}",
+  "濃さ": "Strength",
+  "全体を覆う": "Fill",
+  "全体を収める": "Fit",
+  "中央（元の大きさ）": "Center (actual size)",
+  "並べる": "Tile",
+  "合わせ方": "Fit style",
+  "背景の画像": "Background picture",
+  "一覧とホームの後ろに、好きな画像を薄く敷きます。選んだ画像はアプリの中に写して使います（元の画像を動かしても消えません）": "Lays a picture of your choice faintly behind the lists and the home page. It is copied into the app (it stays even if you move the original)",
+  "共有できませんでした。理由はメインのウィンドウに表示しています": "Couldn't share. The reason is shown in the main window",
+  "この版の新しい点": "What's new in this version",
+  "更新後に新しい点を表示する": "Show what's new after an update",
+  "更新した後の最初の起動で、その版で変わったことを 1 回だけお知らせします": "The first start after an update tells you once what changed in that version"
 }

@@ -30,8 +30,6 @@ export const pane: Record<string, Phrase> = {
   // path bar
   パスが見つかりません: 'The path was not found',
   // new folder / new file
-  新しいファイル: 'New file',
-  新しいテキスト: 'New Text Document',
   作成できませんでした: "Couldn't create it",
   '新しいフォルダー: {name}': 'New folder: {name}',
   '新しいファイル: {name}': 'New file: {name}',
@@ -44,8 +42,8 @@ export const pane: Record<string, Phrase> = {
   まとめて名前を変更: 'Rename all',
   // transfer to the other pane
   '2画面モードで使えます': 'Available in two-pane view',
-  '右上のレイアウトボタン（Ctrl+Shift+D）で2画面にすると、反対側へのコピー／移動ができます。':
-    'Switch to two-pane view with the layout button in the top right (Ctrl+Shift+D) to copy or move items to the other pane.',
+  '右上のレイアウトボタン{key}で2画面にすると、反対側へのコピー／移動ができます。':
+    'Switch to two-pane view with the layout button in the top right{key} to copy or move items to the other pane.',
   反対側はホーム画面です: 'The other pane is on Home',
   '反対側のペインでフォルダーを開いてから実行してください。': 'Open a folder in the other pane first.',
   同じフォルダーです: 'Same folder',

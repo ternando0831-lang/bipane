@@ -13,9 +13,10 @@ import { diskName, isMacJunk, safeName, STREAM_EXTS } from '@shared/archives'
 import { itemParts } from './archivetree'
 import { describeError } from './listing'
 import { clean, failure, notAnArchive, parseList, passwordState, skippedInputs, type Item } from './sevenzip-text'
-import { registerJob, replaceFile } from './fsops'
+import { registerJob, replaceFile, sweepLeftovers } from './fsops'
 import { forgetPassword, passwordFor, stampOf } from './passwords'
 import { system32 } from './winpaths'
+import { noteProgress } from './taskbar'
 import { markFromInternet, zoneOf } from './zone'
 import workerPath from './sevenzip-worker?modulePath'
 
@@ -260,14 +261,24 @@ export async function extract7zItems(
     .map(clean)
     .filter((l) => /^ERROR:\s*\S/.test(l) && !/^ERROR: Cannot create symbolic link\b/.test(l))
     .map((l) => l.replace(/^ERROR:\s*/, ''))
-  if (r.rc !== 0 && r.rc !== 1 && (errors.length || !r.err.length)) throw new Error(failure(r))
+  // errors that each name an item (a CRC or data error, a wrong password for it): the others came out — the caller
+  // leaves those out and says which (one damaged file failed a whole copy of many: R4). Anything else is the archive's
+  if (r.rc !== 0 && r.rc !== 1 && (errors.length || !r.err.length) && !(errors.length && errors.every((e) => damagedItem(e) !== null))) throw new Error(failure(r))
   return { written, errors }
+}
+
+/** The item a 7-Zip error names as not taken out whole ("CRC Failed : docs/a.txt"), without its "ERROR: "; else null. */
+export function damagedItem(error: string): string | null {
+  const m = /^(?:CRC Failed|Data Error|Unexpected end of data|Wrong password)[^:]* : (.+)$/.exec(error)
+  return m ? m[1] : null
 }
 
 type Send = (p: Partial<OpProgress>) => void
 function sender(id: string, wc: WebContents): Send {
   return (p) => {
-    if (!wc.isDestroyed()) wc.send('fs:progress', { id, done: 0, total: 0, current: '', finished: false, ...p })
+    const msg: OpProgress = { id, done: 0, total: 0, current: '', finished: false, ...p }
+    noteProgress(msg) // (the taskbar button too)
+    if (!wc.isDestroyed()) wc.send('fs:progress', msg)
   }
 }
 
@@ -339,7 +350,7 @@ export function pack7z(
  * replaced only now (replaceFile), a folder of that name is left alone. Folders of the archive that hold nothing come
  * along too.
  */
-async function moveInto(staging: string, dest: string, files: string[], notes: string[]): Promise<void> {
+async function moveInto(staging: string, dest: string, files: string[], notes: string[], damaged: Set<string>): Promise<void> {
   for (const f of files) {
     const rel = path.relative(staging, f)
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue
@@ -349,6 +360,13 @@ async function moveInto(staging: string, dest: string, files: string[], notes: s
       const there = await fs.lstat(target).catch(() => null)
       if (there?.isDirectory()) {
         notes.push(t('{name}: 同じ名前のフォルダーがあるため展開しません', { name: rel }))
+        continue
+      }
+      // what 7-Zip found damaged does not take the place of the file there (the staging's whole point: a failure keeps
+      // the old file). Where nothing was, it comes as a plain extraction leaves it — named in the notes (R4)
+      // (the worker's paths join the file to its folder with "/": compared as Windows writes them)
+      if (there && damaged.has(path.normalize(f).toLowerCase())) {
+        notes.push(t('{name}: 中身が壊れているため、既にあるファイルを残しました', { name: rel }))
         continue
       }
       if (there) await replaceFile(f, target)
@@ -374,6 +392,7 @@ async function moveInto(staging: string, dest: string, files: string[], notes: s
  * owner may read it), which in a shared folder locks the others out.
  */
 export async function tempFolder(destDir: string): Promise<string> {
+  await sweepLeftovers(destDir)
   const dir = await fs.mkdtemp(path.join(destDir, '~exploreme-'))
   await new Promise<void>((resolve) => execFile(system32('attrib.exe'), ['+h', dir], { windowsHide: true, timeout: 3000 }, () => resolve()))
   return dir
@@ -527,8 +546,13 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
     // names it printed (a name it rewrote on the way would be missed)
     await markFromInternet(zone, finished)
     // from the staging folder into place: what was finished, also after a stop (as a plain extraction keeps what it
-    // wrote); the file there is replaced only now
-    if (staging) await moveInto(staging, req.destDir, finished, notes)
+    // wrote); the file there is replaced only now — not by one 7-Zip reported damaged or could not decrypt
+    const damaged = new Set<string>()
+    for (const l of r.err.map(clean)) {
+      const m = /^ERROR: (?:CRC Failed|Data Error|Unexpected end of data|Wrong password)[^:]* : (.+)$/.exec(l)
+      if (m) damaged.add(landing(into, m[1], mac).toLowerCase())
+    }
+    if (staging) await moveInto(staging, req.destDir, finished, notes, damaged)
     const done = Math.min(r.done ?? 0, total)
     if (r.cancelled || cancelled) return { done, cancelled: true }
     // the password kept does not open these items (another one for part of the archive, or it slipped past the

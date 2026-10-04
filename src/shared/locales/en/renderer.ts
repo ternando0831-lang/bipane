@@ -87,14 +87,14 @@ export const renderer: Record<string, Phrase> = {
   上へ移動: 'Move up',
   下へ移動: 'Move down',
   ピン留めの名前: 'Pin name',
-  'フォルダーをここにドロップ、または Ctrl+D でピン留め': 'Drop a folder here, or press Ctrl+D to pin it',
 
   // tray.ts
   クリア: 'Clear',
   アクティブなペインのフォルダーへ移動: "Move to the active pane's folder",
   アクティブなペインのフォルダーへコピー: "Copy to the active pane's folder",
   すべて外す: 'Clear all',
-  'Ctrl+S で選択中の項目をここに': 'Ctrl+S adds the selected items here',
+  '{key} で選択中の項目をここに': '{key} adds the selected items here',
+  項目をここにドロップして仮置き: 'Drop items here to park them',
   場所を開く: 'Open location',
   この項目だけ移動: 'Move only this item',
   この項目だけコピー: 'Copy only this item',

@@ -34,6 +34,11 @@ export async function startSearch(req: SearchRequest, wc: WebContents): Promise<
     if (req.mode !== 'flat') {
       if (!req.content && req.useEverything !== false && (await fromEverything(req, wc, state))) return
       if (req.useIndex !== false && (await fromIndex(req, wc, state))) return
+      // 入力しながら検索: a walk at every key would read the disk over and over — the box says Enter does it
+      if (req.live) {
+        if (!wc.isDestroyed()) wc.send('search:done', { id: req.id, scanned: 0, truncated: false, needWalk: true })
+        return
+      }
     }
     await walk(req, wc, state)
   } finally {

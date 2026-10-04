@@ -2,8 +2,10 @@ import { t } from '@shared/i18n'
 import { api } from './api'
 import { baseName, parentOf, stubEntry } from './format'
 import { iconEl } from './icons'
+import { undoToast } from './dialog'
 import { showMenu } from './menu'
 import { onOpCompleted } from './ops'
+import { keyLabel } from './keys'
 import { inTray, settings, trayAdd, trayRemove } from './state'
 
 export interface TrayHost {
@@ -95,6 +97,11 @@ export class TrayPanel {
     })
   }
 
+  private moveOne(p: string): void {
+    this.moving.add(p.toLowerCase())
+    void Promise.resolve(this.host.transfer('move', [p])).finally(() => this.moving.delete(p.toLowerCase()))
+  }
+
   /** Returns how many were newly added. */
   add(paths: string[]): number {
     const n = trayAdd(paths)
@@ -110,9 +117,18 @@ export class TrayPanel {
     this.render()
   }
   clear(): void {
+    const was = settings.tray.slice()
+    if (!was.length) return
     settings.tray = []
     this.host.changed()
     this.render()
+    // (up to 200 gathered items went with one click, no question and no way back: R4)
+    undoToast(t('仮置きを空にしました（{n} 件）', { n: was.length }), () => {
+      settings.tray = was
+      this.host.changed()
+      this.render()
+      void this.validate()
+    })
   }
   /** Ctrl+S: park the selection, or take it out when everything is already parked. */
   /** Park them, or take them out when all are parked already. `n`: how many went in; `had`: those that were in
@@ -147,7 +163,9 @@ export class TrayPanel {
     this.root.classList.toggle('empty', items.length === 0)
     this.list.replaceChildren()
     if (!items.length) {
-      this.list.append(el('side-hint', t('Ctrl+S で選択中の項目をここに')))
+      // (the key as the user has it: 設定 → ショートカット can move it, or take it off)
+      const key = keyLabel('tray', 'Ctrl+S')
+      this.list.append(el('side-hint', key ? t('{key} で選択中の項目をここに', { key }) : t('項目をここにドロップして仮置き')))
       return
     }
     for (const p of items) {
@@ -182,7 +200,8 @@ export class TrayPanel {
         showMenu(e.clientX, e.clientY, [
           { label: t('場所を開く'), disabled: missing, action: () => this.host.reveal(p) },
           { separator: true },
-          { label: t('この項目だけ移動'), disabled: missing, action: () => this.host.transfer('move', [p]) },
+          // (it leaves the tray once moved, as the moves of all of them do: it stayed, under a path it was no longer at)
+          { label: t('この項目だけ移動'), disabled: missing, action: () => this.moveOne(p) },
           { label: t('この項目だけコピー'), disabled: missing, action: () => this.host.transfer('copy', [p]) },
           { separator: true },
           { label: t('仮置きから外す'), action: () => this.remove([p]) }

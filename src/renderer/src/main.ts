@@ -19,6 +19,7 @@ import { Preview } from './preview'
 import { Sidebar } from './sidebar'
 import {
   baseName,
+  fileUrl,
   HOME_PATH,
   isHomePath,
   isInsideOf,
@@ -48,6 +49,8 @@ import {
   system,
   toggleFavorite,
   TRAY_MAX,
+  type PersistedState,
+  type PersistedTab,
   type ViewMode
 } from './state'
 import { FEATURE_KEYS, sanitizePatch, sanitizePrefs, type Prefs } from './prefs'
@@ -65,15 +68,17 @@ import {
   workspaces,
   type Workspace
 } from './workspaces'
-import { isLatestUndo, onUndoPushed, onUndoStepped, redo, undo, type UndoEntry } from './undo'
-import { addStep, setStepState, shrinkJournal } from './journal'
+import { isLatestUndo, onUndoPushed, onUndoStepped, redo, redoLabel, undo, undoBusy, undoLabel, type UndoEntry } from './undo'
+import { offerWhatsNew } from './whatsnew'
+import { pickDestination, type DestChoice } from './dest-picker'
+import { addStep, journalRecords, setStepState, shrinkJournal } from './journal'
 import { showHistory, type HistoryPage } from './history-panel'
 import { TrayPanel } from './tray'
 import { CommandBar } from './commandbar'
 import { QuickLook } from './quicklook'
 import { isPaletteOpen, openPalette } from './palette'
 import { commandList, commandReady, paletteSource, type CommandContext } from './commands'
-import { comboOf, keyLabel, sameCombo, withKey } from './keys'
+import { comboOf, keyLabel, keyNote, sameCombo, withKey } from './keys'
 import { isMenuOpen } from './menu'
 import { followSharedMoves, initSharing, pinShared, setSharing, startSharing, toggleShared } from './sharing'
 
@@ -86,6 +91,9 @@ const titleEl = document.getElementById('title')!
 let activeIndex: 0 | 1 = 0
 let splitRatio = 0.5
 let single = false
+/** 前回のタブ: the tabs the last session had open, when this start was on the home page (設定 → 起動時) — offered there
+ *  until reopened (home.ts) */
+let lastSession: NonNullable<PersistedState['lastTabs']> | null = null
 
 // index.html's fixed text in the chosen language, and the main process told which one that is
 applyStaticText()
@@ -198,7 +206,82 @@ const host: PaneHost = {
   quickLook: () => openQuickLook(),
   listChanged: () => compareListChanged(),
   compareOn,
-  toggleCompare: () => toggleCompare()
+  toggleCompare: () => toggleCompare(),
+  lastSession: () => {
+    const tabs = lastSession?.panes.flatMap((p) => p.tabs) ?? []
+    return tabs.length ? { tabs: tabs.length, names: tabs.map((x) => baseName(x.path) || x.path) } : null
+  },
+  reopenLastSession: () => void reopenLastSession(),
+  sendTo: (p, kind) => void sendTo(p, kind)
+}
+
+/** コピー先… / 移動先…: the selection (or the item under the cursor) to a place picked from those at hand
+ *  (dest-picker.ts): the other pane, the open tabs, the pins, the recent folders, the drives. */
+async function sendTo(p: PaneView, kind: 'copy' | 'move'): Promise<void> {
+  if (p.isHome) return
+  const paths = p.selectedPaths.length ? p.selectedPaths : p.cursorEntry ? [p.cursorEntry.path] : []
+  if (!paths.length) return
+  // (nothing leaves an archive by a move: it is shown read-only)
+  if (kind === 'move' && p.inArchive) return readOnlyNotice()
+  const choices: DestChoice[] = []
+  const add = (path: string | null | undefined, group: string, name?: string): void => {
+    if (!path || isHomePath(path) || inArchive(path)) return
+    // (the folder they are in already is no place to send them: a move there does nothing, and a copy there is
+    // Ctrl+C / Ctrl+V's "- コピー")
+    if (paths.every((s) => isSamePath(parentOf(s) ?? '', path))) return
+    choices.push({ path, name: name ?? (baseName(path) || path), group })
+  }
+  const other = panes[p.index === 0 ? 1 : 0]
+  if (!single && !other.isHome) add(other.tab.path, t('反対側のペイン'))
+  for (const x of panes) for (const tab of x.tabs) add(tab.path, t('開いているタブ'))
+  for (const f of settings.favorites) add(f.path, settings.shareQuickAccess ? t('クイックアクセス') : t('お気に入り'), f.name)
+  for (const r of settings.recent.slice(0, 12)) add(r, t('最近のフォルダー'))
+  for (const d of sidebar.driveList) add(d.path, t('ドライブ'), `${d.label} (${d.path.slice(0, 2)})`)
+  const dest = await pickDestination(kind, choices, p.tab.path)
+  if (!dest) return
+  if (!(await copyOrMove(kind, paths, dest))) return
+  for (const x of panes) if (!x.isHome && (isSamePath(x.tab.path, dest) || (kind === 'move' && x === p))) await x.refresh()
+}
+
+/** The last session's tabs that had a folder (home tabs left out) — or the ones a start before it kept, when that one
+ *  opened none. Checked: it comes from storage. */
+function previousTabs(saved: PersistedState | null): NonNullable<PersistedState['lastTabs']> | null {
+  const clean = (v: unknown): NonNullable<PersistedState['lastTabs']> | null => {
+    if (!v || typeof v !== 'object') return null
+    const o = v as { panes?: unknown; activePane?: unknown }
+    if (!Array.isArray(o.panes)) return null
+    const out = o.panes.slice(0, 2).map((p) => {
+      const q = (p && typeof p === 'object' ? p : {}) as { tabs?: unknown; active?: unknown }
+      const all = Array.isArray(q.tabs) ? q.tabs.filter((x): x is PersistedTab => !!x && typeof (x as PersistedTab).path === 'string' && !!(x as PersistedTab).path) : []
+      const current = typeof q.active === 'number' ? all[q.active] : undefined
+      const tabs = all.filter((x) => !isHomePath(x.path)).slice(0, 50)
+      return { tabs, active: Math.max(0, current ? tabs.indexOf(current) : 0) }
+    })
+    return out.some((p) => p.tabs.length) ? { panes: out, activePane: o.activePane === 1 ? 1 : 0 } : null
+  }
+  return clean(saved ? { panes: saved.panes, activePane: saved.activePane } : null) ?? clean(saved?.lastTabs)
+}
+
+/** 前回のタブ: the last session's tabs back where they were (the ones whose folders are still there), each pane its own;
+ *  the home page offers it no more. Two panes when the right one had tabs of its own. */
+async function reopenLastSession(): Promise<void> {
+  const last = lastSession
+  if (!last) return
+  lastSession = null
+  // (a network folder that does not answer is kept after a moment: its own listing says what is wrong — as at startup)
+  const quick = (p: string): Promise<boolean> => Promise.race([api.fs.exists(p), new Promise<boolean>((r) => setTimeout(() => r(true), 1500))])
+  for (const i of [0, 1] as const) {
+    const s = last.panes[i]
+    if (!s) continue
+    const ok = await Promise.all(s.tabs.map((x) => quick(x.path)))
+    const kept = s.tabs.filter((_, k) => ok[k])
+    if (!kept.length) continue
+    const was = kept.indexOf(s.tabs[s.active])
+    panes[i].restoreTabs(kept, was >= 0 ? was : 0)
+  }
+  host.activate(panes[last.activePane === 1 && !single ? 1 : 0])
+  for (const p of panes) if (p.isHome) void p.render()
+  persist()
 }
 
 // ---- クイックルック / コマンドパレット ----
@@ -216,20 +299,29 @@ function openQuickLook(): void {
     closed: () => p.focus(),
     writable: () => !p.inArchive,
     // 写真の選別: what goes along is said, and that it is asked once while the viewer is up
-    confirmRemove: (e, companions, permanent) => {
+    confirmRemove: (e, companions, permanent, noBin) => {
       const paths = [e.path]
       if (permanent) {
         const more = companions ? t('同じ名前のファイル {n} 個（RAW など）も一緒に削除します。', { n: companions }) : ''
         return askRemovePermanent(paths, more)
       }
+      if (noBin) {
+        // an SD card, a USB stick: deletes there are for good — asked once, as the bin's question is (not for each photo)
+        const more = [
+          companions ? t('同じ名前のファイル {n} 個（RAW など）も一緒に削除します。', { n: companions }) : '',
+          t('このドライブにはごみ箱がないため、消した項目は戻せません。クイックルックを閉じるまで、次からは確認しません。')
+        ]
+        return askRemovePermanent(paths, more.filter(Boolean).join('\n'))
+      }
       const more = [companions ? t('同じ名前のファイル {n} 個（RAW など）も一緒に移動します。', { n: companions }) : '', t('クイックルックを閉じるまで、次からは確認しません。')]
       return askTrash(paths, more.filter(Boolean).join('\n'))
     },
-    remove: async (paths, permanent) => {
-      const ok = await p.removeItems(paths, permanent, false)
+    remove: async (paths, permanent, noBin) => {
+      const ok = await p.removeItems(paths, permanent, false, noBin)
       if (ok) await p.refresh()
       return ok
     },
+    hasBin: (path) => api.fs.hasRecycleBin(path),
     label: (paths, color) => setLabel(paths, color),
     undo: async (isRedo) => {
       await doUndo(isRedo)
@@ -251,7 +343,7 @@ function commandContext(): CommandContext {
     swapPanes,
     cycleTheme,
     openSettings: () => void openSettings(),
-    toggleHelp: () => document.getElementById('help')!.classList.toggle('open'),
+    toggleHelp: () => toggleHelp(),
     undo: () => void doUndo(false),
     redo: () => void doUndo(true),
     openHistory,
@@ -272,7 +364,8 @@ function commandContext(): CommandContext {
     compareOn,
     toggleCompare,
     compareOnlyDiff,
-    setCompareOnlyDiff
+    setCompareOnlyDiff,
+    sendTo: (kind) => void sendTo(active(), kind)
   }
 }
 function showPalette(): void {
@@ -326,7 +419,7 @@ function toggleCompare(): void {
   if (!feature('compare')) return
   if (compareOn()) setCompare(false)
   else if (single) {
-    void alert(t('2画面モードで使えます'), t('右上のレイアウトボタン（Ctrl+Shift+D）で2画面にすると、左右のフォルダーを比較できます。'))
+    void alert(t('2画面モードで使えます'), t('右上のレイアウトボタン{key}で2画面にすると、左右のフォルダーを比較できます。', { key: keyNote('layout', 'Ctrl+Shift+D') }))
     return
   } else {
     setCompare(true)
@@ -387,6 +480,17 @@ function listsChanged(): void {
 /** Ctrl+Z / Ctrl+Y: run the journal, then re-list both panes (the change may touch either side). */
 async function doUndo(isRedo: boolean): Promise<void> {
   dismissUndoToast() // (what it offered is what this undoes, or no longer the latest)
+  // one still running (a big move going back): this press is not taken — said, and the preview left alone (it reopened
+  // the file the running step was moving: R4)
+  if (undoBusy()) return infoToast(t('前の操作を処理しています。終わってからもう一度お試しください'), 2500)
+  // nothing to take: said, the preview left playing (it stopped and went back to its start). Ctrl+Z reaches this
+  // session's steps only: when earlier ones are kept, the way to them is offered
+  if (!(isRedo ? redoLabel() : undoLabel())) {
+    if (isRedo) return infoToast(t('やり直せる操作はありません'))
+    const earlier = feature('history') && journalRecords().some((r) => r.session !== SESSION && r.state === 'done')
+    if (!earlier) return infoToast(t('元に戻せる操作はありません'))
+    return actionToast(t('このセッションで元に戻せる操作はありません。前回までの操作は「操作の履歴」から戻せます'), t('操作の履歴を開く'), () => openHistory(), 8000)
+  }
   // the step may move or bin the file the preview is playing (it would hold it open): let go first, and pick it up
   // again afterwards when it is still there (nothing undone, or a step about other files)
   preview.releaseMedia()
@@ -398,6 +502,13 @@ async function doUndo(isRedo: boolean): Promise<void> {
 /** What a step did, said for its 元に戻す toast. Only the ones that are easy to regret: a delete, a move or copy (a
  *  drag dropped on the wrong folder), a batch rename. A new folder or a single rename shows itself in the list. */
 function undoOfferText(e: UndoEntry): string | null {
+  const text = undoOfferBase(e)
+  // the files a copy or move replaced went to the recycle bin (上書きした側をごみ箱へ): said with it — the old versions
+  // seemed simply gone (R4). 元に戻す brings them back
+  const binned = e.kind === 'copy' || e.kind === 'move' ? e.items.filter((i) => i.binned).length : 0
+  return text && binned ? text + t('（置き換えた {n} 件はごみ箱へ）', { n: binned }) : text
+}
+function undoOfferBase(e: UndoEntry): string | null {
   const one = (p: string): string => baseName(p)
   switch (e.kind) {
     case 'trash':
@@ -453,7 +564,9 @@ function openHistory(page: HistoryPage = 'steps'): void {
       },
       changed: () => {
         for (const p of panes) void p.refresh()
-      }
+      },
+      release: () => preview.releaseMedia(),
+      resume: () => void preview.resumeIfPresent()
     },
     page
   )
@@ -507,7 +620,11 @@ function applyPrefs(patch: Partial<Prefs>): void {
   if (changed('shareQuickAccess')) void setSharing(settings.shareQuickAccess)
   if (changed('resident')) api.app.setResident(settings.resident)
   if (changed('showHidden')) setShowHidden(settings.showHidden)
-  if (changed('keymap')) labelTitleButtons()
+  if (changed('keymap')) {
+    labelTitleButtons()
+    for (const p of panes) p.labelKeys()
+    tray.render() // (its empty hint names the key)
+  }
   applyListPrefs()
   // (the main process has read the archives again with or without a Mac's leftovers: the ones shown are listed again)
   if (changed('macZipCleanup')) for (const p of panes) if (p.tab.archive) void p.refresh()
@@ -549,6 +666,22 @@ function applyListPrefs(): void {
   root.classList.toggle('density-compact', settings.density === 'compact')
   root.classList.toggle('row-checks', settings.checkboxes)
   root.classList.toggle('single-click', settings.singleClick)
+  applyBackground()
+}
+
+/** 背景の画像 (設定 → 一覧の見た目): behind the lists and the home pages, under a veil of their own color (styles.css
+ *  `html.has-bg`) — the stronger the setting, the thinner the veil. */
+function applyBackground(): void {
+  const root = document.documentElement
+  const on = !!settings.bgImage
+  root.classList.toggle('has-bg', on)
+  if (!on) return void root.style.removeProperty('--bg-image')
+  const fit = settings.bgFit
+  root.style.setProperty('--bg-image', `url("${fileUrl(settings.bgImage)}")`)
+  root.style.setProperty('--bg-veil', `${Math.round((1 - settings.bgOpacity) * 100)}%`)
+  root.style.setProperty('--bg-size', fit === 'cover' || fit === 'contain' ? fit : 'auto')
+  root.style.setProperty('--bg-repeat', fit === 'tile' ? 'repeat' : 'no-repeat')
+  root.style.setProperty('--bg-position', fit === 'tile' ? 'left top' : 'center')
 }
 
 /** 設定 → 機能: what is switched off leaves the page (sidebar sections, buttons) through `feat-off-*` classes;
@@ -719,7 +852,9 @@ commandBar = new CommandBar(document.getElementById('cmdbar')!, {
   compareOn,
   toggleCompare,
   compareOnlyDiff,
-  setCompareOnlyDiff
+  setCompareOnlyDiff,
+  syncNavOn: () => settings.syncNav,
+  setSyncNav: (on) => setSyncNav(on)
 })
 
 let storageFullWarned = false
@@ -736,6 +871,10 @@ function persist(): void {
     columns: settings.columns,
     favorites: settings.favorites,
     qaAsked: settings.qaAsked,
+    keysV2: true,
+    // 前回のタブ not reopened, and no folder opened since: kept for the next start (else it would offer this one's
+    // home tabs, and the folders were lost by a start that only looked at the home page)
+    lastTabs: lastSession && !panes.some((p) => p.tabs.some((x) => !isHomePath(x.path))) ? lastSession : undefined,
     recent: settings.recent,
     tray: settings.tray,
     syncNav: settings.syncNav,
@@ -809,6 +948,9 @@ function applySplit(): void {
 async function boot(): Promise<void> {
   const saved = loadPersisted()
   if (saved) Object.assign(settings, sanitizePrefs(saved))
+  // a profile from before 0.12: Ctrl+D was ピン留め there, and stays so for its user (in their own keys, which run ahead
+  // of the list's Ctrl+D = ごみ箱へ) — unless they had given ピン留め another key, or none, themselves
+  if (saved && !saved.keysV2 && !('pin' in settings.keymap)) settings.keymap = { ...settings.keymap, pin: 'Ctrl+D' }
   if (saved?.columns) settings.columns = saved.columns
   settings.favorites = saved?.favorites ?? []
   // クイック アクセスと共有: on for a first run, and for an earlier version's profile with no pins; one with pins of its
@@ -833,6 +975,8 @@ async function boot(): Promise<void> {
   setInterval(() => {
     if (settings.autoUpdate) void api.app.checkForUpdates()
   }, 12 * 3600_000)
+  // 新しい点: the first start after an update says once what it brought (a notice that waits; a new profile is not told)
+  setTimeout(() => void offerWhatsNew(!!saved, settings.whatsNew), 1500)
   void api.win.hideExtensions().then((h) => {
     if (system.hideExtensions === h) return
     system.hideExtensions = h
@@ -844,6 +988,11 @@ async function boot(): Promise<void> {
     system.compColor = on
     for (const p of panes) if (p.tabs.length && !p.isHome) p.renderList()
   })
+  // Explorer's 「削除の確認メッセージを表示する」 (設定 → 操作 follows it by default): read now, and again whenever the
+  // window comes back — it may have been changed in the Recycle Bin's properties meanwhile
+  const readConfirmRecycle = (): void => void api.win.confirmRecycle().then((on) => (system.confirmRecycle = on), () => undefined)
+  readConfirmRecycle()
+  window.addEventListener('focus', readConfirmRecycle)
   // what the clipboard holds (cut items drawn faded, 貼り付け on or off), and again whenever the window comes back
   onClipboardState(() => {
     for (const p of panes) if (p.tabs.length && !p.isHome) p.renderList()
@@ -858,6 +1007,11 @@ async function boot(): Promise<void> {
   // a reload for a language switch brings the same tabs back whatever the startup setting says
   const relaunch = sessionStorage.getItem(RELOAD_KEY) === '1'
   sessionStorage.removeItem(RELOAD_KEY)
+  // 前回のタブ: a start on the home page (or a folder) offers the last session's folders there — taken before the panes
+  // are set up, which saves this start's tabs over them
+  if (settings.startup !== 'restore' && !relaunch) lastSession = previousTabs(saved)
+  // (a reload for a language switch: still on offer if it was — the tabs it brings back are this session's)
+  else if (relaunch && saved) lastSession = previousTabs({ ...saved, panes: [] })
   // views used to be kept per tab: carry a non-default one over as that folder's own view
   for (const p of saved?.panes ?? [])
     for (const t of p.tabs) if (t.view && t.view !== 'details' && !isHomePath(t.path) && !settings.folderViews[t.path.toLowerCase()]) rememberFolderView(t.path, t.view)
@@ -1071,9 +1225,37 @@ async function saveCurrentWorkspace(): Promise<void> {
   infoToast(t('ワークスペースを保存しました: {name}', { name: name.trim() }))
 }
 /** Replace the tabs of both panes with the workspace's (a folder that is gone opens and shows why). */
+/** The tabs and layout as they are now (ワークスペースを開く puts them back with 元のタブに戻す). */
+function layoutNow(): { panes: Array<{ tabs: Array<{ path: string; view: ViewMode }>; active: number }>; split: number; single: boolean; activePane: 0 | 1 } {
+  return {
+    panes: panes.map((p) => ({ tabs: p.tabs.map((x) => ({ path: x.path, view: x.view })), active: p.active })),
+    split: splitRatio,
+    single,
+    activePane: activeIndex
+  }
+}
+function restoreLayout(l: ReturnType<typeof layoutNow>): void {
+  for (const i of [0, 1] as const) {
+    const p = panes[i]
+    for (const tab of p.tabs) if (tab.search?.running) void api.search.cancel(tab.search.id)
+    const tabs = l.panes[i]?.tabs.length ? l.panes[i].tabs : [{ path: HOME_PATH, view: 'details' as ViewMode }]
+    p.saveScroll()
+    p.tabs = tabs.map((x) => newTab(x.path, x.view))
+    p.switchTab(Math.min(Math.max(0, l.panes[i]?.active ?? 0), p.tabs.length - 1), null)
+    for (const tab of p.tabs) void p.load(tab, tab !== p.tab)
+  }
+  splitRatio = l.split
+  applySplit()
+  setSingle(l.single, false)
+  host.activate(panes[l.single ? 0 : l.activePane])
+  active().focus()
+}
+
 function openWorkspace(id: string): void {
   const w = findWorkspace(id)
   if (!w) return
+  // the tabs it replaces, for a way back (they were gone without one: R4)
+  const before = layoutNow()
   for (const i of [0, 1] as const) {
     const p = panes[i]
     for (const tab of p.tabs) if (tab.search?.running) void api.search.cancel(tab.search.id)
@@ -1089,7 +1271,7 @@ function openWorkspace(id: string): void {
   host.activate(panes[w.single ? 0 : w.activePane])
   active().focus()
   touchWorkspace(id)
-  infoToast(t('ワークスペースを開きました: {name}', { name: w.name }))
+  actionToast(t('ワークスペースを開きました: {name}', { name: w.name }), t('元のタブに戻す'), () => restoreLayout(before), 10000)
 }
 onWorkspacesChanged(() => {
   persist()
@@ -1100,7 +1282,13 @@ onLabelsChanged(() => {
   for (const p of panes) {
     if (p.isHome) continue
     // a list filtered by label: lets other items through now
-    if (usesLabels(p.tab.filter)) p.invalidateView()
+    if (usesLabels(p.tab.filter)) {
+      const at = p.tab.cursor
+      p.invalidateView()
+      // the item at the cursor left the list by its new label (label:none while sorting photos): the next one takes its
+      // place, as after a delete — the cursor went with it, and ↓ started again from the top (R4)
+      if (at >= 0 && p.tab.cursor < 0 && p.view.length) p.selectOnly(Math.min(at, p.view.length - 1))
+    }
     p.renderList()
   }
 })
@@ -1208,16 +1396,65 @@ sideGrip.addEventListener('dblclick', () => {
 })
 
 // ---- global keys ----
-// Help overlay: catch Escape in the capture phase so the list's own Escape handler can't swallow it
+/** F1's list of keys: open (the keyboard on it) or closed (the keyboard back where it was). */
+let helpReturn: HTMLElement | null = null
+/**
+ * The help as the keys are now: a command's row shows the user's own key (設定 → ショートカット), and the keys changed
+ * are listed at the end — it showed the defaults, some of which then did nothing (R4).
+ */
+function labelHelpKeys(help: HTMLElement): void {
+  for (const b of help.querySelectorAll<HTMLElement>('[data-cmd]')) b.textContent = keyLabel(b.dataset['cmd']!, b.dataset['key'] ?? '') || t('（キーなし）')
+  const head = help.querySelector<HTMLElement>('.help-own')!
+  for (const old of help.querySelectorAll('.help-own-row')) old.remove()
+  const cmds = new Map(commandList(commandContext()).map((c) => [c.id, c]))
+  const rows: HTMLElement[] = []
+  for (const [id, key] of Object.entries(settings.keymap)) {
+    const cmd = cmds.get(id)
+    if (!cmd) continue
+    const k = document.createElement('b')
+    k.className = 'help-own-row'
+    k.textContent = key || t('（キーなし）')
+    const what = document.createElement('span')
+    what.className = 'help-own-row'
+    what.textContent = cmd.label ?? t(cmd.key)
+    rows.push(k, what)
+  }
+  head.hidden = !rows.length
+  head.after(...rows)
+}
+
+function toggleHelp(open?: boolean): void {
+  const help = document.getElementById('help')!
+  const box = help.querySelector<HTMLElement>('.help-box')!
+  const on = open ?? !help.classList.contains('open')
+  if (on === help.classList.contains('open')) return
+  help.classList.toggle('open', on)
+  if (on) {
+    labelHelpKeys(help)
+    helpReturn = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    box.tabIndex = -1
+    box.focus({ preventScroll: true })
+  } else {
+    if (helpReturn?.isConnected) helpReturn.focus({ preventScroll: true })
+    else active().focus()
+    helpReturn = null
+  }
+}
+// Help overlay, in the capture phase: Escape / F1 close it before the list's own handlers can take them — and while it
+// is up, no other key reaches what is under it (Enter opened an item nobody could see, Delete deleted one: R4). The
+// arrows and page keys only scroll it
 window.addEventListener(
   'keydown',
   (e) => {
     const help = document.getElementById('help')!
-    if (e.key === 'Escape' && help.classList.contains('open') && !isDialogOpen()) {
+    if (!help.classList.contains('open') || isDialogOpen()) return
+    if (e.key === 'Escape' || e.key === 'F1') {
       e.preventDefault()
       e.stopImmediatePropagation()
-      help.classList.remove('open')
+      return toggleHelp(false)
     }
+    e.stopImmediatePropagation()
+    if (!/^(Arrow(Up|Down)|Page(Up|Down)|Home|End)$/.test(e.key)) e.preventDefault()
   },
   true
 )
@@ -1306,11 +1543,8 @@ window.addEventListener('keydown', (e) => {
     if (feature('tray')) host.trayToggle(active().selectedPaths)
     return
   }
-  if (e.ctrlKey && !e.shiftKey && !e.altKey && !inInput && k === 'd') {
-    e.preventDefault()
-    doToggleFavorite(active().tab.path)
-    return
-  }
+  // (Ctrl+D is Explorer's 「ごみ箱へ」 now: the list takes it — pane.ts. ピン留め has no default key; a profile from before
+  // keeps Ctrl+D for it in its own keys, which run ahead of this)
   if (e.ctrlKey && e.shiftKey && k === 'l') {
     e.preventDefault()
     cycleTheme()
@@ -1370,9 +1604,9 @@ window.addEventListener('keydown', (e) => {
     setShowHidden(!settings.showHidden)
   } else if (e.key === 'F1') {
     e.preventDefault()
-    document.getElementById('help')!.classList.toggle('open')
+    toggleHelp()
   } else if (e.key === 'Escape' && document.getElementById('help')!.classList.contains('open')) {
-    document.getElementById('help')!.classList.remove('open')
+    toggleHelp(false)
   } else if (!inInput && ((e.ctrlKey && !e.shiftKey && (k === 'l' || k === 'f' || k === 'e')) || (e.altKey && k === 'd') || e.key === 'F4' || e.key === 'F3')) {
     // the list did not have focus (sidebar / header / dialog just closed): act on the active pane anyway
     e.preventDefault()
@@ -1389,10 +1623,10 @@ window.addEventListener('resize', () => {
 document.getElementById('btn-layout')!.addEventListener('click', () => setSingle(!single))
 document.getElementById('btn-sync')!.addEventListener('click', () => setSyncNav(!settings.syncNav))
 document.getElementById('btn-preview')!.addEventListener('click', () => setPreview(!preview.visible))
-document.getElementById('btn-help')!.addEventListener('click', () => document.getElementById('help')!.classList.toggle('open'))
+document.getElementById('btn-help')!.addEventListener('click', () => toggleHelp())
 document.getElementById('btn-settings')!.addEventListener('click', () => void openSettings())
 document.getElementById('help')!.addEventListener('click', (e) => {
-  if (e.target === e.currentTarget) (e.currentTarget as HTMLElement).classList.remove('open')
+  if (e.target === e.currentTarget) toggleHelp(false)
 })
 document.getElementById('btn-hidden')!.addEventListener('click', () => setShowHidden(!settings.showHidden))
 

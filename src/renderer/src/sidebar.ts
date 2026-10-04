@@ -4,6 +4,7 @@ import { api } from './api'
 import { existsCached, forgetExists, noteDrives } from './exists'
 import { HOME_PATH, isHomePath, isInsideOf, isSamePath, joinPath, stubEntry } from './format'
 import { iconEl } from './icons'
+import { G } from './glyphs'
 import { showMenu, type MenuItem } from './menu'
 import { dropEffectFor } from './pane'
 import { confirm, prompt } from './dialog'
@@ -164,7 +165,14 @@ export class Sidebar {
   setCurrent(path: string): void {
     this.currentPath = path
     for (const e of this.root.querySelectorAll<HTMLElement>('.side-item')) {
-      e.classList.toggle('current', isSamePath(e.dataset['path'] ?? '', path))
+      const on = isSamePath(e.dataset['path'] ?? '', path)
+      // the bar grows in where the place changed to — only here: rows made anew (a branch opened, the pins redrawn)
+      // come with it already there, and replayed it every time (R4)
+      if (on && !e.classList.contains('current')) {
+        e.classList.add('just-current')
+        window.setTimeout(() => e.classList.remove('just-current'), 300)
+      }
+      e.classList.toggle('current', on)
     }
   }
 
@@ -255,7 +263,14 @@ export class Sidebar {
     })
     list.forEach((f, i) => {
       if (shared) {
-        rows.push(this.item(f.name, f.path, iconEl(stubEntry(f.path, true, 0, true), 16), { folderDrop: true, pinned: true, menu: [unpin(f)] }))
+        // the order and the names are Windows' (クイック アクセスと共有): said where 上へ移動 / 名前の変更 would be, with
+        // the way there — Explorer's home, where the pins are dragged and renamed (R4)
+        const explorerHome: MenuItem = {
+          label: t('並べ替え・名前の変更（エクスプローラーで）'),
+          icon: G.explorer,
+          action: () => void api.shell.openInExplorer('shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}')
+        }
+        rows.push(this.item(f.name, f.path, iconEl(stubEntry(f.path, true, 0, true), 16), { folderDrop: true, pinned: true, menu: [explorerHome, { separator: true }, unpin(f)] }))
         return
       }
       // the pin this row stands for, found again when its menu acts: the list may have been rebuilt meanwhile (a
@@ -306,7 +321,7 @@ export class Sidebar {
       )
     })
     this.pinned.replaceChildren(...rows)
-    if (!list.length) this.pinned.append(el('side-hint', t('フォルダーをここにドロップ、または Ctrl+D でピン留め')))
+    if (!list.length) this.pinned.append(el('side-hint', t('フォルダーをここにドロップしてピン留め')))
     this.markMissing(this.pinned)
   }
 

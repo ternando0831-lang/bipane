@@ -11,9 +11,10 @@ using System.Windows.Media.Imaging;
 
 namespace ShellHost {
   static class WicImage {
-    /// <summary>Decode `path` to fit in `px` × `px` (never enlarged), the camera's orientation applied.</summary>
+    /// <summary>Decode `path` to fit in `px` × `px` (never enlarged), the camera's orientation applied. Up to 8192:
+    /// クイックルックの等倍 asks for a picture at its own size (quicklook.ts FULL_PX).</summary>
     public static string Render(string path, int px) {
-      px = Math.Max(16, Math.Min(px, 4096));
+      px = Math.Max(16, Math.Min(px, 8192));
       using (var fs = Win.OpenRead(path)) { // (long paths too: .NET's own FileStream refuses them)
         BitmapDecoder dec;
         try {

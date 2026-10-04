@@ -27,6 +27,10 @@ export interface ModalOpts {
   /** Asked before the dialog closes with a value other than 'cancel' (a button, Enter): false keeps it open (a password
    *  checked in the main process that did not open the archive). The buttons are off while it answers. */
   beforeClose?: (value: string) => Promise<boolean> | boolean
+  /** It comes up on its own (a question at start-up, the report of a copy that ran in the background), not from what the
+   *  user just did: Enter does not press the primary button until the user has turned to it (a Tab, a click) — an Enter
+   *  meant for something else answered "共有する" or "再試行" unasked (R4) */
+  passive?: boolean
 }
 
 /** Open dialogs, bottom first. Only the top one reacts to keys: every dialog listens on `document` in the capture
@@ -97,11 +101,20 @@ export function modal(opts: ModalOpts): Promise<string> {
     }
     box.append(row)
     overlay.append(box)
+    let engaged = !opts.passive
+    box.addEventListener('pointerdown', () => (engaged = true))
     const onKey = (ev: KeyboardEvent): void => {
       if (stack[stack.length - 1] !== box) return // a dialog on top of this one owns the keyboard
       // a key consumed by the IME (Japanese conversion) must not confirm or cancel the dialog
       if (ev.isComposing || ev.keyCode === 229) return
+      if (ev.key === 'Enter' && !engaged) {
+        // (a passive dialog: not answered by an Enter typed for something else)
+        ev.preventDefault()
+        ev.stopImmediatePropagation()
+        return
+      }
       if (ev.key === 'Tab') {
+        engaged = true
         // keep the focus inside the dialog (the list underneath must not receive typing)
         const f = [...box.querySelectorAll<HTMLElement>('button, input, textarea, select, [tabindex]:not([tabindex="-1"])')].filter(
           (x) => !(x as HTMLButtonElement).disabled && x.offsetParent !== null
@@ -132,7 +145,9 @@ export function modal(opts: ModalOpts): Promise<string> {
     document.addEventListener('keydown', onKey, true)
     stack.push(box)
     document.body.append(overlay)
-    const f = opts.initialFocus?.() ?? (row.querySelector('.primary') as HTMLElement | null) ?? (row.firstElementChild as HTMLElement)
+    // (a passive one holds the keyboard on itself, on no button: Space would press that one)
+    if (opts.passive) box.tabIndex = -1
+    const f = opts.passive ? box : (opts.initialFocus?.() ?? (row.querySelector('.primary') as HTMLElement | null) ?? (row.firstElementChild as HTMLElement))
     f?.focus()
   })
 }
@@ -213,7 +228,12 @@ export function showPasswordToggle(inputs: HTMLInputElement[]): HTMLElement {
  * The password of an archive, tried (`check`: the main process opens the archive with it) before the dialog closes: a
  * wrong one is said under the box and the dialog stays. True once one opened it; false when the user gave up.
  */
-export async function passwordPrompt(title: string, message: string, check: (password: string) => Promise<string | null>): Promise<boolean> {
+export async function passwordPrompt(
+  title: string,
+  message: string,
+  check: (password: string) => Promise<string | null>,
+  note = ''
+): Promise<boolean> {
   let input!: HTMLInputElement
   let hint!: HTMLElement
   const r = await modal({
@@ -225,6 +245,7 @@ export async function passwordPrompt(title: string, message: string, check: (pas
       hint = el('div', 'dialog-hint')
       hint.hidden = true
       c.append(f.root, showPasswordToggle([input]), hint)
+      if (note) c.append(el('p', 'dialog-note', note))
       input.addEventListener('input', () => (hint.hidden = true))
     },
     buttons: [
@@ -275,7 +296,7 @@ export async function alert(title: string, message: string): Promise<void> {
  * item with the one there (size, date, which is newer) as Explorer's 「ファイルの置換またはスキップ」 does, and
  * 「新しい方だけ上書き」 replaces only what is older.
  */
-export async function conflict(items: Array<string | ConflictInfo>, destDir: string): Promise<ConflictPolicy | null> {
+export async function conflict(items: Array<string | ConflictInfo>, destDir: string, note = ''): Promise<ConflictPolicy | null> {
   const infos = items.map((x) => (typeof x === 'string' ? null : x))
   const anyFile = infos.some((x) => x && !x.src.isDir)
   const r = await modal({
@@ -283,6 +304,8 @@ export async function conflict(items: Array<string | ConflictInfo>, destDir: str
     wide: infos.some(Boolean),
     body: (c) => {
       c.append(el('p', 'dialog-text', t('{dest} に既に存在します:', { dest: destDir })))
+      // (a drive without a recycle bin: what 上書き replaces is gone for good there — 上書きした側をごみ箱へ can't keep it)
+      if (note) c.append(el('p', 'dialog-note', note))
       const ul = el('ul', 'dialog-list conflict-list')
       items.slice(0, 8).forEach((x, i) => {
         const info = infos[i]
@@ -323,9 +346,13 @@ export function infoToast(message: string, ms = 1800): void {
   setTimeout(() => root.remove(), ms)
 }
 
-/** A notice that stays until acted on or dismissed (e.g. an update ready to install). */
-export function actionToast(message: string, actionLabel: string, onAction: () => void): void {
-  const root = el('div', 'toast acrylic info')
+/** A notice that stays until acted on or dismissed (e.g. an update ready to install) — or, with `ms`, goes after that
+ *  long (a hint). The same notice again takes the old one's place rather than piling up under it. */
+export function actionToast(message: string, actionLabel: string, onAction: () => void, ms?: number): void {
+  for (const old of document.querySelectorAll<HTMLElement>('#toasts > .toast.action')) if (old.dataset['msg'] === message) old.remove()
+  const root = el('div', 'toast acrylic info action')
+  root.dataset['msg'] = message
+  if (ms) setTimeout(() => root.remove(), ms)
   // like a Windows notification: the message gets the full width, the buttons their own row (never wrapped)
   const act = el('button', 'btn primary', actionLabel)
   act.addEventListener('click', () => {
@@ -398,6 +425,9 @@ export class ProgressToast {
     const track = el('div', 'toast-track')
     track.append(this.bar)
     this.root.append(head, this.label, track, this.sub)
+    // the stack is a live region: busy while it runs, so a screen reader does not read every step of the count out (it
+    // reads the end, when finish() clears it)
+    this.root.setAttribute('aria-busy', 'true')
     document.getElementById('toasts')!.prepend(this.root)
   }
   private started = performance.now()
@@ -429,6 +459,7 @@ export class ProgressToast {
     this.sub.textContent = current
   }
   finish(message: string, isError = false): void {
+    this.root.removeAttribute('aria-busy')
     this.root.classList.add(isError ? 'error' : 'done')
     this.bar.style.width = isError ? this.bar.style.width : '100%'
     this.label.textContent = message

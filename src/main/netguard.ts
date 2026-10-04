@@ -96,12 +96,27 @@ export class Gate {
   private inside = 0
   private readonly queue: Array<() => void> = []
   constructor(private readonly max: number) {}
-  enter(): Promise<void> {
+  /** true once inside; false when `waitMs` passed first (it waited in line, and has left the line) */
+  enter(waitMs = Infinity): Promise<boolean> {
     if (this.inside < this.max) {
       this.inside++
-      return Promise.resolve()
+      return Promise.resolve(true)
     }
-    return new Promise((resolve) => this.queue.push(resolve))
+    return new Promise((resolve) => {
+      let timer: NodeJS.Timeout | undefined
+      const take = (): void => {
+        clearTimeout(timer)
+        resolve(true)
+      }
+      this.queue.push(take)
+      if (waitMs !== Infinity)
+        timer = setTimeout(() => {
+          const i = this.queue.indexOf(take)
+          if (i < 0) return
+          this.queue.splice(i, 1)
+          resolve(false)
+        }, Math.max(0, waitMs))
+    })
   }
   leave(): void {
     const next = this.queue.shift()
@@ -143,11 +158,22 @@ export async function netCall<T>(p: string, fn: () => Promise<T>, deadlineMs = I
   const server = serverOf(p)
   if (!server) return fn()
   const b = breakerFor(server)
-  const ticket = b.allow(Date.now())
+  const asked = Date.now()
+  const ticket = b.allow(asked)
   if (ticket === 'no') throw new NetDownError(server)
+  // the deadline counts from the call, the wait for a turn included: behind calls to a server that went silent, the line
+  // only moved once those ended — tens of seconds, also after the server was given up on (R4)
+  const left = (): number => deadlineMs - (Date.now() - asked)
   const g = gateFor(server)
-  await g.enter()
-  await allServers.enter()
+  const noTurn = (): never => {
+    if (ticket === 'probe') b.noAnswer(Date.now()) // (the one let through to try it again never got to)
+    throw new NetDownError(server)
+  }
+  if (!(await g.enter(left()))) noTurn()
+  if (!(await allServers.enter(left()))) {
+    g.leave()
+    noTurn()
+  }
   // given up on while this call waited its turn: not this one's to try
   if (ticket === 'go' && b.down) {
     allServers.leave()
@@ -175,10 +201,14 @@ export async function netCall<T>(p: string, fn: () => Promise<T>, deadlineMs = I
     })
   let timer: NodeJS.Timeout | undefined
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      b.noAnswer(Date.now())
-      reject(new NetDownError(server))
-    }, deadlineMs)
+    timer = setTimeout(
+      () => {
+        b.noAnswer(Date.now())
+        reject(new NetDownError(server))
+      },
+      // (what is left of it after the wait: at least a moment for the call itself)
+      Math.max(left(), 1000)
+    )
   })
   try {
     return await Promise.race([run, deadline])

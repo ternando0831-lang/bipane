@@ -534,3 +534,45 @@ body:not(.ready) .s-main {
     background: Highlight;
   }
 }
+
+/* 背景の画像: the picture small beside its strength and fit */
+.s-bg-body {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding: 0 20px 14px;
+}
+.s-bg-body[hidden] {
+  display: none;
+}
+.s-bg-thumb {
+  flex: none;
+  width: 128px;
+  height: 72px;
+  border-radius: 4px;
+  background: var(--surface-2) center / cover no-repeat;
+  box-shadow: 0 0 0 1px var(--line);
+}
+.s-bg-rows {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.s-bg-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.s-bg-label {
+  min-width: 64px;
+  color: var(--ink-2);
+}
+.s-range {
+  width: 200px;
+  accent-color: var(--accent-fill);
+}
+.s-range-value {
+  min-width: 40px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}

@@ -10,6 +10,20 @@ using System.Windows.Forms;
 
 namespace ShellHost {
   static class ShellOps {
+    [StructLayout(LayoutKind.Sequential)]
+    struct SHELLSTATE { public uint Flags1; public uint Win95Unused; public uint Win95Unused2; public int lParamSort; public int iSortDirection; public uint Version; public uint NotUsed; public uint Flags2; }
+    [DllImport("shell32.dll")] static extern void SHGetSetSettings(ref SHELLSTATE lpss, uint dwMask, bool bSet);
+    const uint SSF_NOCONFIRMRECYCLE = 0x00008000;
+
+    /// <summary>Explorer asks before it sends items to the recycle bin (the Recycle Bin's 「削除の確認メッセージを表示する」:
+    /// SHELLSTATE.fNoConfirmRecycle, the first word's third bit, off). Windows' own default since Windows 8 is not to ask.
+    /// 設定 → 操作 「ごみ箱へ移す前の確認」 follows it by default (2026-10-04, the user's choice).</summary>
+    public static string ConfirmRecycle() {
+      var s = new SHELLSTATE();
+      SHGetSetSettings(ref s, SSF_NOCONFIRMRECYCLE, false);
+      return (s.Flags1 & 4) != 0 ? "false" : "true";
+    }
+
     static readonly Guid IID_IShellFolder = new Guid("000214E6-0000-0000-C000-000000000046");
     static readonly Guid IID_IDataObject = new Guid("0000010E-0000-0000-C000-000000000046");
 

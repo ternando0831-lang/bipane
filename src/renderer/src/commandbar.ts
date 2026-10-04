@@ -23,6 +23,9 @@ export interface CommandHost {
   toggleCompare(): void
   compareOnlyDiff(): boolean
   setCompareOnlyDiff(on: boolean): void
+  /** 同期ナビゲーション: on, and switch it (it belongs with the comparison: going into a folder on both sides) */
+  syncNavOn(): boolean
+  setSyncNav(on: boolean): void
 }
 
 const VIEW_ICON = { details: G.details, list: G.list, icons: G.icons, large: G.large } as const
@@ -106,7 +109,7 @@ export class CommandBar {
         { label: t('選択の解除'), icon: G.clear, shortcut: keyLabel('deselect', 'Ctrl+Shift+A'), disabled: home, action: () => pane.deselectAll() },
         { label: t('選択の切り替え'), icon: G.invert, shortcut: keyLabel('invert', 'Ctrl+I'), disabled: home, action: () => pane.invertSelection() },
         { separator: true },
-        { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), disabled: home, action: () => void api.shell.copyText(sel.join('\r\n') || pane.tab.path) },
+        { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), disabled: home, action: () => pane.copyPaths(sel.join('\r\n') || pane.tab.path) },
         ...(ro ? [{ label: t('書庫と同じフォルダーに取り出す'), icon: G.zip, action: () => void pane.unzipSelected(false) }] : []),
         { label: t('圧縮して zip にする'), icon: G.zip, disabled: !sel.length || ro, action: () => void pane.zipSelected() },
         { label: t('その他の形式で圧縮…'), icon: G.zip, disabled: !sel.length || ro, action: () => void pane.packSelected() },
@@ -141,14 +144,18 @@ export class CommandBar {
           { label: on ? t('比較をやめる') : t('左右のフォルダーを比較'), icon: G.compare, shortcut: keyLabel('compare', 'Shift+F2'), action: () => host.toggleCompare() }
         ]
         if (!on) return items
+        // which way the copies go, said in the items: the pane the keyboard is in is "this side" (R4)
+        const way = p().index === 0 ? t('左 → 右') : t('右 → 左')
         return [
           ...items,
           { separator: true },
           { label: t('違いだけ表示'), checked: host.compareOnlyDiff(), action: () => host.setCompareOnlyDiff(!host.compareOnlyDiff()) },
           { label: t('違う項目を選ぶ'), disabled: p().isHome, action: () => p().selectCompared() },
+          // (the folders on both sides are not compared inside: going into one on both sides at once is this)
+          { label: t('同期ナビゲーション'), checked: host.syncNavOn(), action: () => host.setSyncNav(!host.syncNavOn()) },
           { separator: true },
-          { label: t('新しい方を反対側へコピー'), icon: G.toOtherCopy, disabled: p().isHome, action: () => void p().sendCompared('newer') },
-          { label: t('こちらだけの項目を反対側へコピー'), icon: G.toOtherCopy, disabled: p().isHome, action: () => void p().sendCompared('only') }
+          { label: t('新しい方を反対側へコピー（{way}）', { way }), icon: G.toOtherCopy, disabled: p().isHome, action: () => void p().sendCompared('newer') },
+          { label: t('こちらだけの項目を反対側へコピー（{way}）', { way }), icon: G.toOtherCopy, disabled: p().isHome, action: () => void p().sendCompared('only') }
         ]
       })
     )
@@ -296,6 +303,8 @@ export class CommandBar {
     if (cmp) {
       cmp.hidden ||= !feature('compare')
       cmp.classList.toggle('on', this.host.compareOn())
+      // (a screen reader says whether it is on: the look alone told it)
+      cmp.setAttribute('aria-pressed', String(this.host.compareOn()))
     }
     this.fit() // (the two-pane buttons came or went)
   }

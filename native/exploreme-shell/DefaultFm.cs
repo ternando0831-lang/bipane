@@ -43,6 +43,7 @@ namespace ShellHost {
     /// </summary>
     public static string Repair(string command, string label, string icon) {
       bool broken = false;
+      string self = ExeOf(command);
       foreach (string cls in Classes) {
         using (RegistryKey shell = Registry.CurrentUser.OpenSubKey(cls)) {
           if (shell == null || !Verb.Equals(shell.GetValue("") as string)) continue;
@@ -50,6 +51,13 @@ namespace ShellHost {
         using (RegistryKey cmd = Registry.CurrentUser.OpenSubKey(cls + "\\" + Verb + "\\command")) {
           string exe = ExeOf(cmd == null ? null : cmd.GetValue("") as string);
           if (exe == null || !System.IO.File.Exists(exe)) broken = true;
+          // this very copy, under an older name or icon (the installer of an update from Explore Me points the command
+          // at the new exe; the menu still said "Explore Me で開く"): written again with this one's
+          else if (self != null && string.Equals(exe, self, StringComparison.OrdinalIgnoreCase)) {
+            using (RegistryKey verb = Registry.CurrentUser.OpenSubKey(cls + "\\" + Verb)) {
+              if (verb != null && (!label.Equals(verb.GetValue("") as string) || !icon.Equals(verb.GetValue("Icon") as string))) broken = true;
+            }
+          }
         }
       }
       if (!broken) return "false";

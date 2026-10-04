@@ -1,0 +1,98 @@
+// 更新後の新しい点: once after an update, a notice of what the new version brought — the text ships with the app (no
+// network). A profile that is new is not told (everything is new to it). 設定 → バージョン情報 can switch it off, and
+// shows the notes of this version any time.
+import { t } from '@shared/i18n'
+import { api } from './api'
+import { actionToast, modal } from './dialog'
+
+/** the version the notes were last offered for (a key of its own: the settings' object is the main window's) */
+const SEEN_KEY = 'explore-me:seen-version'
+
+interface Notes {
+  /** as in package.json */
+  version: string
+  items: () => string[]
+}
+
+/** What each version brought, newest first. */
+const NOTES: Notes[] = [
+  {
+    version: '0.12.0',
+    items: () => [
+      t('クイックルックに選別のボタン（カラーラベル・ごみ箱へ）と等倍表示（クリックか Z、ドラッグで移動）'),
+      t('書庫のスマート展開: 中身が 1 つのフォルダーなら、同じ名前のフォルダーを二重に作りません'),
+      t('新しいフォルダー・新しいテキスト文書は、その場で名前を入力できます'),
+      t('Ctrl+D でごみ箱へ（エクスプローラーと同じ。これまでのピン留めのキーはそのまま残ります）'),
+      t('同じフォルダーへのコピーは「名前 - コピー」になります'),
+      t('削除の確認は、エクスプローラーの設定に合わせます'),
+      t('ごみ箱のないドライブ（USB メモリ・SD カード）での削除は、完全に削除されることを先に伝えます'),
+      t('ファイル操作・書庫・元に戻す・キー操作の不具合を多数修正しました')
+    ]
+  }
+]
+
+/** 1 when `a` is the later version, -1 when `b` is, 0 when they are the same ("0.12.0" against "0.11.2"). */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.split('.').map((x) => parseInt(x, 10) || 0)
+  const pb = b.split('.').map((x) => parseInt(x, 10) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (d) return d > 0 ? 1 : -1
+  }
+  return 0
+}
+
+/** The notes of the versions after `from` up to `to`, newest first. */
+export function notesBetween(from: string, to: string): Notes[] {
+  return NOTES.filter((n) => compareVersions(n.version, from) > 0 && compareVersions(n.version, to) <= 0)
+}
+
+/**
+ * At startup: the first start of a newer version offers its notes (a notice, not a dialog in the way). `hadProfile`:
+ * a profile from before (one saved before this notice existed counts as 0.11). Remembered at once, offered or not.
+ */
+export async function offerWhatsNew(hadProfile: boolean, enabled: boolean): Promise<void> {
+  const version = await api.app.version().catch(() => '')
+  if (!version) return
+  let seen: string | null
+  try {
+    seen = localStorage.getItem(SEEN_KEY)
+    localStorage.setItem(SEEN_KEY, version)
+  } catch {
+    return // (no storage: never told, rather than at every start)
+  }
+  const from = seen ?? (hadProfile ? '0.11.0' : null)
+  if (!from || !enabled || compareVersions(version, from) <= 0) return
+  const notes = notesBetween(from, version)
+  if (!notes.length) return
+  actionToast(t('Bipane {version} に更新しました', { version }), t('新しい点を見る'), () => void showNotes(notes))
+}
+
+/** The notes in a dialog; with none given, this version's. */
+export async function showNotes(notes?: Notes[]): Promise<void> {
+  if (!notes) {
+    const version = await api.app.version().catch(() => '')
+    notes = NOTES.filter((n) => n.version === version)
+    if (!notes.length) notes = NOTES.slice(0, 1)
+  }
+  await modal({
+    title: t('新しい点'),
+    wide: true,
+    body: (c) => {
+      for (const n of notes) {
+        const head = document.createElement('div')
+        head.className = 'dialog-text whatsnew-version'
+        head.textContent = `Bipane ${n.version}`
+        const ul = document.createElement('ul')
+        ul.className = 'dialog-list whatsnew-list'
+        for (const item of n.items()) {
+          const li = document.createElement('li')
+          li.textContent = item
+          ul.append(li)
+        }
+        c.append(head, ul)
+      }
+    },
+    buttons: [{ label: t('OK'), value: 'ok', primary: true }]
+  })
+}

@@ -218,6 +218,8 @@ export interface SearchRequest {
   useEverything?: boolean
   /** false: hiragana and katakana, full and half width count as different when the folders are walked (設定 → 操作) */
   foldKana?: boolean
+  /** 入力しながら検索: only what answers at once (Everything, the index) — no walk; the end says `needWalk` instead */
+  live?: boolean
 }
 
 /** Everything (voidtools): running with its database loaded, starting up, running as administrator (Windows does
@@ -243,6 +245,8 @@ export interface SearchDone {
   indexed?: boolean
   /** answered by Everything (instant; what it does not index — network folders, excluded ones — is not in it) */
   everything?: boolean
+  /** a live search (`SearchRequest.live`) neither Everything nor the index could answer: Enter walks the folders */
+  needWalk?: boolean
 }
 
 /** Progress / result of a folder-size computation (`fs.dirSize`). */
@@ -274,6 +278,9 @@ export interface ThumbRequest {
   px: number
   /** only what Windows already has cached (online-only cloud files must not be downloaded for a preview) */
   cacheOnly: boolean
+  /** a folder's picture (the folder with a look inside): made only when no file thumbnail or preview picture is
+   *  waiting, one at a time, so it never holds those up */
+  folder?: boolean
 }
 
 export interface ThumbResult {
@@ -452,6 +459,8 @@ export interface ExploreApi {
     rename(from: string, to: string): Promise<void>
     /** false = the user cancelled Windows' own confirmation (e.g. too big for the recycle bin); not an error */
     trash(paths: string[]): Promise<boolean>
+    /** What is deleted at `path` goes to a recycle bin (a fixed disk: not a USB stick, an SD card, a network share) */
+    hasRecycleBin(path: string): Promise<boolean>
     /** Undo of `trash`: put these back from the recycle bin (`since` = when they were sent there, ms) */
     restoreTrash(items: Array<{ path: string; since: number; until?: number }>): Promise<RestoreResult>
     /** このフォルダーで削除した項目: what the recycle bin holds from `folder` and below it, newest first (at most `max`);
@@ -566,6 +575,8 @@ export interface ExploreApi {
     hideExtensions(): Promise<boolean>
     /** Explorer's 「暗号化または圧縮された NTFS ファイルをカラーで表示する」 */
     compColor(): Promise<boolean>
+    /** Explorer asks before sending items to the recycle bin (the Recycle Bin's 「削除の確認メッセージを表示する」) */
+    confirmRecycle(): Promise<boolean>
     onMica(cb: (on: boolean) => void): () => void
     /** The Windows accent color (#rrggbb) and its changes. */
     accent(): Promise<string>
@@ -580,6 +591,9 @@ export interface ExploreApi {
     /** Extract a zip (yauzl) or another archive (7-Zip) into `destDir`; progress on `fs:progress`. Password-protected
      *  items without a password kept for the archive: nothing is written, the end says `needPassword`. */
     unzip(req: { id: string; zip: string; destDir: string; overwrite: boolean }): Promise<void>
+    /** 書庫のスマート展開: the one item an archive put in `folder` (just made for it) brought up beside it — not over
+     *  anything there; where it is now (`folder` itself when it stays) */
+    lift(folder: string): Promise<{ path: string; isDir: boolean }>
     /** Check `password` against the archive; kept in the main process's memory (15 minutes unused) when it opens it. */
     unlock(file: string, password: string): Promise<UnlockResult>
     /** The archive among `paths` (items inside one, as 書庫をフォルダーのように shows them) that has password-protected
@@ -666,6 +680,8 @@ export interface ExploreApi {
     onSection(cb: (section: string) => void): () => void
     /** settings window: Windows' folder picker; null when cancelled */
     pickFolder(): Promise<string | null>
+    /** 背景の画像: Windows' file picker; the picture copied into the profile (where the copy is), null when cancelled */
+    pickBackground(): Promise<string | null>
   }
   pathsFromFiles(files: File[]): string[]
 }

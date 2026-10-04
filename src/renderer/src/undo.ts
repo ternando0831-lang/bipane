@@ -4,7 +4,7 @@ import { api } from './api'
 import { alert, confirm } from './dialog'
 import { baseName, isInsideOf, uid } from './format'
 import type { StepState } from './journal'
-import { batchLabelChanges, forgetLabels, setLabel, type LabelColor } from './labels'
+import { batchLabelChanges, forgetLabels, labelsUnder, setLabel, type LabelColor } from './labels'
 import { compressPaths, onOpCompleted, renameAll, runRequest, trashSilently, unzipInto } from './ops'
 import { askNewPassword, PACK_EXT, type PackFormat, type PackLevel } from './pack-dialog'
 import { settings } from './state'
@@ -58,6 +58,8 @@ const LIMIT = 50
 const undoStack: UndoEntry[] = []
 const redoStack: UndoEntry[] = []
 let busy = false
+/** steps put on so far: a step that took long (an undo moving many files) sees what was done meanwhile */
+let pushed = 0
 
 const pushListeners = new Set<(e: UndoEntry) => void>()
 /** A step went on the journal (main.ts offers its 元に戻す for a moment, and 操作の履歴 keeps it). */
@@ -78,6 +80,7 @@ export function pushUndo(fresh: NewUndo): UndoEntry {
   undoStack.push(e)
   if (undoStack.length > LIMIT) undoStack.shift()
   redoStack.length = 0
+  pushed++
   for (const cb of pushListeners) cb(e)
   return e
 }
@@ -87,6 +90,10 @@ export function isLatestUndo(e: UndoEntry): boolean {
 }
 export function undoLabel(): string | null {
   return undoStack[undoStack.length - 1]?.label ?? null
+}
+/** a step is being undone or done again right now (the next Ctrl+Z waits for nothing: it is not taken) */
+export function undoBusy(): boolean {
+  return busy
 }
 export function redoLabel(): string | null {
   return redoStack[redoStack.length - 1]?.label ?? null
@@ -146,15 +153,24 @@ async function step(from: UndoEntry[], to: UndoEntry[], run: (e: UndoEntry) => P
   const e = from.pop()
   if (!e) return null
   busy = true
+  const before = pushed
   try {
     const r = await run(e).catch(async (err: unknown) => {
       await alert(t('処理できませんでした'), (err as Error).message)
       return 'cancelled' as const
     })
+    // steps done while this one ran (a long undo, and a copy made meanwhile): they cleared the redos, and they are
+    // newer than this one — it goes under them on the undo stack, and not back among the redos
+    const since = pushed - before
+    const put = (stack: UndoEntry[]): void => {
+      if (stack === redoStack && since) return
+      if (stack === undoStack && since) stack.splice(Math.max(0, stack.length - since), 0, e)
+      else stack.push(e)
+    }
     if (r === 'done') {
-      to.push(e)
+      put(to)
       stepped(e, doneState)
-    } else if (r === 'cancelled') from.push(e)
+    } else if (r === 'cancelled') put(from)
     else stepped(e, 'gone')
     return r
   } finally {
@@ -291,19 +307,36 @@ async function reverse(e: UndoEntry): Promise<Outcome> {
         false
       )
       if (r.error || r.cancelled) return 'cancelled'
+      const results = r.results ?? []
+      const blockedPaths = new Set(results.filter((x) => x.skipped).map((x) => x.src.toLowerCase()))
+      const backPaths = new Set(results.filter((x) => !x.skipped).map((x) => x.src.toLowerCase()))
+      // neither back nor left alone: it failed (in use, no access — the report at the end says which and why)
+      const failed = live.filter((i) => !blockedPaths.has(i.to.toLowerCase()) && !backPaths.has(i.to.toLowerCase()))
       const notes: string[] = []
-      const blockedPaths = new Set((r.results ?? []).filter((x) => x.skipped).map((x) => x.src.toLowerCase()))
       const blocked = blockedPaths.size
       if (blocked) notes.push(t('元の場所に同じ名前の項目があるため {n} 件は戻していません', { n: blocked }))
       // those stay where they were moved to: the entry (and a redo) is about the rest
       if (blocked) e.items = e.items.filter((i) => i.merged || i.partial || !blockedPaths.has(i.to.toLowerCase()))
-      // the files they replaced, back out of the recycle bin into the places they left free
-      const lost = await restoreReplaced(live.filter((i) => i.overwrote && i.binned && !blockedPaths.has(i.to.toLowerCase())))
+      if (!backPaths.size) {
+        // nothing came back. Failed (in use…): the step stays on the stack — the next Ctrl+Z tries it again, not an
+        // older, unrelated step. Every name taken at the origin: nothing left to undo
+        if (notes.length) void alert(t('元に戻せませんでした'), notes.join('\n'))
+        return failed.length ? 'cancelled' : 'gone'
+      }
+      // the files they replaced, back out of the recycle bin into the places they left free (only where an item came
+      // back: one still at its destination holds that place)
+      const lost = await restoreReplaced(live.filter((i) => i.overwrote && i.binned && backPaths.has(i.to.toLowerCase())))
       if (lost) notes.push(lost)
-      const overwrote = e.items.filter((i) => i.overwrote && !i.merged && !i.binned).length
+      const overwrote = e.items.filter((i) => i.overwrote && !i.merged && !i.binned && backPaths.has(i.to.toLowerCase())).length
       if (overwrote) notes.push(t('上書きされていた {n} 件の元のファイルは戻せません', { n: overwrote }))
       if (merged.length) notes.push(t('既存のフォルダーと統合した {n} 件は移動先に残しました', { n: merged.length }))
       if (partial.length) notes.push(t('途中までしか移動できなかった {n} 件は移動先に残しました', { n: partial.length }))
+      if (failed.length) {
+        // part came back: the step stays on the stack with what is still to undo (the report said why those failed)
+        e.items = e.items.filter((i) => i.merged || i.partial || failed.includes(i))
+        if (notes.length) void alert(t('一部を元に戻しました'), notes.join('\n'))
+        return 'cancelled'
+      }
       if (notes.length) void alert(t('元に戻しました'), notes.join('\n'))
       return 'done'
     }
@@ -387,36 +420,71 @@ async function forward(e: UndoEntry): Promise<Outcome> {
     case 'copy': {
       const items = e.items.filter((i) => !i.merged && !i.partial)
       if (!items.length) return 'gone'
+      // the files the step replaced came back out of the recycle bin with its undo: they go back in first, as the step
+      // sent them (and the next undo brings them out again) — else the redo found them there and left the item out
+      const back = items.filter((i) => i.overwrote && i.binned)
+      const there = await Promise.all(back.map((i) => api.fs.exists(i.to)))
+      const toBin = back.filter((_, k) => there[k])
+      let window: { since: number; until: number } | null = null
+      if (toBin.length) {
+        const since = Date.now()
+        if (!(await trashSilently(toBin.map((i) => i.to)))) return 'cancelled'
+        window = { since, until: Date.now() }
+      }
       const r = await runRequest(
         { id: uid(), kind: e.kind, sources: items.map((i) => i.from), targets: items.map((i) => i.to), destDir: '', policy: 'skip', verify: settings.verifyCopies },
         t('やり直す: {label}', { label: e.label }),
         false
       )
-      if (r.error || r.cancelled) return 'cancelled'
+      const results = r.results ?? []
       // something of that name was there by now and was left alone: it is not this app's, and the next undo must
       // not bin (or move away) what the redo did not put there
-      const skipped = new Set((r.results ?? []).filter((x) => x.skipped).map((x) => x.src.toLowerCase()))
-      if (skipped.size) {
-        e.items = e.items.filter((i) => i.merged || i.partial || !skipped.has(i.from.toLowerCase()))
-        void alert(t('やり直しました'), t('同じ名前の項目が既にあるため {n} 件はやり直していません', { n: skipped.size }))
+      const skipped = new Set(results.filter((x) => x.skipped).map((x) => x.src.toLowerCase()))
+      const redone = new Set(results.filter((x) => !x.skipped).map((x) => x.src.toLowerCase()))
+      // a file binned again just now whose item did not come (failed, stopped): back to its place out of the bin
+      const unbin = window ? toBin.filter((i) => !redone.has(i.from.toLowerCase())) : []
+      if (unbin.length && window) await api.fs.restoreTrash(unbin.map((i) => ({ path: i.to, since: window!.since, until: window!.until }))).catch(() => undefined)
+      if (r.error || r.cancelled) return 'cancelled'
+      if (!redone.size) {
+        // nothing done again. Failed (in use…, the report said why): it stays to be redone later. Every name taken: gone
+        if (skipped.size) void alert(t('やり直せませんでした'), t('同じ名前の項目が既にあるため {n} 件はやり直していません', { n: skipped.size }))
+        return items.some((i) => !skipped.has(i.from.toLowerCase())) ? 'cancelled' : 'gone'
       }
-      // what arrived this time (the undo's question about changes compares with this)
-      const after = new Map((r.results ?? []).filter((x) => !x.skipped && x.after).map((x) => [x.dest.toLowerCase(), x.after!]))
+      // the step is about what was done again: the next undo moves back (or bins) only what this redo put there
+      e.items = e.items.filter((i) => i.merged || i.partial || redone.has(i.from.toLowerCase()))
+      if (skipped.size) void alert(t('やり直しました'), t('同じ名前の項目が既にあるため {n} 件はやり直していません', { n: skipped.size }))
+      // what arrived this time (the undo's question about changes compares with this), and when the file it replaced
+      // went to the bin again
+      const after = new Map(results.filter((x) => !x.skipped && x.after).map((x) => [x.dest.toLowerCase(), x.after!]))
       for (const i of e.items) {
         const a = after.get(i.to.toLowerCase())
         if (a) i.after = a
+        if (window && toBin.includes(i)) i.binned = window
+        else if (back.includes(i)) {
+          // what it replaced the first time was gone from there by now: this time it replaced nothing
+          i.overwrote = false
+          delete i.binned
+        }
       }
-      return e.items.some((i) => !i.merged && !i.partial) ? 'done' : 'gone'
+      return 'done'
     }
     case 'trash': {
       const live = (await Promise.all(e.paths.map(async (p) => ((await api.fs.exists(p)) ? p : null)))).filter((p): p is string => !!p)
       if (!live.length) return 'gone'
+      // the labels they have now (changed since the undo, maybe): the next undo brings these back with them
+      const labels = labelsUnder(live)
       const since = Date.now()
-      if (!(await trashSilently(live))) return 'cancelled'
-      forgetLabels(live)
-      e.paths = live
+      await trashSilently(live)
+      const until = Date.now()
+      // declined, or stopped part-way in Windows' own question: what did go is in the bin, and is what the step is about
+      const still = await Promise.all(live.map((p) => api.fs.exists(p)))
+      const gone = live.filter((_, k) => !still[k])
+      if (!gone.length) return 'cancelled'
+      forgetLabels(gone)
+      e.paths = gone
       e.since = since
-      e.until = Date.now()
+      e.until = until
+      e.labels = labels.filter(([p]) => gone.some((g) => isInsideOf(p, g)))
       return 'done'
     }
     case 'create': {
@@ -437,8 +505,8 @@ async function forward(e: UndoEntry): Promise<Outcome> {
     case 'archive': {
       // an empty file / folder under the archive's name would look like the real thing: run the archiver again
       const r = e.redo
-      let out: { path: string; fresh: boolean } | null
-      if (r.op === 'unzip') out = await unzipInto(r.zip, r.destDir).then((x) => (x ? { path: x.folder, fresh: x.fresh } : null))
+      let out: { path: string; fresh: boolean; isDir?: boolean } | null
+      if (r.op === 'unzip') out = await unzipInto(r.zip, r.destDir).then((x) => (x ? { path: x.folder, fresh: x.fresh, isDir: x.isDir } : null))
       else {
         const pack = r.op === 'zip' ? { format: 'zip' as const, level: undefined, name: undefined } : r
         // a password is kept nowhere: made with one, it is asked for again
@@ -456,6 +524,7 @@ async function forward(e: UndoEntry): Promise<Outcome> {
       if (!out) return 'cancelled'
       if (!out.fresh) return 'gone' // done, but into what was there: binning it would take those files along
       e.path = out.path
+      if (out.isDir !== undefined) e.isDir = out.isDir // (書庫のスマート展開 brings a lone file out as the file)
       return 'done'
     }
     case 'rename':

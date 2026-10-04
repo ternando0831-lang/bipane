@@ -4,7 +4,7 @@
 // (HKCU\…\Run, written by Electron under the app's AppUserModelId).
 import { app, Menu, Tray } from 'electron'
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { t } from '@shared/i18n'
 import { installed } from './defaultfm'
@@ -47,6 +47,27 @@ export function showTray(on: boolean, a: TrayActions): void {
 
 export function trayShown(): boolean {
   return !!tray
+}
+
+/**
+ * × hid the window into the notification area: the first time ever, Windows' own notification says where it went and
+ * how it ends — Windows 11 tucks the icons away, and the way to quit was easy to lose (R4). Once per profile (a marker
+ * file in it), so it does not come back every day.
+ */
+export function noteHiddenToTray(): void {
+  if (!tray) return
+  const marker = path.join(app.getPath('userData'), 'resident-hint')
+  if (existsSync(marker)) return
+  try {
+    writeFileSync(marker, '')
+  } catch {
+    return // (a profile that cannot be written: said every time would be worse than not at all)
+  }
+  tray.displayBalloon({
+    title: 'Bipane',
+    content: t('Bipane は通知領域で動いています。終了するには、通知領域のアイコンを右クリックして「終了」を選んでください。'),
+    iconType: 'info'
+  })
 }
 
 /** A downloaded update waits (its version), or not (null): the menu offers to install it. */

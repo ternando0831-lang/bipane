@@ -19,7 +19,7 @@ import type {
   ThumbRequest,
   UnlockResult
 } from '@shared/types'
-import { cloudStates, forgetDrives, listDir, listDrives, listSubdirs, quickPlaces, recentFiles, describeError } from './listing'
+import { cloudStates, forgetDrives, isFixedDrive, listDir, listDrives, listSubdirs, quickPlaces, recentFiles, describeError } from './listing'
 import {
   cancelOp,
   cancelWritingJobs,
@@ -29,6 +29,7 @@ import {
   registerJob,
   releaseWatches,
   removePaths,
+  renameBlocked,
   runOp,
   setArchiveStager,
   setWatchForeground,
@@ -38,6 +39,9 @@ import {
   watchDir,
   writingJobs
 } from './fsops'
+import { liftSingle } from './filetools'
+import { adoptBackground, BACKGROUND_EXTS, pruneBackgrounds } from './background'
+import { setTaskbarWindow } from './taskbar'
 import {
   archivePasswordNeeded,
   archiveSources,
@@ -55,7 +59,7 @@ import { forgetAllPasswords, keepPassword, stampOf } from './passwords'
 import { ansiCodePage, codePageName, decoderLabel, loadCodePages } from './codepages'
 import { createFromTemplate, hashFile, newFileTypes, photoDates, photoDatesCancel, restoreTrash, trashList } from './fileextras'
 import { cancelSearch, everythingStatus, startSearch } from './search'
-import { LIST_DEADLINE_MS, NetDownError, netCall, noteDrives, serverDown } from './netguard'
+import { LIST_DEADLINE_MS, NetDownError, netCall, noteDrives, serverDown, serverOf } from './netguard'
 import { cancelThumbs, getIconDataUrl, getThumb } from './icons'
 import * as shellhost from './shellhost'
 import * as shellx from './shellx'
@@ -68,7 +72,7 @@ import { SEVEN_ZIP_EXTS } from '@shared/archives'
 import { isDefaultFileManager, isWinE, repairDefaultFileManager, setDefaultFileManager, setWinE } from './defaultfm'
 import { checkForUpdates, initUpdates, installUpdate, onUpdateStateChange, updateState } from './updater'
 import { qaList, qaPin, qaUnpin, renameThroughShell, shellRename, watchQuickAccess } from './quickaccess'
-import { loginItemAllowed, loginItemOn, loginItemState, repairLoginItem, setLoginItem, showTray, startedInBackground, trayLanguageChanged, trayUpdateReady, type TrayActions } from './resident'
+import { loginItemAllowed, loginItemOn, loginItemState, noteHiddenToTray, repairLoginItem, setLoginItem, showTray, startedInBackground, trayLanguageChanged, trayUpdateReady, type TrayActions } from './resident'
 
 let win: BrowserWindow | null = null
 
@@ -163,6 +167,7 @@ function createWindow(): void {
       plugins: true // Chromium's built-in PDF viewer for the preview pane
     }
   })
+  setTaskbarWindow(win) // (copies and archives show their progress on its taskbar button: taskbar.ts)
   // (maximize() shows a hidden window: started at sign-in, it waits for the first time the window is asked for)
   if (state.maximized) {
     if (startedInBackground) maximizeOnShow = true
@@ -313,6 +318,7 @@ function hideWindow(): void {
   if (!win || win.isDestroyed()) return
   if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close()
   win.hide()
+  noteHiddenToTray()
 }
 /** Hand a path to the page (a new tab), or keep it for the page's first launch paths while it is still starting. */
 function openInPage(p: string): void {
@@ -690,19 +696,13 @@ function registerIpc(): void {
       })
     )
   )
-  ipc.handle('fs:mkdir', wrap((p: string) => fs.mkdir(p)))
-  ipc.handle('fs:createFile', wrap((p: string) => fs.writeFile(p, '', { flag: 'wx' })))
+  // (on a server: in turn with the other calls there, as every call that touches a path — R4)
+  ipc.handle('fs:mkdir', wrap((p: string) => netCall(p, () => fs.mkdir(p))))
+  ipc.handle('fs:createFile', wrap((p: string) => netCall(p, () => fs.writeFile(p, '', { flag: 'wx' }))))
   ipc.handle(
     'fs:rename',
     wrap(async (from: string, to: string) => {
-      if (from.toLowerCase() !== to.toLowerCase()) {
-        try {
-          await fs.access(to)
-          throw Object.assign(new Error('exists'), { code: 'EEXIST' })
-        } catch (e) {
-          if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw e
-        }
-      }
+      if (await netCall(from, () => renameBlocked(from, to))) throw Object.assign(new Error('exists'), { code: 'EEXIST' })
       // a pane showing the inside of the folder holds a watch that would make Windows refuse the rename
       try {
         // クイック アクセスと共有: a pinned folder (or one with a pin inside) is renamed by the shell — only its own rename
@@ -724,6 +724,9 @@ function registerIpc(): void {
     })
   )
   ipc.handle('fs:trash', wrap((paths: string[]) => trashPaths(paths)))
+  // (a fixed disk, asked of the volume itself; a network path has none — and is not asked of, so a silent server
+  // cannot hold this up)
+  ipc.handle('fs:hasRecycleBin', wrap((p: string) => (typeof p === 'string' && !serverOf(p) ? isFixedDrive(p) : false)))
   ipc.handle('fs:restoreTrash', wrap((items: Array<{ path: string; since: number; until?: number }>) => restoreTrash(items)))
   ipc.handle('fs:trashList', wrap((folder: string, max: number) => trashList(folder, max)))
   ipc.handle('fs:remove', wrap((paths: string[]) => removePaths(paths)))
@@ -852,6 +855,16 @@ function registerIpc(): void {
         )
       })
   )
+  // Explorer asks before sending items to the recycle bin (ごみ箱のプロパティ「削除の確認メッセージを表示する」): what
+  // 設定 → 操作 follows by default. Not known (no helper): asks, the careful way
+  ipc.handle('win:confirmRecycle', async () => {
+    if (!shellhost.available()) return true
+    try {
+      return (await shellhost.call<boolean>('confirmRecycle', {}, 5000)) !== false
+    } catch {
+      return true
+    }
+  })
   // the user's Windows accent color (Settings → 個人用設定 → 色), as #rrggbb
   ipc.handle('win:accent', () => '#' + systemPreferences.getAccentColor().slice(0, 6))
   systemPreferences.on('accent-color-changed', (_e, c: string) => {
@@ -892,27 +905,38 @@ function registerIpc(): void {
     'archive:unlock',
     wrap(async (file: string, password: string): Promise<UnlockResult> => {
       if (typeof file !== 'string' || typeof password !== 'string' || !password) return { ok: false, wrong: true }
-      const stamp = await stampOf(file)
-      try {
-        if (isZip(file) && !(await zipNeeds7z(file))) {
-          const form = await checkZipPassword(file, password).catch(() => null)
-          if (form === false) return { ok: false, wrong: true }
-          if (form) {
-            // (the byte form that opened it: extracting tries that one alone)
-            keepPassword(file, stamp, password, form)
-            return { ok: true }
-          }
-        }
-        // (a zip yauzl cannot read, one with nothing it decrypts itself, every other format)
-        if (!(await check7zPassword(file, password))) return { ok: false, wrong: true }
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : describeError(err) }
-      }
-      keepPassword(file, stamp, password)
-      return { ok: true }
+      // (an archive on a server: in turn with the other calls there — one that does not answer must not take the file
+      // threads the whole app shares, R4)
+      return netCall(file, () => unlockArchive(file, password), LIST_DEADLINE_MS)
     })
   )
-  ipc.handle('archive:passwordNeeded', wrap((paths: string[]) => archivePasswordNeeded(Array.isArray(paths) ? paths.filter((p) => typeof p === 'string') : [])))
+  async function unlockArchive(file: string, password: string): Promise<UnlockResult> {
+    const stamp = await stampOf(file)
+    try {
+      if (isZip(file) && !(await zipNeeds7z(file))) {
+        const form = await checkZipPassword(file, password).catch(() => null)
+        if (form === false) return { ok: false, wrong: true }
+        if (form) {
+          // (the byte form that opened it: extracting tries that one alone)
+          keepPassword(file, stamp, password, form)
+          return { ok: true }
+        }
+      }
+      // (a zip yauzl cannot read, one with nothing it decrypts itself, every other format)
+      if (!(await check7zPassword(file, password))) return { ok: false, wrong: true }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : describeError(err) }
+    }
+    keepPassword(file, stamp, password)
+    return { ok: true }
+  }
+  ipc.handle(
+    'archive:passwordNeeded',
+    wrap((paths: string[]) => {
+      const list = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string') : []
+      return list.length ? netCall(list[0], () => archivePasswordNeeded(list), LIST_DEADLINE_MS) : null
+    })
+  )
   ipc.on('archive:setOptions', (_e, opts: { macCleanup?: unknown }) => {
     const mac = opts?.macCleanup !== false
     if (mac === archiveOptions.mac) return
@@ -925,6 +949,8 @@ function registerIpc(): void {
     // a zip compressed with a method yauzl does not read (Deflate64, BZip2, LZMA…) goes to 7-Zip
     void (zip ? zipNeeds7z(req.zip) : Promise.resolve(true)).then((use7z) => (use7z ? extract7z(req, e.sender) : unzip(req, e.sender)))
   })
+  // 書庫のスマート展開: the one item an archive put in its new folder, brought up beside it (fsops.ts)
+  ipc.handle('archive:lift', wrap((folder: string) => netCall(folder, () => liftSingle(folder, releaseWatches))))
   // the preview's look inside: 7-Zip for its formats, yauzl for zip and the formats built on it (jar, apk, docx…)
   ipc.handle(
     'archive:entries',
@@ -937,15 +963,18 @@ function registerIpc(): void {
       })
       try {
         const max = Math.max(1, Math.min(req.max, 5000))
-        return SEVEN_ZIP_EXTS.has(path.extname(req.path).toLowerCase())
-          ? await entries7z(req.path, max, (r) => (run = r))
-          : await zipEntries(req.path, max, state)
+        // (an archive on a server, in turn with the other calls there: R4)
+        return await netCall(
+          req.path,
+          () => (SEVEN_ZIP_EXTS.has(path.extname(req.path).toLowerCase()) ? entries7z(req.path, max, (r) => (run = r)) : zipEntries(req.path, max, state)),
+          LIST_DEADLINE_MS
+        )
       } finally {
         off()
       }
     })
   )
-  ipc.handle('archive:readParts', wrap((p: string, names: string[], n: number) => readZipParts(p, names, n)))
+  ipc.handle('archive:readParts', wrap((p: string, names: string[], n: number) => netCall(p, () => readZipParts(p, names, n), LIST_DEADLINE_MS)))
   // 書庫をフォルダーのように: an item taken out to be opened (its real path comes back), a folder for Ctrl+C's
   ipc.handle('archive:openItem', wrap((p: string) => takeOutToOpen(p)))
   ipc.handle('archive:clipFolder', wrap(() => clipFolder()))
@@ -1023,8 +1052,11 @@ function registerIpc(): void {
   let unconfirmed: Record<string, unknown> = {}
   ipc.on('prefs:publish', (e, prefs: unknown) => {
     if (!fromMain(e)) return
+    const was = (prefsCache as { bgImage?: unknown } | null)?.bgImage
     prefsCache = prefs
     const now = (prefs && typeof prefs === 'object' ? prefs : {}) as Record<string, unknown>
+    // 背景の画像 changed (another picked, or none): the copies it no longer uses go
+    if (was !== undefined && now['bgImage'] !== was) void pruneBackgrounds(typeof now['bgImage'] === 'string' && now['bgImage'] ? now['bgImage'] : null)
     const lost: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(unconfirmed)) if (JSON.stringify(now[k]) !== JSON.stringify(v)) lost[k] = v
     unconfirmed = {}
@@ -1055,6 +1087,23 @@ function registerIpc(): void {
     const opts: Electron.OpenDialogOptions = { properties: ['openDirectory'], defaultPath }
     const r = owner ? await dialog.showOpenDialog(owner, opts) : await dialog.showOpenDialog(opts)
     return r.canceled ? null : (r.filePaths[0] ?? null)
+  })
+  // 背景の画像: Windows' file picker, and the picture copied into the profile (background.ts)
+  ipc.handle('prefs:pickBackground', async (e) => {
+    const owner = BrowserWindow.fromWebContents(e.sender)
+    const opts: Electron.OpenDialogOptions = {
+      properties: ['openFile'],
+      defaultPath: app.getPath('pictures'),
+      filters: [{ name: t('画像'), extensions: BACKGROUND_EXTS }]
+    }
+    const r = owner ? await dialog.showOpenDialog(owner, opts) : await dialog.showOpenDialog(opts)
+    const src = r.canceled ? null : (r.filePaths[0] ?? null)
+    if (!src) return null
+    try {
+      return await netCall(src, () => adoptBackground(src))
+    } catch (err) {
+      throw new Error(describeError(err))
+    }
   })
   nativeTheme.on('updated', () => {
     paintChrome() // caption-button glyphs follow a system theme switch

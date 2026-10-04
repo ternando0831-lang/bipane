@@ -32,7 +32,7 @@ export function shellThumb(e: Entry, cssSize: number, owner: string, onReady: (u
   }
   const rec = { owners: new Set([owner]), waiters: [onReady] }
   inflight.set(key, rec)
-  void api.thumb.get({ key, path: e.path, px, cacheOnly: e.cloud === 1 }).then((r) => {
+  void api.thumb.get({ key, path: e.path, px, cacheOnly: e.cloud === 1, folder: e.isDir }).then((r) => {
     const current = inflight.get(key) === rec
     if (current) inflight.delete(key)
     if (r.cancelled) return // asked again later if the row comes back

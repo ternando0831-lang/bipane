@@ -16,7 +16,7 @@ import { extractZipItems, zipItems } from './archive'
 import { build, find, normParts, walk, type Node } from './archivetree'
 import { describeError, typeNamesFor } from './listing'
 import { forgetPassword, passwordFor } from './passwords'
-import { ArchiveError, archiveOptions, extract7zItems, isNotArchive, list7zItems, unwrapStream, type Run } from './sevenzip'
+import { ArchiveError, archiveOptions, damagedItem, extract7zItems, isNotArchive, list7zItems, unwrapStream, type Run } from './sevenzip'
 import { markFromInternet, zoneOf } from './zone'
 
 /** past this many items an archive is not opened as a folder (a disc image of a million files): extract it instead */
@@ -62,7 +62,10 @@ async function read(file: string, stamp: string): Promise<Tree> {
     try {
       const z = await zipItems(file, MAX_ITEMS)
       tooMany(z.count)
-      return { ...base, root: build(z.items, opts), reader: z.needs7z ? '7z' : 'zip', source: file }
+      // a method yauzl cannot decode (BZip2, Deflate64…): 7-Zip takes the items out, by the names 7-Zip reads — so the
+      // tree is 7-Zip's listing below. Built from yauzl's names (read in the PC's code page), a Shift_JIS zip showed the
+      // right names, but none of them could be opened or copied: 7-Zip knew them by others (R4)
+      if (!z.needs7z) return { ...base, root: build(z.items, opts), reader: 'zip', source: file }
     } catch (err) {
       if (err instanceof TooMany) throw err
       // not a zip yauzl can read (a self-extracting one, a split one, another format named .zip): 7-Zip tries
@@ -292,6 +295,10 @@ async function takeOut(
     const never = walk(tree.root)
       .filter((n) => !n.isDir && ((n.encrypted && !password) || n.link))
       .map((n) => n.raw)
+    // the items 7-Zip said it could not take out whole (a CRC or data error, a wrong password): what it left of them is
+    // removed here and they are not looked for again — the rest go on, the notes say which failed (R4)
+    const damaged = new Set<string>()
+    const rawKey = (raw: string): string => raw.replace(/\\/g, '/').toLowerCase()
     const once = async (include: string[] | undefined): Promise<boolean> => {
       const r = await extract7zItems(
         tree.source,
@@ -313,6 +320,8 @@ async function takeOut(
         const m = /\bWrong password\?? : (.+)$/.exec(e)
         if (m) wrong = true
         notes.push(m ? t('{name}: パスワードが違います', { name: m[1] }) : e)
+        const item = damagedItem(e)
+        if (item) damaged.add(rawKey(item))
       }
       // the password kept does not open them after all: forgotten, the next try asks for it
       if (wrong) forgetPassword(tree.file)
@@ -321,8 +330,23 @@ async function takeOut(
     if (!want.length) return true
     if (!(await once(want.map((f) => f.raw)))) return false
     const missing = []
-    for (const f of want) if (!(await fs.lstat(path.join(dest, ...f.parts.map(safeName))).catch(() => null))) missing.push(f)
+    for (const f of want) {
+      const out = path.join(dest, ...f.parts.map(safeName))
+      if (damaged.has(rawKey(f.raw))) {
+        await fs.rm(out, { force: true }).catch(() => undefined)
+        continue
+      }
+      if (!(await fs.lstat(out).catch(() => null))) missing.push(f)
+    }
     if (missing.length && !ctl.cancelled) {
+      // the full extraction writes the whole archive where these go: only when it fits there (the room checked before
+      // was for the items asked for)
+      const whole = walk(tree.root).reduce((n, x) => n + (x.isDir ? 0 : x.size), 0)
+      const st = await Promise.race([fs.statfs(dest).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 3000))])
+      if (st && whole > st.bavail * st.bsize) {
+        for (const f of missing) notes.push(t('{name}: 取り出せませんでした（書庫全体を展開する空き容量がありません）', { name: f.parts.join('/') }))
+        return !ctl.cancelled
+      }
       if (!(await once(undefined))) return false
     }
     return !ctl.cancelled
@@ -447,6 +471,10 @@ function sizeText(bytes: number): string {
  * archive stays the same) and that file's path comes back — the page opens it, or goes into it when it is an archive
  * itself. A downloaded archive's mark comes along (SmartScreen, Protected View).
  */
+/** takeOutToOpen's runs by the folder they take out to: the same item opened again (a double click twice, Enter held)
+ *  waits for the run already on its way — two runs on one work folder failed each other (R4) */
+const openingNow = new Map<string, Promise<string>>()
+
 export async function takeOutToOpen(p: string): Promise<string> {
   const at = await locate(p)
   if (!at || !at.inner.length) throw new Error(t('パスが見つかりません'))
@@ -454,6 +482,18 @@ export async function takeOutToOpen(p: string): Promise<string> {
   const node = find(tree.root, at.inner)
   if (!node) throw new Error(t('パスが見つかりません'))
   const dir = path.join(tmpRoot('exploreme-open'), hash(at.file.toLowerCase() + '|' + tree.stamp + '|' + at.inner.join('\\').toLowerCase()))
+  const running = openingNow.get(dir)
+  if (running) return running
+  const run = takeOutInto(tree, node, dir)
+  openingNow.set(dir, run)
+  try {
+    return await run
+  } finally {
+    openingNow.delete(dir)
+  }
+}
+
+async function takeOutInto(tree: Tree, node: Node, dir: string): Promise<string> {
   const target = path.join(dir, ...node.parts.map(safeName))
   if (await fs.lstat(target).then(() => true, () => false)) return target
   const work = dir + '.part'
@@ -466,6 +506,9 @@ export async function takeOutToOpen(p: string): Promise<string> {
     if (!ok || !(await fs.lstat(got).then(() => true, () => false))) throw new Error(notes[0] ?? t('書庫から取り出せませんでした'))
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined)
     await fs.rename(work, dir)
+    // read-only: an app that opens it says so (Word offers 名前を付けて保存), rather than saving edits into a copy under
+    // %TEMP% that is swept a day later — they never went back into the archive (R4)
+    if (!node.isDir) await fs.chmod(target, 0o444).catch(() => undefined)
     return target
   } finally {
     await fs.rm(work, { recursive: true, force: true }).catch(() => undefined)

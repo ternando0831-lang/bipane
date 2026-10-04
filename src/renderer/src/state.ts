@@ -39,6 +39,8 @@ export interface Tab {
   pendingView?: HistoryView
   entries: Entry[]
   error: string | null
+  /** the error was a refusal (no permission): Explorer may get the folder opened (it asks to be let in) */
+  denied?: boolean
   loading: boolean
   filter: string
   sortKey: SortKey
@@ -68,6 +70,10 @@ export interface Tab {
     indexed?: boolean
     /** answered by Everything (what it does not index is missing: 「すべてのフォルダーを検索」 walks it) */
     everything?: boolean
+    /** 入力しながら検索: started by the typing (only Everything / the index answer it) */
+    live?: boolean
+    /** …and neither could: Enter walks the folders */
+    needWalk?: boolean
   } | null
   /** 容量の内訳: sorted by the room each item takes, folders counted in the background */
   usage?: boolean
@@ -255,8 +261,13 @@ export function prefsSnapshot(): Prefs {
   return JSON.parse(JSON.stringify(out)) as Prefs
 }
 /** Explorer's own display options, read from Windows at start-up: extensions hidden (`extensions: 'auto'` follows it),
- *  NTFS compressed / encrypted files in color */
-export const system = { hideExtensions: false, compColor: false }
+ *  NTFS compressed / encrypted files in color; and whether it asks before the recycle bin (`confirmTrash: 'explorer'`
+ *  follows it — read again when the window comes back: careful, true, until it is known) */
+export const system = { hideExtensions: false, compColor: false, confirmRecycle: true }
+/** Ask before sending items to the recycle bin (設定 → 操作). */
+export function confirmsTrash(): boolean {
+  return settings.confirmTrash === 'always' || (settings.confirmTrash === 'explorer' && system.confirmRecycle)
+}
 /** Whether names are shown without their extension (the name itself never changes). */
 export function hideExtensions(): boolean {
   return settings.extensions === 'hide' || (settings.extensions === 'auto' && system.hideExtensions)
@@ -346,13 +357,17 @@ export function remapPaths(map: PathMap): void {
     return { ...f, path: p, name: f.name === tail(f.path) ? tail(p) : f.name }
   })
   // a folder's remembered view and sort go with it (renamed, it opened with the defaults again)
+  // all moved in one go, as the labels are: two folders that traded names (2023 ↔ 2024, or 01 → 02 → 03) trade their
+  // views — one by one, the first one moved overwrote the other's, which was then lost (R4)
   const rekey = <T>(rec: Record<string, T>): void => {
+    const moved: Array<[string, T]> = []
     for (const [k, v] of Object.entries(rec)) {
       const to = map(k).toLowerCase()
       if (to === k) continue
       delete rec[k]
-      rec[to] = v
+      moved.push([to, v])
     }
+    for (const [k, v] of moved) rec[k] = v
   }
   rekey(settings.folderViews)
   rekey(settings.folderSorts)
@@ -376,6 +391,11 @@ export interface PersistedState extends Partial<Prefs> {
   columns?: ColumnSettings
   favorites?: Favorite[]
   qaAsked?: boolean
+  /** saved by 0.12 or later: Ctrl+D is 「ごみ箱へ」 (as in Explorer) and ピン留め has no key of its own. A profile without
+   *  it gets ピン留め = Ctrl+D in its own keys once, so what its user's hands know stays (2026-10-04) */
+  keysV2?: boolean
+  /** 前回のタブ not reopened by a start that opened no folder: kept for the start after it (main.ts `lastSession`) */
+  lastTabs?: { panes: Array<{ tabs: PersistedTab[]; active: number }>; activePane: number }
   recent?: string[]
   tray?: string[]
   syncNav?: boolean
@@ -451,6 +471,7 @@ export function loadPersisted(): PersistedState | null {
             .slice(0, FAVORITES_MAX)
         : [],
       qaAsked: s.qaAsked === true,
+      keysV2: s.keysV2 === true,
       recent: stringList(s.recent, RECENT_MAX),
       tray: stringList(s.tray, TRAY_MAX),
       syncNav: !!s.syncNav,

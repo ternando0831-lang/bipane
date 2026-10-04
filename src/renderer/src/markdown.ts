@@ -4,6 +4,7 @@
  * headings, paragraphs, emphasis, inline code, strike-through, links, images, fenced / indented code,
  * block quotes, rules, nested bullet / numbered / task lists and pipe tables.
  */
+import { motionOk } from './motion'
 
 export interface MarkdownOptions {
   /** URL to load an image from (relative ones against the document's folder), or null to leave it out */
@@ -110,7 +111,8 @@ function link(label: string, href: string, o: MarkdownOptions): HTMLAnchorElemen
       const target = [...(a.closest('.md')?.querySelectorAll<HTMLElement>('[data-anchor]') ?? [])].find(
         (h) => h.dataset['anchor'] === slug(want) || h.dataset['anchor'] === want.toLowerCase()
       )
-      target?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      // (Windows' アニメーション効果 off: straight there)
+      target?.scrollIntoView({ block: 'start', behavior: motionOk() ? 'smooth' : 'auto' })
       return
     }
     o.onLink(href)

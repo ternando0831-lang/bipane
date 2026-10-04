@@ -34,9 +34,16 @@ export function fitEntry(e: UndoEntry, max = ENTRY_CHARS): { entry: UndoEntry; p
   const size = (x: unknown): number => JSON.stringify(x).length
   if (size(e) <= max) return { entry: e, partial: false }
   const cut = <T>(list: T[], other: number): T[] => {
-    // as many as fit, going by the average size (then down one by one: a few long paths at the end)
-    let n = Math.max(0, Math.floor((list.length * (max - other)) / Math.max(1, size(list))))
-    while (n > 0 && size(list.slice(0, n)) > max - other) n--
+    // as many as fit, each item measured once: "[" + items with commas + "]". Going down from an estimate one by one,
+    // re-measuring the slice each time, held the page for 2 s on a step of tens of thousands of items (R4)
+    const room = max - other
+    let used = 2
+    let n = 0
+    for (; n < list.length; n++) {
+      const next = used + size(list[n]) + (n ? 1 : 0)
+      if (next > room) break
+      used = next
+    }
     return list.slice(0, n)
   }
   switch (e.kind) {
@@ -300,7 +307,9 @@ export function journalRecords(): readonly JournalRecord[] {
 
 /** A copy of the entry to keep: the live one goes on changing (its paths after an undo, a redo's new times). */
 function stored(e: UndoEntry): { entry: UndoEntry; partial: boolean } {
-  const fit = fitEntry(e)
+  // (half of what the history may take now: once the page's storage ran full that is an eighth of the usual, and a step
+  // cut to the usual share would not fit at all — keeping it then dropped every other step with it: R4)
+  const fit = fitEntry(e, Math.min(ENTRY_CHARS, Math.floor(cap / 2)))
   return { entry: JSON.parse(JSON.stringify(fit.entry)) as UndoEntry, partial: fit.partial }
 }
 
@@ -315,10 +324,36 @@ export function setStepState(e: UndoEntry, state: StepState): void {
   const r = all().find((x) => x.id === e.id)
   if (!r) return
   const { entry, partial } = stored(e)
-  r.entry = entry
+  // (a step whose items all fell away — left where they were, names taken — keeps saying what it was about: an entry
+  // with no items is one the panel cannot describe, and one a later session would drop)
+  if (readEntry(entry)) {
+    r.entry = entry
+    if (partial) r.partial = true
+  }
   r.state = state
-  if (partial) r.partial = true
   save()
+}
+
+/**
+ * An item came back out of the recycle bin from 「このフォルダーで削除した項目」: the delete it went with no longer has it
+ * to bring back — taken out of that step (the step undone in full once none is left), so the panel does not offer to
+ * undo it again only to say it could not (R4). `deleted`: when it went in (the bin's record).
+ */
+export function forgetRestored(path: string, deleted: number): void {
+  const p = path.toLowerCase()
+  let any = false
+  for (const r of all()) {
+    const e = r.entry
+    if (e.kind !== 'trash' || r.state !== 'done') continue
+    // its window, with a moment either side (the bin's time and the app's are read apart)
+    if (deleted < e.since - 2000 || deleted > (e.until ?? e.since) + 2000) continue
+    const left = e.paths.filter((x) => x.toLowerCase() !== p)
+    if (left.length === e.paths.length) continue
+    any = true
+    if (left.length) r.entry = { ...e, paths: left, labels: e.labels.filter(([x]) => x.toLowerCase() !== p) }
+    else r.state = 'undone'
+  }
+  if (any) save()
 }
 
 export function clearJournal(): void {

@@ -75,5 +75,15 @@ export const main: Record<string, Phrase> = {
   フォルダーではありません: 'This is not a folder',
   'Bipane を開く': 'Open Bipane',
   '再起動して更新 ({version})': 'Restart to update ({version})',
-  終了: 'Exit'
+  終了: 'Exit',
+  // v0.12 (R4)
+  "中身が壊れています（元の書庫が壊れている可能性があります）": "The contents are damaged (the archive itself may be damaged)",
+  "{name}: 取り出せませんでした（書庫全体を展開する空き容量がありません）": "{name}: Couldn't take it out (not enough free space to extract the whole archive)",
+  "この形式の画像は使えません（JPEG・PNG・WebP・GIF・BMP・AVIF）": "This kind of picture can't be used (JPEG, PNG, WebP, GIF, BMP or AVIF)",
+  "ファイルを選んでください": "Choose a file",
+  "画像が大きすぎます（64 MB まで）": "The picture is too large (64 MB at most)",
+  " - コピー": " - Copy",
+  "画像": "Pictures",
+  "Bipane は通知領域で動いています。終了するには、通知領域のアイコンを右クリックして「終了」を選んでください。": "Bipane keeps running in the notification area. To quit, right-click its icon there and choose Exit.",
+  "{name}: 中身が壊れているため、既にあるファイルを残しました": "{name}: Its contents are damaged, so the file already there was kept"
 }

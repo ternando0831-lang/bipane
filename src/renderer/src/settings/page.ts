@@ -11,10 +11,13 @@ import './settings.css'
 import { api } from '../api'
 import { commandList, type Command, type CommandContext } from '../commands'
 import { confirm, modal } from '../dialog'
+import { showNotes } from '../whatsnew'
+import { fileUrl } from '../format'
 import licenseJa from '../../../../build/license_ja.txt?raw'
 import licenseEn from '../../../../build/license_en.txt?raw'
 import thirdParty from '../../../../build/THIRD_PARTY_NOTICES.txt?raw'
 import { assignable, comboOf, sameCombo } from '../keys'
+import { fold } from '@shared/textmatch'
 import { FEATURE_KEYS, sanitizePrefs, type FeatureKey, type Prefs } from '../prefs'
 
 applyStaticText()
@@ -118,21 +121,37 @@ interface CardOpts {
   /** a block under the title row (radio lists, the shortcut table) */
   body?: HTMLElement
 }
+let cardSeq = 0
 function card(o: CardOpts): HTMLElement {
   const c = el('div', 's-card')
   const row = el('div', 's-card-row')
   const text = el('div', 's-card-text')
-  text.append(el('div', 's-card-title', o.title))
-  if (o.desc) text.append(el('div', 's-card-desc', o.desc))
+  const id = `s-card-${++cardSeq}`
+  const title = el('div', 's-card-title', o.title)
+  title.id = id + '-t'
+  text.append(title)
+  let desc: HTMLElement | null = null
+  if (o.desc) {
+    desc = el('div', 's-card-desc', o.desc)
+    desc.id = id + '-d'
+    text.append(desc)
+  }
   row.append(text)
   if (o.control) {
     const ctl = el('div', 's-card-ctl')
     ctl.append(o.control)
     row.append(ctl)
+    // the switch / list is named by its card's title and described by its text: a screen reader said only "オン,
+    // switch" or nothing at all for a list (R4)
+    const named = o.control.matches('input, select, button') ? o.control : o.control.querySelector<HTMLElement>('input, select')
+    if (named && !named.hasAttribute('aria-label')) {
+      named.setAttribute('aria-labelledby', title.id)
+      if (desc) named.setAttribute('aria-describedby', desc.id)
+    }
   }
   c.append(row)
   if (o.body) c.append(o.body)
-  c.dataset['search'] = [o.title, o.desc ?? '', o.keywords ?? ''].join(' ').toLowerCase()
+  c.dataset['search'] = fold([o.title, o.desc ?? '', o.keywords ?? ''].join(' '), true)
   if (o.when) syncers.push((p) => (c.hidden = !o.when!(p)))
   return c
 }
@@ -198,17 +217,7 @@ const sections: Section[] = [
         defaultFmCard(),
         winECard(),
         group(t('ピン留め')),
-        card({
-          title: t('Windows のクイック アクセスと共有する'),
-          desc: t(
-            'ピン留めをエクスプローラーのクイック アクセスと同じにします（ファイルを開く・保存するダイアログにも出ます）。並びと名前はエクスプローラーと同じで、変えるときはエクスプローラーで変えます。オフにすると、そのときのピン留めを Bipane だけのものとして残します'
-          ),
-          keywords: 'quick access pin pinned favorites explorer クイックアクセス お気に入り',
-          control: toggle(
-            (p) => p.shareQuickAccess,
-            (on) => update({ shareQuickAccess: on })
-          )
-        })
+        shareCard()
       )
     }
   },
@@ -393,7 +402,8 @@ const sections: Section[] = [
             (p) => p.checkboxes,
             (on) => update({ checkboxes: on })
           )
-        })
+        }),
+        backgroundCard()
       )
     }
   },
@@ -405,11 +415,18 @@ const sections: Section[] = [
       into.append(
         card({
           title: t('ごみ箱に移動する前に確認する'),
-          desc: t('完全に削除（Shift+Delete）するときは、この設定にかかわらず確認します'),
-          keywords: 'delete recycle confirm',
-          control: toggle(
+          desc: t(
+            '「エクスプローラーに合わせる」は、ごみ箱のプロパティの「削除の確認メッセージを表示する」に従います（Windows の既定は確認しません。消した後は「元に戻す」と Ctrl+Z で戻せます）。完全に削除（Shift+Delete）するときは、この設定にかかわらず確認します'
+          ),
+          keywords: 'delete recycle confirm explorer 削除 ゴミ箱',
+          control: select<Prefs['confirmTrash']>(
+            [
+              ['explorer', t('エクスプローラーに合わせる')],
+              ['always', t('確認する')],
+              ['never', t('確認しない')]
+            ],
             (p) => p.confirmTrash,
-            (on) => update({ confirmTrash: on })
+            (v) => update({ confirmTrash: v })
           )
         }),
         card({
@@ -450,6 +467,17 @@ const sections: Section[] = [
           control: toggle(
             (p) => p.macZipCleanup,
             (on) => update({ macZipCleanup: on })
+          )
+        }),
+        card({
+          title: t('書庫のスマート展開'),
+          desc: t(
+            '書庫の中身が 1 つのフォルダー（または 1 つのファイル）だけなら、書庫と同じ名前のフォルダーを作らずに、そのまま展開します（photos.zip が「photos」の中の「photos」にならない）。同じ名前の項目が既にあるときは、これまでどおりフォルダーの中に展開します'
+          ),
+          keywords: 'smart extract unzip archive folder double nested',
+          control: toggle(
+            (p) => p.smartExtract,
+            (on) => update({ smartExtract: on })
           )
         }),
         card({
@@ -514,6 +542,21 @@ const sections: Section[] = [
     icon: ICONS.features,
     build(into) {
       into.append(el('p', 's-lead', t('使わない機能はオフにすると、キー・メニュー・コマンドパレット・ナビゲーションから消えます。')))
+      // the key in the text is the user's own (ショートカット, further down, can move it — or take it off)
+      const keyNote = (p: Prefs | null, id: string, def: string): string => {
+        const k = p && id in p.keymap ? p.keymap[id] : def
+        return k ? t('（{key}）', { key: k }) : ''
+      }
+      const historyDesc = (p: Prefs | null): string =>
+        t(
+          'コピー・移動・削除などの操作を 60 日分記録し、アプリを閉じた後でも一覧から元に戻せます{key}。フォルダーごとに、削除してごみ箱にある項目も一覧できます。オフにすると以後は記録しません（記録した分は残り、オンに戻すと使えます。消すときはオフにする前に履歴の「履歴を消去」で）',
+          { key: keyNote(p, 'history', 'Ctrl+Shift+H') }
+        )
+      const compareDesc = (p: Prefs | null): string =>
+        t('2 画面で、左右のフォルダーの違い（片側だけ・新しい・古い・大きさ違い）に印を付け、違う項目だけを反対側へコピーできます{key}', {
+          key: keyNote(p, 'compare', 'Shift+F2')
+        })
+      const keyed: Partial<Record<FeatureKey, (p: Prefs | null) => string>> = { history: historyDesc, compare: compareDesc }
       const FEATURES: Record<FeatureKey, [string, string]> = {
         quickLook: [t('クイックルック'), t('Space で大きなプレビュー。オフにすると Space は項目の選択になります')],
         palette: [t('コマンドパレット'), t('操作・タブ・フォルダーを名前で探して実行')],
@@ -529,19 +572,19 @@ const sections: Section[] = [
         ],
         indexSearch: [t('Windows のインデックスで検索'), t('対象の場所はすぐに見つかり、ファイルの中身も検索できます。オフにすると毎回フォルダーをたどります')],
         thumbnails: [t('サムネイル'), t('中／大アイコンで、画像や動画の縮小版を表示します。オフにするとアイコンだけ')],
-        history: [
-          t('操作の履歴'),
-          t('コピー・移動・削除などの操作を 60 日分記録し、アプリを閉じた後でも一覧から元に戻せます（Ctrl+Shift+H）。フォルダーごとに、削除してごみ箱にある項目も一覧できます。オフにすると以後は記録しません（記録した分は残り、オンに戻すと使えます。消すときはオフにする前に履歴の「履歴を消去」で）')
-        ],
-        compare: [
-          t('フォルダーの比較'),
-          t('2 画面で、左右のフォルダーの違い（片側だけ・新しい・古い・大きさ違い）に印を付け、違う項目だけを反対側へコピーできます（Shift+F2）')
-        ]
+        history: [t('操作の履歴'), historyDesc(prefs)],
+        compare: [t('フォルダーの比較'), compareDesc(prefs)]
       }
       for (const k of FEATURE_KEYS) {
         const [title, desc] = FEATURES[k]
         const c = card({ title, desc, keywords: k, control: toggle((p) => p.features[k] !== false, (on) => setFeature(k, on)) })
         if (k === 'everything') c.querySelector('.s-card-text')!.append(everythingNote())
+        const live = keyed[k]
+        if (live)
+          syncers.push((p) => {
+            const d = c.querySelector('.s-card-desc')
+            if (d) d.textContent = live(p)
+          })
         into.append(c)
       }
     }
@@ -769,8 +812,9 @@ const BUILTIN_KEYS: Array<[string, () => string]> = [
   ['Ctrl+Shift+P', () => t('コマンドパレット')],
   ['Ctrl+Tab', () => t('次のタブ')],
   ['Ctrl+Shift+Tab', () => t('前のタブ')],
-  ['Ctrl+PageDown', () => t('次のタブ')],
-  ['Ctrl+PageUp', () => t('前のタブ')],
+  // (in the list they move the cursor a page, as Windows' lists do: the tabs then are Ctrl+Tab's)
+  ['Ctrl+PageDown', () => t('次のタブ（一覧ではカーソルを 1 ページ移動）')],
+  ['Ctrl+PageUp', () => t('前のタブ（一覧ではカーソルを 1 ページ移動）')],
   ...Array.from({ length: 9 }, (_, i): [string, () => string] => [`Ctrl+${i + 1}`, () => t('タブへ移動')]),
   ['Tab', () => t('もう一方のペインへ')],
   ['Alt+1', () => t('左のペインへ')],
@@ -785,8 +829,125 @@ const BUILTIN_KEYS: Array<[string, () => string]> = [
   ['Home', () => t('先頭の項目へ')],
   ['End', () => t('最後の項目へ')],
   ['PageUp', () => t('前のページへ')],
-  ['PageDown', () => t('次のページへ')]
+  ['PageDown', () => t('次のページへ')],
+  // the list's own keys besides (given to a command, they did nothing of theirs any more, unasked: R4)
+  ['Ctrl+Enter', () => t('反対側のペインで開く')],
+  ['Ctrl+Shift+Enter', () => t('新しいタブで開く')],
+  ['Ctrl+Alt+Enter', () => t('プロパティ')],
+  ['Ctrl+Space', () => t('選択の切り替え')],
+  ['Shift+F10', () => t('Windows 本来のメニュー')],
+  ['Alt+Home', () => t('ユーザー フォルダーへ')],
+  ['Alt+O', () => t('反対側のペインで同じフォルダーを開く')],
+  ['Ctrl+R', () => t('更新')],
+  ['Ctrl+D', () => t('ごみ箱へ')],
+  ...[1, 4, 7, 8].map((n): [string, () => string] => [`Ctrl+Shift+${n}`, () => t('表示方法の切り替え')])
 ]
+
+/** クイック アクセスと共有: its switch, and — when switching it on did not go through (Quick Access could not be read) —
+ *  a word under it where it was switched: the reason went to the main window only, and here the switch just went back
+ *  off (R4). */
+/**
+ * 背景の画像: a picture behind the lists and the home pages — picked with Windows' file picker (the main process copies
+ * it into the profile), how strongly it shows, how it fits. The lists show each change at once.
+ */
+function backgroundCard(): HTMLElement {
+  const pick = el('button', 's-button', t('画像を選ぶ…'))
+  const clear = el('button', 's-button', t('なし'))
+  const actions = el('div', 's-actions')
+  actions.append(pick, clear)
+  const note = el('div', 's-card-note', '')
+  pick.addEventListener('click', () => {
+    note.textContent = ''
+    void api.prefs.pickBackground().then(
+      (p) => {
+        if (p) update({ bgImage: p })
+      },
+      (err: unknown) => (note.textContent = t('この画像は使えません: {message}', { message: (err as Error).message }))
+    )
+  })
+  clear.addEventListener('click', () => update({ bgImage: '' }))
+  // the picture, small; its strength (5–100 %) and fit
+  const thumb = el('div', 's-bg-thumb')
+  thumb.setAttribute('aria-hidden', 'true')
+  const range = el('input', 's-range')
+  range.type = 'range'
+  range.min = '5'
+  range.max = '100'
+  range.step = '5'
+  range.setAttribute('aria-label', t('濃さ'))
+  const pct = el('span', 's-range-value')
+  range.addEventListener('input', () => {
+    pct.textContent = `${range.value}%`
+    update({ bgOpacity: Number(range.value) / 100 })
+  })
+  const strength = el('label', 's-bg-row')
+  strength.append(el('span', 's-bg-label', t('濃さ')), range, pct)
+  const fit = select<Prefs['bgFit']>(
+    [
+      ['cover', t('全体を覆う')],
+      ['contain', t('全体を収める')],
+      ['center', t('中央（元の大きさ）')],
+      ['tile', t('並べる')]
+    ],
+    (p) => p.bgFit,
+    (v) => update({ bgFit: v })
+  )
+  fit.setAttribute('aria-label', t('合わせ方'))
+  const fitting = el('label', 's-bg-row')
+  fitting.append(el('span', 's-bg-label', t('合わせ方')), fit)
+  const body = el('div', 's-bg-body')
+  const rows = el('div', 's-bg-rows')
+  rows.append(strength, fitting)
+  body.append(thumb, rows)
+  syncers.push((p) => {
+    const on = !!p.bgImage
+    thumb.style.backgroundImage = on ? `url("${fileUrl(p.bgImage)}")` : ''
+    body.hidden = !on
+    clear.disabled = !on
+    range.value = String(Math.round(p.bgOpacity * 100))
+    pct.textContent = `${range.value}%`
+  })
+  const c = card({
+    title: t('背景の画像'),
+    desc: t('一覧とホームの後ろに、好きな画像を薄く敷きます。選んだ画像はアプリの中に写して使います（元の画像を動かしても消えません）'),
+    keywords: 'background image wallpaper picture theme skin 着せ替え 壁紙 背景',
+    control: actions,
+    body
+  })
+  c.append(note)
+  return c
+}
+
+function shareCard(): HTMLElement {
+  let askedAt = 0
+  const note = el('div', 's-card-status', '')
+  note.hidden = true
+  const c = card({
+    title: t('Windows のクイック アクセスと共有する'),
+    desc: t(
+      'ピン留めをエクスプローラーのクイック アクセスと同じにします（ファイルを開く・保存するダイアログにも出ます）。並びと名前はエクスプローラーと同じで、変えるときはエクスプローラーで変えます。オフにすると、そのときのピン留めを Bipane だけのものとして残します'
+    ),
+    keywords: 'quick access pin pinned favorites explorer クイックアクセス お気に入り',
+    control: toggle(
+      (p) => p.shareQuickAccess,
+      (on) => {
+        askedAt = on ? Date.now() : 0
+        note.hidden = true
+        update({ shareQuickAccess: on })
+      }
+    )
+  })
+  // (this page shows the switch on at once, before the main window has tried: only a later "off" is the answer)
+  syncers.push((p) => {
+    if (p.shareQuickAccess) note.hidden = true
+    else if (askedAt && Date.now() - askedAt < 30_000) {
+      note.textContent = t('共有できませんでした。理由はメインのウィンドウに表示しています')
+      note.hidden = false
+    }
+  })
+  c.append(note)
+  return c
+}
 
 /** Whether Everything is there: asked when the page is built and whenever this window comes back to the front (it
  *  may have been started meanwhile). */
@@ -830,15 +991,19 @@ function buildShortcuts(into: HTMLElement): void {
   for (const cmd of cmds) {
     const label = cmd.label ?? t(cmd.key)
     const row = el('div', 's-key-row')
-    row.dataset['search'] = `${label} ${cmd.id}`.toLowerCase()
+    row.dataset['search'] = fold(`${label} ${cmd.id}`, true)
     const name = el('div', 's-key-name', label)
     const chip = el('kbd', 's-key-chip')
     const change = el('button', 's-button small', t('変更'))
+    // (each row's buttons say which command they are for: read out, they were all just 変更)
+    change.setAttribute('aria-label', `${t('変更')}: ${label}`)
     const clear = el('button', 's-icon-button', '')
     clear.title = t('キーを外す')
+    clear.setAttribute('aria-label', `${t('キーを外す')}: ${label}`)
     clear.append(icon('M4 4l8 8M12 4l-8 8', 12))
     const reset = el('button', 's-icon-button', '')
     reset.title = t('既定に戻す')
+    reset.setAttribute('aria-label', `${t('既定に戻す')}: ${label}`)
     reset.append(icon('M3 8a5 5 0 1 0 1.5-3.6M3 2.5v2.5h2.5', 14))
     row.append(name, chip, change, clear, reset)
     table.append(row)
@@ -964,7 +1129,7 @@ function buildAbout(into: HTMLElement): void {
   const ver = el('div', 's-card-desc', '')
   text.append(ver, el('div', 's-card-desc', t('Windows のための、タブと 2 画面のファイラー')), el('div', 's-card-desc', COPYRIGHT))
   hero.append(brand, text)
-  hero.dataset['search'] = 'explore me version バージョン'
+  hero.dataset['search'] = fold('bipane explore me version バージョン', true)
   void api.app.version().then((v) => (ver.textContent = t('バージョン {version}', { version: v })))
 
   const status = el('div', 's-card-note', '')
@@ -983,6 +1148,18 @@ function buildAbout(into: HTMLElement): void {
       (on) => update({ autoUpdate: on }),
       () => unavailable
     )
+  })
+  const notesBtn = el('button', 's-button', t('この版の新しい点'))
+  notesBtn.addEventListener('click', () => void showNotes())
+  const whatsNew = card({
+    title: t('更新後に新しい点を表示する'),
+    desc: t('更新した後の最初の起動で、その版で変わったことを 1 回だけお知らせします'),
+    keywords: 'whats new release notes changelog update',
+    control: toggle(
+      (p) => p.whatsNew,
+      (on) => update({ whatsNew: on })
+    ),
+    body: notesBtn
   })
   updates.append(status)
   let unavailable = false
@@ -1009,7 +1186,7 @@ function buildAbout(into: HTMLElement): void {
     keywords: 'license terms eula 利用規約',
     control: buttons
   })
-  into.append(hero, updates, auto, license)
+  into.append(hero, updates, auto, whatsNew, license)
 }
 
 /** A long text (the terms, the notices) in a dialog that scrolls. */
@@ -1070,7 +1247,8 @@ function show(id: string): void {
 /** Search: every page at once, only the cards (and shortcut rows) that match, each under its page's title. */
 function runSearch(): void {
   stopRecording?.()
-  const q = search.value.trim().toLowerCase()
+  // (hiragana and katakana, full and half width alike — ゴミ箱 finds ごみ箱 — whatever the list's own setting: R4)
+  const q = fold(search.value.trim(), true)
   if (!q) return show(current)
   content.classList.add('searching')
   for (const item of navItems.values()) item.classList.remove('on')
@@ -1078,7 +1256,7 @@ function runSearch(): void {
   for (const page of pages.values()) {
     let hits = 0
     for (const c of page.querySelectorAll<HTMLElement>('[data-search]')) {
-      const hit = c.dataset['search']!.includes(q) || (page.querySelector('.s-title')?.textContent ?? '').toLowerCase().includes(q)
+      const hit = c.dataset['search']!.includes(q) || fold(page.querySelector('.s-title')?.textContent ?? '', true).includes(q)
       c.classList.toggle('miss', !hit)
       if (hit) hits++
     }

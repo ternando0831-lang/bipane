@@ -324,7 +324,17 @@ export async function isFixedDrive(p: string): Promise<boolean> {
   if (!m) return false
   const root = m[1].toUpperCase() + ':\\'
   if (!driveTypes.has(root)) await listDrives().catch(() => undefined)
-  return driveTypes.get(root) === 3
+  if (driveTypes.get(root) !== 3) return false
+  // the volume the path is on, asked of itself: a USB stick mounted into a folder on C: has no recycle bin, whatever
+  // C: is — what "goes to the bin" there was deleted for good, without a word (R4)
+  if (!host.available()) return true
+  try {
+    const dir = p.endsWith('\\') ? p : p + '\\'
+    // (the answer is the number itself)
+    return Number(await host.call<number>('volumeType', { path: dir }, 5000)) === 3
+  } catch {
+    return false
+  }
 }
 
 /** A drive came or went (WM_DEVICECHANGE): the next listing asks Windows again. */

@@ -37,6 +37,7 @@ const api: ExploreApi = {
     createFile: (p) => invoke('fs:createFile', p),
     rename: (a, b) => invoke('fs:rename', a, b),
     trash: (ps) => invoke('fs:trash', ps),
+    hasRecycleBin: (p) => invoke('fs:hasRecycleBin', p),
     restoreTrash: (items) => invoke('fs:restoreTrash', items),
     trashList: (folder, max) => invoke('fs:trashList', folder, max),
     remove: (ps) => invoke('fs:remove', ps),
@@ -111,6 +112,7 @@ const api: ExploreApi = {
     hasMica: () => invoke('win:hasMica'),
     hideExtensions: () => invoke('win:hideExtensions'),
     compColor: () => invoke('win:compColor'),
+    confirmRecycle: () => invoke('win:confirmRecycle'),
     onMica: on<boolean>('win:mica'),
     accent: () => invoke('win:accent'),
     onAccent: on<string>('win:accent')
@@ -119,6 +121,7 @@ const api: ExploreApi = {
     create: (req) => invoke('archive:create', req),
     list: (z) => invoke('archive:list', z),
     unzip: (req) => invoke('archive:unzip', req),
+    lift: (folder) => invoke('archive:lift', folder),
     unlock: (file, password) => invoke('archive:unlock', file, password),
     passwordNeeded: (paths) => invoke('archive:passwordNeeded', paths),
     setOptions: (opts) => ipcRenderer.send('archive:setOptions', opts),
@@ -160,7 +163,8 @@ const api: ExploreApi = {
     set: (patch) => ipcRenderer.send('prefs:set', patch),
     openWindow: (section) => ipcRenderer.send('prefs:openWindow', section ?? ''),
     onSection: on<string>('prefs:section'),
-    pickFolder: () => invoke('prefs:pickFolder')
+    pickFolder: () => invoke('prefs:pickFolder'),
+    pickBackground: () => invoke('prefs:pickBackground')
   },
   pathsFromFiles: (files) => {
     const out: string[] = []

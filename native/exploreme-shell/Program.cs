@@ -263,6 +263,8 @@ namespace ShellHost {
         case "typeNames": OnPool(id, delegate { return Listing.TypeNames(a.Strs("exts")); }); break;
         case "drives": OnPool(id, delegate { return Drives.List(); }); break;
         case "volumeFs": OnPool(id, delegate { return Drives.VolumeFs(a.Str("path")); }); break;
+        case "volumeType": OnPool(id, delegate { return Drives.VolumeType(a.Str("path")); }); break;
+        case "confirmRecycle": OnPool(id, delegate { return ShellOps.ConfirmRecycle(); }); break;
         case "icon": Thumbs.Icon(id, a); break;
         case "thumb": Thumbs.Enqueue(id, a, "thumb"); break;
         case "image": Thumbs.Enqueue(id, a, "image"); break;

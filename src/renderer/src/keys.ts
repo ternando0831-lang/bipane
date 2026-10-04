@@ -1,6 +1,7 @@
 // Keyboard shortcuts as text ("Ctrl+Shift+N", "Alt+←", "F2") and the user's own assignments (設定 → ショートカット).
 // The commands and their default keys are commands.ts' list; a command id in `settings.keymap` has its key replaced
 // ('' = none). main.ts runs those ahead of the built-in handlers.
+import { t } from '@shared/i18n'
 import { settings } from './state'
 
 const NAMED: Record<string, string> = {
@@ -54,6 +55,12 @@ export function assignable(combo: string): boolean {
 export function keyLabel(id: string, fallback = ''): string {
   const own = settings.keymap[id]
   return own === undefined ? fallback : own
+}
+
+/** "（Ctrl+Shift+D）" for a sentence that names a key: the user's own key, or nothing when they took it off. */
+export function keyNote(id: string, fallback: string): string {
+  const k = keyLabel(id, fallback)
+  return k ? t('（{key}）', { key: k }) : ''
 }
 
 /** A tooltip with its key: "コピー  Ctrl+C", or the name alone when the command has no key (設定 took it off). */

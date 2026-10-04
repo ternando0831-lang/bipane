@@ -50,6 +50,12 @@
   --scrim: rgba(0, 0, 0, 0.3);
   --danger: #c42b1c;
   --danger-soft: rgba(196, 43, 28, 0.08);
+  /* a button that destroys (完全に削除, 上書き): the same red in both themes, white on it */
+  --danger-fill: #c42b1c;
+  --on-danger: #ffffff;
+  /* OneDrive's marks: online-only (the cloud), on this device / always kept (the check) */
+  --cloud-online: #3b82f6;
+  --cloud-local: #16a34a;
   --ok: #0f7b0f;
   /* Windows 11's caution color (フォルダーの比較: older) */
   --caution: #9d5d00;
@@ -116,6 +122,8 @@
   --scrim: rgba(0, 0, 0, 0.45);
   --danger: #ff99a4;
   --danger-soft: rgba(255, 153, 164, 0.1);
+  --cloud-online: #7ab4ff;
+  --cloud-local: #6ccb5f;
   --ok: #6ccb5f;
   --caution: #fce100;
   --bar-track: rgba(255, 255, 255, 0.14);
@@ -154,6 +162,15 @@ button:disabled {
 :focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 1px;
+}
+/* inside boxes that clip their content (the command bar is as tall as its buttons; a dialog's body and the history
+   panel scroll): the ring drawn inside the control, or its edges were cut off (R4) */
+.cmdbar :focus-visible,
+.dialog-body :focus-visible,
+.hist-head :focus-visible,
+.hist-list :focus-visible,
+.hist-foot :focus-visible {
+  outline-offset: -2px;
 }
 svg {
   fill: none;
@@ -1164,6 +1181,19 @@ body.resizing * {
   padding: 2px 0 8px;
   background: var(--surface);
 }
+/* 背景の画像 (設定 → 一覧の見た目): the picture under a veil of the list's own color — the setting's strength is how
+   thin the veil is. It stays where it is while the list scrolls (a scroll box's own background does not move with
+   its content), and the frame (tabs, address, navigation, status) keeps its plain colors */
+html.has-bg .list,
+html.has-bg .home {
+  background-color: var(--surface);
+  background-image:
+    linear-gradient(color-mix(in srgb, var(--surface) var(--bg-veil), transparent), color-mix(in srgb, var(--surface) var(--bg-veil), transparent)),
+    var(--bg-image);
+  background-size: auto, var(--bg-size);
+  background-repeat: no-repeat, var(--bg-repeat);
+  background-position: center, var(--bg-position);
+}
 .list.drop-here {
   box-shadow: inset 0 0 0 2px var(--accent-soft);
 }
@@ -1245,6 +1275,24 @@ body.resizing * {
   font-size: 12px;
   word-break: break-all;
   user-select: text;
+}
+/* 照合: the value pasted, and whether it is the same */
+.input.hash-expected {
+  margin-top: 10px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.hash-verdict {
+  min-height: 18px;
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.hash-verdict.ok {
+  color: var(--ok);
+}
+.hash-verdict.bad {
+  color: var(--danger);
 }
 /* a Markdown picture left in the cloud (not downloaded for a preview) */
 .md-img-cloud {
@@ -1368,6 +1416,9 @@ body.resizing * {
   border-color: var(--button-line);
   color: var(--ink);
   font-weight: 600;
+  /* the page on show, at a glance: an accent bar under it (as the navigation pane marks its place) — the fill alone was
+     the body's own color (R4) */
+  box-shadow: inset 0 -3px 0 -1px var(--accent);
 }
 .hist-tab:disabled {
   opacity: 0.45;
@@ -1400,6 +1451,19 @@ body.resizing * {
 }
 .hist-row:hover {
   background: var(--row-hover);
+}
+/* このフォルダーで削除した項目: a tick in front, for まとめて元に戻す */
+.hist-row.pickable {
+  grid-template-columns: 16px 16px minmax(0, 1fr) auto auto;
+}
+.hist-pick {
+  margin: 0;
+  accent-color: var(--accent-fill);
+}
+.hist-foot .btn.hist-restore {
+  flex: none;
+  height: 28px;
+  margin-left: auto;
 }
 .hist-icon {
   color: var(--ink-2);
@@ -1799,6 +1863,18 @@ body.resizing * {
 }
 .list-empty.error {
   color: var(--danger);
+  align-content: start;
+  row-gap: 12px;
+}
+/* a folder that could not be read: 再試行, and for a refusal エクスプローラーで開く */
+.list-empty-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+.list-empty-actions .btn {
+  flex: none;
+  pointer-events: auto;
 }
 /* an archive whose names are encrypted: not an error, a door — its password opens it */
 .list-empty.error.locked {
@@ -1808,6 +1884,20 @@ body.resizing * {
 }
 .list-empty.locked .btn {
   pointer-events: auto;
+}
+/* a filter that found nothing: why (a condition not read), and the way on (サブフォルダーも検索) */
+.list-empty.nomatch {
+  align-content: start;
+  row-gap: 12px;
+}
+.list-empty.nomatch .btn {
+  pointer-events: auto;
+}
+.list-empty-note {
+  max-width: 420px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--ink-4);
 }
 /* その他の形式で圧縮 (pack-dialog.ts): the name with the format's extension after it */
 .pk-name {
@@ -1906,6 +1996,35 @@ body.resizing * {
 .hgreet-sub {
   margin-top: 2px;
   color: var(--ink-3);
+}
+/* 前回のタブ: the last session's tabs, to bring back */
+.hlast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 720px;
+  margin: 14px 0 0;
+  padding: 6px 6px 6px 12px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  box-shadow: 0 0 0 1px var(--line);
+  color: var(--ink-2);
+}
+.hlast > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--ink-3);
+}
+.hlast-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.btn.hlast-btn {
+  flex: none;
 }
 .hsec {
   margin-top: 20px;
@@ -2012,7 +2131,7 @@ body.resizing * {
 }
 .menu {
   position: fixed;
-  z-index: 100;
+  z-index: 240;
   min-width: 220px;
   max-width: 420px;
   max-height: calc(100vh - 16px);
@@ -2204,6 +2323,74 @@ body.resizing * {
   max-height: 160px;
   overflow: auto;
 }
+/* コピー先… / 移動先…: a box to narrow or type a path, the places under their headings */
+.dialog.dest-picker {
+  width: min(520px, calc(100vw - 48px));
+}
+.dp-input {
+  margin-top: 4px;
+}
+.dp-list {
+  height: min(340px, 50vh);
+  margin-top: 8px;
+  overflow: auto;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px var(--line);
+  padding: 4px;
+}
+.dp-group {
+  padding: 8px 8px 2px;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 600;
+}
+.dp-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: default;
+}
+.dp-row:hover {
+  background: var(--row-hover);
+}
+.dp-row.on {
+  background: var(--accent-soft);
+}
+.dp-text {
+  min-width: 0;
+}
+.dp-name,
+.dp-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dp-path {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.dp-empty {
+  padding: 24px 0;
+  color: var(--ink-3);
+  text-align: center;
+}
+/* 新しい点: each version's list in full (the dialog scrolls as a whole) */
+.whatsnew-version {
+  font-weight: 600;
+}
+.whatsnew-version:not(:first-child) {
+  margin-top: 16px;
+}
+.dialog-list.whatsnew-list {
+  max-height: none;
+  overflow: visible;
+  color: var(--ink);
+}
+.whatsnew-list li + li {
+  margin-top: 6px;
+}
 .input {
   width: 100%;
   height: 32px;
@@ -2246,9 +2433,15 @@ body.resizing * {
   background: color-mix(in srgb, var(--accent-fill) 90%, var(--surface));
 }
 .btn.danger {
-  background: #c42b1c;
+  background: var(--danger-fill);
   border-color: transparent;
-  color: #fff;
+  color: var(--on-danger);
+}
+/* a danger button stays red under the pointer: .btn.primary:hover (more specific than .btn.danger) turned it to the
+   accent color — in dark mode white on a pale blue — just before it was pressed (R4) */
+.btn.danger:hover,
+.btn.primary.danger:hover {
+  background: color-mix(in srgb, var(--danger-fill) 88%, var(--surface));
 }
 .btn:disabled {
   opacity: 0.45;
@@ -2425,7 +2618,7 @@ body.resizing * {
   position: fixed;
   right: 16px;
   bottom: 16px;
-  z-index: 150;
+  z-index: 235;
   display: flex;
   flex-direction: column-reverse;
   gap: 8px;
@@ -2519,13 +2712,17 @@ body.resizing * {
   gap: 12px;
   padding: 10px 10px 10px 14px;
 }
+/* up to two lines: a long name first ("{name} をごみ箱に移動しました", "…（検証済み）") lost what was done and the 検証済み
+   at one line's end (R4) — the button keeps its place beside it */
 .toast.undo .toast-label {
   flex: 1;
   min-width: 0;
   color: var(--ink);
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 /* ---------- preview (details pane) ---------- */
@@ -2843,6 +3040,7 @@ body.resizing * {
   outline: none;
 }
 .ql-box {
+  position: relative; /* (the tips line sits over the stage) */
   width: min(1100px, calc(100vw - 96px));
   height: calc(100vh - 96px);
   display: flex;
@@ -2903,6 +3101,103 @@ body.resizing * {
 }
 .ql-btn:active {
   background: var(--press);
+}
+.ql-btn svg {
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ql-btn[hidden],
+.ql-cull[hidden] {
+  display: none;
+}
+/* 写真の選別 as buttons: the seven カラーラベル (the item's own one ringed) and ごみ箱へ */
+.ql-cull {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: 0 6px;
+  margin: 0 4px;
+  border-left: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+}
+.ql-btn.ql-dot {
+  min-width: 26px;
+  width: 26px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+.ql-dot .lbl {
+  width: 12px;
+  height: 12px;
+  margin: 0;
+}
+.ql-dot[aria-pressed='true'] .lbl {
+  box-shadow: 0 0 0 2px var(--surface-2), 0 0 0 3.5px var(--sw);
+}
+.ql-btn.ql-bin {
+  padding: 0;
+  display: grid;
+  place-items: center;
+  margin-left: 4px;
+}
+.ql-btn.ql-zoom {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.ql-btn.ql-zoom[aria-pressed='true'] {
+  background: var(--accent-soft);
+}
+/* the keys of 写真の選別, told once: under the bar, fading out */
+.ql-tips {
+  position: absolute;
+  left: 50%;
+  top: 56px;
+  translate: -50% 0;
+  z-index: 1;
+  max-width: calc(100% - 32px);
+  padding: 6px 12px;
+  border-radius: 4px;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--line), 0 4px 12px rgba(0, 0, 0, 0.18);
+  color: var(--ink-2);
+  font-size: 12px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 260ms var(--ease);
+}
+.ql-tips.on {
+  opacity: 1;
+}
+/* 等倍: a picture is clicked into its own size; then the stage scrolls over it, dragged with the pointer */
+.ql-preview .pv-stage > .pv-image:not(.pv-placeholder) {
+  cursor: zoom-in;
+}
+.ql-preview .pv-stage.ql-zoomed {
+  display: flex;
+  padding: 0;
+  overflow: auto;
+  cursor: grab;
+}
+.ql-preview .pv-stage.ql-zoomed.ql-panning {
+  cursor: grabbing;
+}
+.ql-preview .pv-stage.ql-zoomed > .pv-image {
+  flex: none;
+  /* (auto margins center it while it is smaller than the stage, and give way to scrolling when it is bigger) */
+  margin: auto;
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+  box-shadow: none;
+  cursor: inherit;
+}
+.ql-preview .pv-image.ql-loading {
+  cursor: progress;
 }
 .ql-preview {
   flex: 1;
@@ -3076,6 +3371,12 @@ body.resizing * {
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: 2px 16px;
   padding: 8px 16px;
+}
+/* クイックルック: a folder is its icon (its items are the preview pane's) */
+.pv-folder-icon.icon {
+  width: 128px;
+  height: 128px;
+  animation: fade var(--t) var(--ease);
 }
 
 /* ---------- the viewers for more file types (viewers/*.ts) ---------- */
@@ -3476,6 +3777,10 @@ body.resizing * {
   margin: 0;
   background: var(--surface);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cmp-ink) 55%, transparent);
+  /* within the picture: a longer word ("Spelled differently") ran over the next cell (R4) */
+  max-width: calc(100% - 4px);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .sb-compare {
   margin-left: 12px;
@@ -3638,12 +3943,12 @@ body.resizing * {
   place-items: center;
   margin-left: 6px;
   vertical-align: middle;
-  color: #3b82f6;
+  color: var(--cloud-online);
   flex-shrink: 0;
 }
 .cloud.c2,
 .cloud.c3 {
-  color: #16a34a;
+  color: var(--cloud-local);
 }
 .cloud.c3 svg path {
   fill: currentColor;
@@ -3788,8 +4093,8 @@ body.resizing * {
   animation: tab-out 220ms var(--ease) forwards;
   pointer-events: none;
 }
-/* the navigation pane's current place: its bar grows in */
-.side-item.current::before {
+/* the navigation pane's current place: its bar grows in when the place changes (sidebar.ts setCurrent) */
+.side-item.current.just-current::before {
   animation: grow-y 250ms var(--ease);
 }
 
@@ -3802,12 +4107,24 @@ body.resizing * {
   body {
     background: Canvas;
   }
+  /* 背景の画像: none here (the theme's colors are the point of the mode) */
+  html.has-bg .list,
+  html.has-bg .home {
+    background-image: none;
+  }
   /* a カラーラベル is its color: keep it (with a ring in the text color so it shows on any background) */
   .menu-swatch,
   .side-swatch::before,
-  .row .lbl {
+  .row .lbl,
+  .ql-bar .lbl {
     forced-color-adjust: none;
     box-shadow: 0 0 0 1px CanvasText;
+  }
+  /* クイックルック: the item's own label among the seven, and 等倍 on */
+  .ql-dot[aria-pressed='true'],
+  .ql-zoom[aria-pressed='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
   .row.selected,
   .pane:not(.active) .row.selected,
@@ -3849,9 +4166,13 @@ body.resizing * {
     border: 1px solid Highlight;
   }
   .menu-item.hover,
-  .pal-item.sel {
+  .pal-item.sel,
+  .dp-row.on {
     forced-color-adjust: none;
     background: Highlight;
+    color: HighlightText;
+  }
+  .dp-row.on .dp-path {
     color: HighlightText;
   }
   .flyout,
@@ -3899,5 +4220,31 @@ body.resizing * {
   .side-bar.warn > div,
   .hbar.warn > div {
     background: Mark;
+  }
+  /* marks inside a selected row: the row keeps its own colors (forced-color-adjust: none) and they went with it — the
+     author's yellow and green on the theme's Highlight, unreadable (R4). In the row's text color, with a ring */
+  .row.selected .cmp,
+  .row.selected .parked,
+  .row.selected .cloud {
+    color: HighlightText;
+    background: none;
+    box-shadow: 0 0 0 1px HighlightText;
+  }
+  .row.selected.compressed .name,
+  .row.selected.encrypted .name {
+    color: HighlightText;
+  }
+  /* states shown by a background alone (フォルダーの比較 on in the command bar, the keyboard on the menu's top row) */
+  .cmd.on,
+  .menu-iconbtn.hover {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .menu-item.disabled {
+    color: GrayText;
+  }
+  /* a link-like button: underlined, as a link is */
+  .btn-link {
+    text-decoration: underline;
   }
 }

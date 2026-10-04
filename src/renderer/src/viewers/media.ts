@@ -117,7 +117,12 @@ export async function wicImage(ctx: ViewCtx): Promise<void> {
   img.src = r.url
   img.classList.remove('pv-placeholder')
   if (!img.isConnected) ctx.stage.append(img)
-  if (r.w && r.h) ctx.row(t('寸法'), `${r.w} × ${r.h}`, 'System.Image.Dimensions')
+  if (r.w && r.h) {
+    ctx.row(t('寸法'), `${r.w} × ${r.h}`, 'System.Image.Dimensions')
+    // its own size (decoded to fit, it is smaller): クイックルックの等倍 shows it at this size
+    img.dataset['w'] = String(r.w)
+    img.dataset['h'] = String(r.h)
+  }
   if (r.frames && r.frames > 1) ctx.row(t('ページ'), t('{n} ページ（1 ページ目を表示）', { n: r.frames }))
   // the pictures either side of it in the list, for the next arrow key (after this one: they never hold it up)
   for (const n of ctx.neighbors())

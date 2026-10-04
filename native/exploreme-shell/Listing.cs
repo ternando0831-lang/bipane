@@ -249,5 +249,13 @@ namespace ShellHost {
       if (!Win.GetVolumeInformationW(root.ToString(), nb, nb.Capacity, out serial, out maxc, out flags, fb, fb.Capacity)) return J.Q("");
       return J.Q(fb.ToString());
     }
+
+    /// <summary>GetDriveType of the volume <paramref name="path"/> is on (3 = fixed: it has a recycle bin), asked of the
+    /// volume itself: a USB stick mounted into a folder on C: is removable, not C:'s type. 0 when it cannot be told.</summary>
+    public static string VolumeType(string path) {
+      var root = new StringBuilder(1024);
+      if (!Win.GetVolumePathNameW(path, root, (uint)root.Capacity)) return "0";
+      return Win.GetDriveTypeW(root.ToString()).ToString();
+    }
   }
 }

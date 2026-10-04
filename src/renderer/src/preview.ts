@@ -69,6 +69,9 @@ export class Preview {
   onReveal: ((path: string) => void) | null = null
   /** the items next to the one on show (decoded ahead: the next arrow key finds them ready) */
   neighbors: ((e: Entry) => Entry[]) | null = null
+  /** a folder shows its first items (the preview pane); クイックルック turns it off: Space is for looking at files, and a
+   *  folder there shows its icon and what is known about it, as PowerToys Peek does (the user's choice, 2026-10-04) */
+  folderContents = true
 
   constructor(private root: HTMLElement) {
     root.append(this.head, this.stage, this.meta)
@@ -478,7 +481,35 @@ export class Preview {
   }
 
   private showFolder(e: Entry, my: number, rows: HTMLElement, addRow: (k: string, v: string) => void): void {
-    // a look inside: its first items (the listing reads names only — nothing is downloaded or opened)
+    if (this.folderContents) this.folderItems(e, my, addRow)
+    else {
+      const icon = iconEl(e, 128)
+      icon.classList.add('pv-folder-icon')
+      this.stage.append(icon)
+    }
+    // size on demand: counting a big tree costs time, so it is a button until asked
+    const s = folderSize(e.path)
+    this.sizeCell = el('div', 'pv-v')
+    if (s)
+      this.sizeCell.textContent = t('{size}{ellipsis}（ファイル {files}、フォルダー {dirs}）', {
+        size: formatSize(s.bytes),
+        ellipsis: s.done ? '' : '…',
+        files: s.files.toLocaleString(),
+        dirs: s.dirs.toLocaleString()
+      })
+    else {
+      this.sizeCell.append(
+        button(t('計算する'), () => {
+          requestSize(e.path, true)
+          this.sizeCell.textContent = t('計算中…')
+        })
+      )
+    }
+    rows.append(el('div', 'pv-k', t('サイズ')), this.sizeCell)
+  }
+
+  /** A look inside the folder: its first items (the listing reads names only — nothing is downloaded or opened). */
+  private folderItems(e: Entry, my: number, addRow: (k: string, v: string) => void): void {
     const inside = el('div', 'pv-folder')
     this.stage.append(inside)
     void api.fs.list(e.path).then((r) => {
@@ -499,25 +530,6 @@ export class Preview {
       if (items.length > SHOW) inside.append(el('div', 'pv-more', t('…他 {n} 件', { n: (items.length - SHOW).toLocaleString() })))
       addRow(t('項目'), t('{n} 個の項目', { n: items.length.toLocaleString() }))
     })
-    // size on demand: counting a big tree costs time, so it is a button until asked
-    const s = folderSize(e.path)
-    this.sizeCell = el('div', 'pv-v')
-    if (s)
-      this.sizeCell.textContent = t('{size}{ellipsis}（ファイル {files}、フォルダー {dirs}）', {
-        size: formatSize(s.bytes),
-        ellipsis: s.done ? '' : '…',
-        files: s.files.toLocaleString(),
-        dirs: s.dirs.toLocaleString()
-      })
-    else {
-      this.sizeCell.append(
-        button(t('計算する'), () => {
-          requestSize(e.path, true)
-          this.sizeCell.textContent = t('計算中…')
-        })
-      )
-    }
-    rows.append(el('div', 'pv-k', t('サイズ')), this.sizeCell)
   }
 
   /** Online-only files the user chose to open here anyway (this session). */

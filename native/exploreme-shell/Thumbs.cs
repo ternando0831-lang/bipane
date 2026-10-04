@@ -19,6 +19,24 @@ namespace ShellHost {
     static readonly object gate = new object();
     /// <summary>shell thumbnails and pictures decoded for the preview (both read and decode files)</summary>
     static readonly List<Job> thumbQueue = new List<Job>();
+    /// <summary>
+    /// folders' pictures (the folder with a look inside: Windows reads into the folder and makes a picture of what it
+    /// finds, as costly as a file's thumbnail). The thumbnail workers take one only when no thumbnail or preview picture
+    /// is waiting, and never all of them at once: asked along with the files on screen they made the files' thumbnails
+    /// come about 0.2 s later on a first view and twice as late from the cache (measured 2026-09-29). Oldest first: only
+    /// the rows on screen are left in it (the page drops the others), and the top ones were asked for first — newest
+    /// first, one at a time, a screen of slow folders filled from the bottom and the top rows ran into the main
+    /// process's 30 s limit (R4 review)
+    /// </summary>
+    static readonly List<Job> folderQueue = new List<Job>();
+    /// <summary>the workers making a folder's picture now; the watchdog takes out one it replaces</summary>
+    static readonly HashSet<Thread> folderWorkers = new HashSet<Thread>();
+    /// <summary>when the last thumbnail or folder picture was asked for (ms on a clock that only goes forward): a folder's
+    /// picture waits until the asking has paused this long, since a screen asks for its folders (at the top) just
+    /// before its files</summary>
+    static long lastAsk;
+    static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+    const int FolderGraceMs = 50;
     /// <summary>the preview's details (property handlers): their own worker so they never wait behind a screen of
     /// thumbnails, and a stuck handler is replaced by the watchdog like any other</summary>
     static readonly List<Job> infoQueue = new List<Job>();
@@ -72,6 +90,10 @@ namespace ShellHost {
         lock (gate) {
           foreach (var kv in busySince) if ((DateTime.UtcNow - kv.Value).TotalSeconds > 20) stuck.Add(kv.Key);
           foreach (var t in stuck) busySince.Remove(t);
+          // a folder stuck in its picture must not keep the other folders waiting
+          bool freed = false;
+          foreach (var t in stuck) freed |= folderWorkers.Remove(t);
+          if (freed) Monitor.PulseAll(gate);
         }
         foreach (var t in stuck) {
           Program.Log("worker stuck, replacing " + t.Name);
@@ -86,14 +108,18 @@ namespace ShellHost {
     }
 
     /// <summary>
-    /// `op`: "thumb" / "image" go to the thumbnail workers, "details" to the info worker, "fileInfo" / "certs" to the
-    /// inspect worker. `key` (optional) is what thumbCancel names to drop the request.
+    /// `op`: "thumb" / "image" go to the thumbnail workers ("thumb" with `folder`: behind them, see folderQueue),
+    /// "details" to the info worker, "fileInfo" / "certs" to the inspect worker. `key` (optional) is what thumbCancel
+    /// names to drop the request.
     /// </summary>
     public static void Enqueue(long id, Args a, string op) {
       var j = new Job { Id = id, Key = a.StrOr("key", ""), Path = a.Str("path"), Px = a.Int("px", 96), CacheOnly = a.Bool("cacheOnly"), Op = op, Queued = DateTime.UtcNow };
       lock (gate) {
         cancelled.Remove(j.Key);
-        (op == "details" ? infoQueue : op == "fileInfo" || op == "certs" ? inspectQueue : thumbQueue).Add(j);
+        var q = op == "details" ? infoQueue : op == "fileInfo" || op == "certs" ? inspectQueue :
+          op == "thumb" && a.Bool("folder") ? folderQueue : thumbQueue;
+        q.Add(j);
+        if (q == thumbQueue || q == folderQueue) lastAsk = clock.ElapsedMilliseconds;
         Monitor.PulseAll(gate);
       }
     }
@@ -107,7 +133,7 @@ namespace ShellHost {
       lock (gate) {
         var want = new HashSet<string>(keys);
         // answer queued ones right away so the main process does not keep them pending
-        foreach (var q in new[] { thumbQueue, infoQueue, inspectQueue }) {
+        foreach (var q in new[] { thumbQueue, folderQueue, infoQueue, inspectQueue }) {
           for (int i = q.Count - 1; i >= 0; i--) {
             if (want.Contains(q[i].Key)) {
               Program.Reply(q[i].Id, "{\"cancelled\":true}");
@@ -126,9 +152,26 @@ namespace ShellHost {
         lock (gate) {
           var q = kind == Kind.Thumb ? thumbQueue : kind == Kind.Info ? infoQueue : kind == Kind.Inspect ? inspectQueue :
             kind == Kind.Icon ? iconQueue : fileIconQueue;
-          while (q.Count == 0) Monitor.Wait(gate);
-          // newest first: while scrolling, the rows on screen are the ones asked for last
-          int idx = icons ? 0 : q.Count - 1;
+          if (kind == Kind.Thumb) {
+            // thumbnails and the preview's pictures first; a folder's picture when none of those waits, a worker is
+            // left for the next file (scrolling on) and the asking has paused (the files of the same screen come right
+            // after)
+            while (thumbQueue.Count == 0) {
+              if (folderQueue.Count == 0 || folderWorkers.Count >= Math.Max(1, thumbWorkers - 1)) {
+                Monitor.Wait(gate);
+                continue;
+              }
+              long wait = FolderGraceMs - (clock.ElapsedMilliseconds - lastAsk);
+              if (wait <= 0) break;
+              Monitor.Wait(gate, (int)wait);
+            }
+            if (thumbQueue.Count == 0) {
+              q = folderQueue;
+              folderWorkers.Add(Thread.CurrentThread);
+            }
+          } else while (q.Count == 0) Monitor.Wait(gate);
+          // newest first: while scrolling, the rows on screen are the ones asked for last (folders: oldest first, above)
+          int idx = icons || q == folderQueue ? 0 : q.Count - 1;
           j = q[idx];
           q.RemoveAt(idx);
           if (!icons) {
@@ -157,6 +200,7 @@ namespace ShellHost {
               cancelled.Remove(j.Key); // consumed: the last job with this key is done
             } else runningKeys[j.Key] = n - 1;
           }
+          if (folderWorkers.Remove(Thread.CurrentThread)) Monitor.PulseAll(gate); // the next folder's turn
           abandoned = !busySince.ContainsKey(Thread.CurrentThread);
           busySince.Remove(Thread.CurrentThread);
         }

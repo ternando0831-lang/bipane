@@ -148,8 +148,22 @@ function globMatcher(pattern: string): Matcher {
   return (e) => wildMatch(p, Array.from(foldedName(e)))
 }
 
-/** One term → a matcher. */
-function term(raw: string, now: number, labelOf?: LabelOf): Matcher {
+/** the conditions' keys: a term with one of them that could not be read is looked for as text (and said: below) */
+const CONDITION_KEYS = new Set(['ext', '拡張子', 'kind', '種類', 'size', 'サイズ', 'date', 'modified', '日付', '更新日時', 'label', 'ラベル'])
+
+/**
+ * The terms that name a condition but whose value it could not read ("size:大きい", "date:昨日の朝"): they were looked
+ * for as text in the names, and a list with nothing in it gave no hint why (R4). In the order typed.
+ */
+export function unreadableConditions(query: string, now = Date.now()): string[] {
+  const out: string[] = []
+  // (any color for label: a word that is a color reads, whatever the item has)
+  for (const x of splitTerms(query)) term(x, now, () => 'red', (r) => out.push(r))
+  return out
+}
+
+/** One term → a matcher. `asText`: told when a condition's value could not be read and it went to the text search. */
+function term(raw: string, now: number, labelOf?: LabelOf, asText?: (raw: string) => void): Matcher {
   // the condition is read in its NFKC form: typed with the IME on, `種類：画像` / `サイズ：＞１０ＭＢ` come with full-width
   // characters (the Japanese keys cannot even be typed with it off). Text to find in names is taken as it is
   const norm = raw.normalize('NFKC')
@@ -207,6 +221,7 @@ function term(raw: string, now: number, labelOf?: LabelOf): Matcher {
         }
       }
     }
+    if (CONDITION_KEYS.has(key)) asText?.(raw)
   }
   if (/[*?]/.test(raw)) return globMatcher(raw)
   const q = fold(raw)

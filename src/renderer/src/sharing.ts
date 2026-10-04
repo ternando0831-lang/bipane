@@ -35,6 +35,8 @@ export function initSharing(h: SharingHost): void {
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
 let seq = 0
+/** sharing is being switched on: Bipane's own pins are going into Quick Access — nothing read meanwhile is shown */
+let joining = false
 /** Read Windows' pins and show them (sharing on). false: they could not be read (the last ones read stay). */
 export async function syncPins(): Promise<boolean> {
   const my = ++seq
@@ -44,7 +46,7 @@ export async function syncPins(): Promise<boolean> {
   } catch {
     return false
   }
-  if (my !== seq || !settings.shareQuickAccess) return true
+  if (my !== seq || !settings.shareQuickAccess || joining) return true
   const pins = pinsFromQa(list, FAVORITES_MAX)
   if (!samePins(pins, settings.favorites)) {
     settings.favorites = pins
@@ -83,7 +85,9 @@ async function askOnce(): Promise<void> {
     buttons: [
       { label: t('共有しない'), value: 'no' },
       { label: t('共有する'), value: 'yes', primary: true }
-    ]
+    ],
+    // (it comes up 1.5 s after start: an Enter typed into the list meanwhile must not answer it)
+    passive: true
   })
   settings.qaAsked = true
   if (r === 'yes') await setSharing(true)
@@ -105,28 +109,41 @@ export async function setSharing(on: boolean): Promise<void> {
     host?.listsChanged()
     return
   }
+  // what Bipane has pinned, as it is now: a read of Quick Access already on its way (the window came back to the front)
+  // showed Quick Access's pins in their place before the missing ones were added, and those were lost (R4)
+  const mine = settings.favorites.slice()
+  joining = true
+  seq++
   let list: QaPin[]
-  try {
-    list = await api.qa.list()
-  } catch (err) {
-    settings.shareQuickAccess = false
-    host?.persist() // (the settings window's switch goes back off)
-    void alert(t('クイック アクセスと共有できませんでした'), t('Windows のクイック アクセスを読めませんでした: {reason}', { reason: message(err) }))
-    return
-  }
-  settings.shareQuickAccess = true
-  settings.qaAsked = true
-  const add = missingFromQa(settings.favorites, list)
+  const add: typeof mine = []
   const failed: string[] = []
-  // (half a second each: say what is going on when it takes a while)
-  if (add.length > 3) infoToast(t('クイック アクセスにピン留め {n} 件を追加しています…', { n: add.length }), add.length * 500)
-  for (const f of add) {
+  try {
     try {
-      if (!(await api.qa.pin(f.path))) failed.push(f.path)
-    } catch {
-      failed.push(f.path)
+      list = await api.qa.list()
+    } catch (err) {
+      settings.shareQuickAccess = false
+      host?.persist() // (the settings window's switch goes back off)
+      void alert(t('クイック アクセスと共有できませんでした'), t('Windows のクイック アクセスを読めませんでした: {reason}', { reason: message(err) }))
+      return
     }
+    settings.shareQuickAccess = true
+    settings.qaAsked = true
+    add.push(...missingFromQa(mine, list))
+    // (half a second each: say what is going on when it takes a while)
+    if (add.length > 3) infoToast(t('クイック アクセスにピン留め {n} 件を追加しています…', { n: add.length }), add.length * 500)
+    for (const f of add) {
+      if (!settings.shareQuickAccess) break // (switched off again meanwhile)
+      try {
+        if (!(await api.qa.pin(f.path))) failed.push(f.path)
+      } catch {
+        failed.push(f.path)
+      }
+    }
+  } finally {
+    joining = false
   }
+  // switched off while the pins went in: it stays off — no watch, no pins read back over Bipane's own
+  if (!settings.shareQuickAccess) return
   api.qa.watch(true)
   await syncPins()
   host?.persist()
@@ -142,7 +159,7 @@ export async function setSharing(on: boolean): Promise<void> {
     )
 }
 
-/** Ctrl+D, the menus (sharing on): pin or unpin in Quick Access. */
+/** ピン留め (the menus, a key the user gave it; sharing on): pin or unpin in Quick Access. */
 export async function toggleShared(path: string): Promise<'added' | 'removed' | 'full' | 'failed'> {
   const pinned = isFavorite(path)
   if (!pinned && settings.favorites.length >= FAVORITES_MAX) return 'full'

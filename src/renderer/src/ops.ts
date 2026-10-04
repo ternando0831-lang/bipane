@@ -3,11 +3,11 @@ import { t } from '@shared/i18n'
 import { archiveBase } from '@shared/archives'
 import { api } from './api'
 import { inArchive, readOnlyNotice, readOnlyPlace } from './archives'
-import { alert, confirm, conflict, modal, passwordPrompt, ProgressToast } from './dialog'
+import { alert, confirm, conflict, infoToast, modal, passwordPrompt, ProgressToast } from './dialog'
 import { PACK_EXT, type PackFormat, type PackLevel } from './pack-dialog'
 import { baseName, isSamePath, parentOf, uid } from './format'
 import { failureText, retryRequest, shownPath } from './opreport'
-import { settings } from './state'
+import { confirmsTrash, settings } from './state'
 
 const toasts = new Map<string, ProgressToast>()
 const waiters = new Map<string, (p: OpProgress) => void>()
@@ -204,7 +204,9 @@ async function reportOutcome(req: OpRequest, r: OpProgress, journal: boolean): P
       })
       c.append(copy)
     },
-    buttons: [...(retry ? [{ label: t('再試行'), value: 'retry', primary: true }] : []), { label: t('閉じる'), value: 'close', primary: !retry }]
+    buttons: [...(retry ? [{ label: t('再試行'), value: 'retry', primary: true }] : []), { label: t('閉じる'), value: 'close', primary: !retry }],
+    // (it comes when the copy ends, maybe long after it was started: an Enter typed for something else must not retry)
+    passive: true
   })
   if (v !== 'retry' || !retry) return
   const title = req.kind === 'copy' ? t('コピーの再試行: {n} 項目', { n: retry.sources.length }) : t('移動の再試行: {n} 項目', { n: retry.sources.length })
@@ -296,14 +298,20 @@ export function zipPaths(sources: string[], dir: string, oneIsDir = false): Prom
  * this page). False when the user gave up.
  */
 export function unlockArchive(file: string): Promise<boolean> {
-  return passwordPrompt(t('パスワードの入力'), t('「{name}」はパスワードで保護されています。', { name: baseName(file) }), async (password) => {
-    try {
-      const r = await api.archive.unlock(file, password)
-      return r.ok ? null : 'wrong' in r ? t('パスワードが違います') : r.error
-    } catch (e) {
-      return (e as Error).message
-    }
-  })
+  return passwordPrompt(
+    t('パスワードの入力'),
+    t('「{name}」はパスワードで保護されています。', { name: baseName(file) }),
+    async (password) => {
+      try {
+        const r = await api.archive.unlock(file, password)
+        return r.ok ? null : 'wrong' in r ? t('パスワードが違います') : r.error
+      } catch (e) {
+        return (e as Error).message
+      }
+    },
+    // (where it goes: asked whether it is written down somewhere — R4)
+    t('パスワードは保存しません。アプリを閉じるか、15 分使わないと忘れます。')
+  )
 }
 
 /** Before items inside an archive are taken out (opened, copied): the password, when some of them need one and none is
@@ -320,7 +328,7 @@ export async function ensureArchivePassword(paths: string[]): Promise<boolean> {
  * A password-protected archive: the main process writes nothing without its password — it is asked for, and the
  * extraction starts over with it.
  */
-export async function unzipInto(zip: string, destDir: string): Promise<{ folder: string; fresh: boolean } | null> {
+export async function unzipInto(zip: string, destDir: string): Promise<{ folder: string; fresh: boolean; isDir: boolean } | null> {
   const base = archiveBase(baseName(zip)) // "photos.tar.gz" → photos
   let folder = `${destDir.endsWith('\\') ? destDir : destDir + '\\'}${base}`
   let overwrite = false
@@ -338,7 +346,16 @@ export async function unzipInto(zip: string, destDir: string): Promise<{ folder:
     } catch {
       return null
     }
-    if (!r.needPassword) return !r.error && !r.cancelled ? { folder, fresh: !overwrite } : null
+    if (!r.needPassword) {
+      if (r.error || r.cancelled) return null
+      // 書庫のスマート展開: one folder (or file) inside — it comes up beside the archive, not in a folder of its name. Only
+      // out of a folder made just now (into one that was there, it mixed with what was there)
+      if (!overwrite && settings.smartExtract) {
+        const up = await api.archive.lift(folder).catch(() => null)
+        if (up) return { folder: up.path, fresh: true, isDir: up.isDir }
+      }
+      return { folder, fresh: !overwrite, isDir: true }
+    }
     if (!(await unlockArchive(r.needPassword))) return null
   }
   return null
@@ -355,9 +372,23 @@ export async function trashSilently(paths: string[]): Promise<boolean> {
   }
 }
 
+/** 上書きした側をごみ箱へ is on, but `dir` has no recycle bin to keep what is replaced (a USB stick, a share): said
+ *  before replacing anything there. A failed question counts as having one (the note is a courtesy, not a gate). */
+async function binless(dir: string): Promise<boolean> {
+  if (!settings.binReplaced) return false
+  return !(await api.fs.hasRecycleBin(dir).catch(() => true))
+}
+
 /** Copy or move `sources` into `destDir`, asking about conflicts — unless `given` says what to do with them (フォルダー
- *  の比較 sends the newer items with 新しい方だけ上書き). Resolves when the operation finished. */
-export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destDir: string, given?: ConflictPolicy): Promise<boolean> {
+ *  の比較 sends the newer items with 新しい方だけ上書き). Resolves when the operation finished. `landed`: told where the
+ *  items are now (貼り付け selects them, as Explorer does). */
+export async function copyOrMove(
+  kind: 'copy' | 'move',
+  sources: string[],
+  destDir: string,
+  given?: ConflictPolicy,
+  landed?: (paths: string[]) => void
+): Promise<boolean> {
   if (!sources.length) return false
   // an archive shown as a folder takes nothing in; out of one a move is a copy (the archive keeps its items)
   if (readOnlyPlace(destDir)) {
@@ -371,8 +402,15 @@ export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destD
   // copying into the folder the items already live in: make "name (2)" copies, don't ask about overwriting itself
   const intoOwnDir = kind === 'copy' && sources.every((s) => isSamePath(parentOf(s) ?? '', destDir))
   if (intoOwnDir) policy = 'rename'
-  else if (given) policy = given
-  else {
+  else if (given) {
+    policy = given
+    // フォルダーの比較's 新しい方を反対側へ replaces without a question — where nothing it replaces can be got back, one
+    if (given === 'newer' && (await binless(destDir))) {
+      const dest = baseName(destDir) || destDir
+      const go = await confirm(t('上書きの確認'), t('{dest} のドライブにはごみ箱がないため、上書きされる古いファイルは戻せません。続けますか？', { dest }), t('上書き'), true)
+      if (!go) return false
+    }
+  } else {
     let conflicts: ConflictInfo[]
     try {
       conflicts = await api.fs.checkConflicts(sources, destDir)
@@ -381,7 +419,8 @@ export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destD
       return false
     }
     if (conflicts.length) {
-      const c = await conflict(conflicts, destDir)
+      const note = (await binless(destDir)) ? t('このドライブにはごみ箱がないため、上書きした古いファイルは戻せません。') : ''
+      const c = await conflict(conflicts, destDir, note)
       if (!c) return false
       policy = c
     }
@@ -391,6 +430,7 @@ export async function copyOrMove(kind: 'copy' | 'move', sources: string[], destD
   const run = async (): Promise<boolean> => {
     try {
       const result = await runRequest({ id: uid(), kind, sources, destDir, policy, binReplaced: settings.binReplaced, verify: settings.verifyCopies }, title)
+      if (landed) landed((result.results ?? []).filter((x) => !x.skipped).map((x) => x.dest))
       return !result.error && !result.cancelled
     } catch {
       return false
@@ -415,7 +455,7 @@ export function askRemovePermanent(paths: string[], more = ''): Promise<boolean>
 }
 
 /** To the recycle bin. `ask`: 設定 → 操作 can switch the question off; クイックルック asks once while it is up. */
-export async function trash(paths: string[], ask = settings.confirmTrash): Promise<boolean> {
+export async function trash(paths: string[], ask = confirmsTrash()): Promise<boolean> {
   if (!paths.length) return false
   if (ask && !(await askTrash(paths))) return false
   return whileReleased(async () => {
@@ -545,7 +585,7 @@ export async function copyToClipboard(paths: string[], cut: boolean): Promise<vo
   }
 }
 
-export async function pasteInto(destDir: string): Promise<boolean> {
+export async function pasteInto(destDir: string, landed?: (paths: string[]) => void): Promise<boolean> {
   if (readOnlyPlace(destDir)) {
     readOnlyNotice()
     return false
@@ -558,8 +598,12 @@ export async function pasteInto(destDir: string): Promise<boolean> {
     return false
   }
   setClip(clip.paths, clip.cut)
-  if (!clip.paths.length) return false
-  const ok = await copyOrMove(clip.cut ? 'move' : 'copy', clip.paths, destDir)
+  if (!clip.paths.length) {
+    // (a picture or text copied: nothing happened, and nothing said why — R4)
+    infoToast(t('クリップボードに貼り付けられるファイルがありません'), 2500)
+    return false
+  }
+  const ok = await copyOrMove(clip.cut ? 'move' : 'copy', clip.paths, destDir, undefined, landed)
   // a cut is one-shot: the moved files must not be pasted (and fail) a second time
   if (ok && clip.cut) {
     await api.shell.clearClipboard().catch(() => undefined)

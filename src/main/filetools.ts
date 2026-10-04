@@ -1,5 +1,5 @@
 // Small file routines of the copy / move (fsops.ts) that need nothing but Node: tested without Electron.
-import { promises as fs, type Dirent } from 'node:fs'
+import { promises as fs, type Dirent, type Stats } from 'node:fs'
 import path from 'node:path'
 
 const CHUNK = 1 << 20
@@ -63,4 +63,80 @@ export async function removeEmptyFolders(dir: string): Promise<void> {
   }
   for (const k of kids) if (k.isDirectory()) await removeEmptyFolders(path.join(dir, k.name))
   await fs.rmdir(dir).catch(() => undefined) // (refused while anything is left)
+}
+
+async function there(p: string): Promise<boolean> {
+  try {
+    await fs.lstat(p)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 書庫のスマート展開: an archive extracted into `folder` (a new folder named after it) put one item there — "photos.zip"
+ * holding "photos\…", "report.pdf.zip" holding report.pdf — so that item comes up into `folder`'s parent instead of
+ * sitting in a folder of its own (photos\photos\…). Nothing is replaced: with an item of its name in the parent
+ * already, it stays inside. Every item counts, hidden and system ones too (a folder that only looked empty is never
+ * removed: `rmdir` takes nothing with it). Returns where the item is now — or `folder`, unchanged. `around`: lets go
+ * of the folder watches meanwhile (fsops.ts `releaseWatches`).
+ */
+export async function liftSingle(
+  folder: string,
+  around: <T>(paths: string[], fn: () => Promise<T>) => Promise<T> = (_p, fn) => fn()
+): Promise<{ path: string; isDir: boolean }> {
+  const stay = { path: folder, isDir: true }
+  const parent = path.dirname(folder)
+  if (parent === folder) return stay
+  let names: string[]
+  try {
+    names = await fs.readdir(folder)
+  } catch {
+    return stay
+  }
+  if (names.length !== 1) return stay
+  const name = names[0]
+  const inner = path.join(folder, name)
+  const target = path.join(parent, name)
+  let st: Stats
+  try {
+    st = await fs.lstat(inner)
+  } catch {
+    return stay
+  }
+  if (st.isSymbolicLink()) return stay
+  const isDir = st.isDirectory()
+  return around([folder], async () => {
+    if (target.toLowerCase() === folder.toLowerCase()) {
+      // photos\photos: the outer folder steps aside first, then gives its item up and goes
+      let aside = ''
+      for (let n = 1; n < 100 && !aside; n++) {
+        const p = path.join(parent, `${name}.~unpack${n}`)
+        if (!(await there(p))) aside = p
+      }
+      if (!aside) return stay
+      try {
+        await fs.rename(folder, aside)
+      } catch {
+        return stay
+      }
+      try {
+        await fs.rename(path.join(aside, name), target)
+      } catch {
+        await fs.rename(aside, folder).catch(() => undefined)
+        return stay
+      }
+      await fs.rmdir(aside).catch(() => undefined)
+      return { path: target, isDir }
+    }
+    if (await there(target)) return stay
+    try {
+      await fs.rename(inner, target)
+    } catch {
+      return stay
+    }
+    await fs.rmdir(folder).catch(() => undefined)
+    return { path: target, isDir }
+  })
 }

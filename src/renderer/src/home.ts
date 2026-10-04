@@ -17,6 +17,13 @@ export interface HomeHost {
   removeRecent(path: string): void
   /** the pane wants keyboard focus back on a card */
   places(): QuickPlace[]
+  /** the pane's own keys here (Backspace / Alt+← → back and forward, Alt+Home the user folder); true when it took it */
+  navKey?(e: KeyboardEvent): boolean
+  /** open the folder a file is in, with the file selected */
+  reveal?(path: string): void
+  /** 前回のタブ: what the last session had open (this start was on the home page), until it is reopened */
+  lastSession?(): { tabs: number; names: string[] } | null
+  reopenLast?(): void
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
@@ -48,6 +55,8 @@ export class HomeView {
     return Array.from(this.root.querySelectorAll<HTMLElement>('.hcard'))
   }
   private onKey(e: KeyboardEvent): void {
+    // back / forward / the user folder work here too: Alt+← moved between the cards, Alt+Home went to the first (R4)
+    if (this.host.navKey?.(e)) return
     const cards = this.cards()
     if (!cards.length) return
     const cur = cards.indexOf(document.activeElement as HTMLElement)
@@ -107,7 +116,8 @@ export class HomeView {
           ]
         : [
             { label: t('開く'), action: () => open('active') },
-            { label: t('フォルダーを開く'), action: () => this.host.open(parentOf(opts.path) ?? opts.path, 'active') }
+            // (with the file selected there, as from the tray, the history and the palette: R4)
+            { label: t('フォルダーを開く'), action: () => (this.host.reveal ? this.host.reveal(opts.path) : this.host.open(parentOf(opts.path) ?? opts.path, 'active')) }
           ]
       if (opts.menu) items.push({ separator: true }, ...opts.menu)
       items.push({ separator: true }, { label: t('プロパティ'), action: () => void api.shell.properties([opts.path]) })
@@ -115,6 +125,20 @@ export class HomeView {
     })
     void existsCached(opts.path).then((ok) => c.classList.toggle('missing', !ok))
     return c
+  }
+
+  /** 前回のタブ: the last session's tabs by name, brought back with one click (this start was on the home page) */
+  private lastStrip(last: { tabs: number; names: string[] }): HTMLElement {
+    const s = el('div', 'hlast')
+    const shown = last.names.slice(0, 3).join(t('、'))
+    const text =
+      last.tabs > 3 ? t('前回のタブ: {names} ほか {n} 個', { names: shown, n: last.tabs - 3 }) : t('前回のタブ: {names}', { names: shown })
+    const label = el('span', 'hlast-text', text)
+    label.title = last.names.join('\n')
+    const b = el('button', 'btn hlast-btn', t('開き直す'))
+    b.addEventListener('click', () => this.host.reopenLast?.())
+    s.append(icon(ICON_CLOCK), label, b)
+    return s
   }
 
   private section(title: string, iconPath: string, cards: HTMLElement[], cls = ''): HTMLElement | null {
@@ -169,7 +193,8 @@ export class HomeView {
     // to the pins or the recent folders)
     const had = document.activeElement
     const kept = had instanceof HTMLElement && this.root.contains(had) ? { path: had.dataset['path'], index: this.cards().indexOf(had) } : null
-    this.root.replaceChildren(greeting, ...sections.filter((s): s is HTMLElement => !!s))
+    const last = this.host.lastSession?.()
+    this.root.replaceChildren(greeting, ...(last ? [this.lastStrip(last)] : []), ...sections.filter((s): s is HTMLElement => !!s))
     if (kept) {
       const cards = this.cards()
       const same = cards[kept.index]?.dataset['path'] === kept.path ? cards[kept.index] : cards.find((c) => c.dataset['path'] === kept.path)
@@ -195,5 +220,12 @@ export class HomeView {
     })
     const more = [this.section(t('ドライブ'), ICON_DRIVE, driveCards), this.section(t('最近使った項目'), ICON_CLOCK, fileCards, 'hsec-files')]
     this.root.append(...more.filter((s): s is HTMLElement => !!s))
+    // the card it was on was one of these (a drive, a recent item): back on it now that it is here again — it had been
+    // left on the last card above (a USB stick plugged in redraws the page: R4). Not when the keyboard went elsewhere
+    if (kept?.path) {
+      const card = this.cards().find((c) => c.dataset['path'] === kept.path)
+      const at = document.activeElement
+      if (card && card !== at && (at === document.body || this.root.contains(at))) card.focus({ preventScroll: true })
+    }
   }
 }

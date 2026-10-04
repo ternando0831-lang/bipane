@@ -10,7 +10,7 @@ import { baseName, formatDate, formatSize, isInsideOf, isSamePath, parentOf, stu
 import { G } from './glyphs'
 import { dateSlot } from './groups'
 import { iconEl } from './icons'
-import { clearJournal, conflictsAfter, JOURNAL_DAYS, journalRecords, onJournalChanged, touchedPaths, type JournalRecord } from './journal'
+import { clearJournal, conflictsAfter, forgetRestored, JOURNAL_DAYS, journalRecords, onJournalChanged, touchedPaths, type JournalRecord } from './journal'
 import { batchLabelChanges, setLabel, type LabelColor } from './labels'
 import { svgIcon } from './menu'
 import { shownPath } from './opreport'
@@ -23,6 +23,9 @@ export interface HistoryHost {
   reveal(dir: string, name?: string): void
   /** a step was undone or an item put back from here: the panes list again */
   changed(): void
+  /** before a step is undone from here: the preview lets go of a file it plays; after: it picks it up again if still there */
+  release?(): void
+  resume?(): void
 }
 export type HistoryPage = 'steps' | 'deleted'
 
@@ -49,6 +52,8 @@ function fromTo(a: string, b: string): string {
 /** What a step did, in words of the language shown now (not the label it was given then). */
 function describe(e: UndoEntry): Described {
   const dir = (p: string): string => parentOf(p) ?? p
+  // (a record with no items left — none are kept so, but one must not stop the whole panel from opening)
+  if ((e.kind === 'trash' ? e.paths : 'items' in e ? e.items : [null]).length === 0) return { title: e.label, detail: '', icon: G.delete }
   switch (e.kind) {
     case 'move':
     case 'copy': {
@@ -100,6 +105,7 @@ function placeOf(r: JournalRecord): { dir: string; name?: string } | null {
     const d = parentOf(p)
     return d ? { dir: d } : null
   }
+  if ((e.kind === 'trash' ? e.paths : 'items' in e ? e.items : [null]).length === 0) return null
   switch (e.kind) {
     case 'move':
     case 'rename':
@@ -159,10 +165,23 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
   const tab = (label: string, p: HistoryPage): HTMLButtonElement => {
     const b = h('button', 'hist-tab', label)
     b.setAttribute('role', 'tab')
+    b.setAttribute('aria-controls', 'hist-list')
     b.addEventListener('click', () => show(p))
     tabs.append(b)
     return b
   }
+  list.id = 'hist-list'
+  // ← → between the pages, as a tab list goes (Tab alone went from the first tab to the box)
+  tabs.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    const all = [...tabs.querySelectorAll<HTMLButtonElement>('.hist-tab:not(:disabled)')]
+    const at = all.indexOf(document.activeElement as HTMLButtonElement)
+    if (at < 0) return
+    e.preventDefault()
+    const next = all[(at + (e.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length]
+    next.focus()
+    next.click()
+  })
   const tabSteps = tab(t('すべての操作'), 'steps')
   const tabDeleted = tab(t('このフォルダーで削除した項目'), 'deleted')
   if (!folder) {
@@ -178,15 +197,43 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
     return b
   }
   const empty = (text: string): HTMLElement => h('div', 'hist-empty', text)
+  /** a day's heading in the list: an item of it, as everything in a list must be (read out as the day) */
+  const groupHead = (label: string): HTMLElement => {
+    const g = h('div', 'hist-group', label)
+    g.setAttribute('role', 'listitem')
+    return g
+  }
+
+  /**
+   * Draw the list again with the keyboard kept where it was: the same row's same kind of control (another of the row's
+   * when that one went — a 元に戻す pressed turns into its state), else the row now at its place. The rows are made anew,
+   * and the focus fell to <body>: the next Tab went back to the first tab, far from the row (R4).
+   */
+  const keepFocus = (draw: () => void): void => {
+    const at = document.activeElement as HTMLElement | null
+    const row = at && list.contains(at) ? at.closest<HTMLElement>('.hist-row') : null
+    const key = row?.dataset['key']
+    const index = row ? [...list.querySelectorAll('.hist-row')].indexOf(row) : -1
+    const kind = at?.classList.contains('hist-icon-btn') ? '.hist-icon-btn' : at?.classList.contains('hist-pick') ? '.hist-pick' : '.btn'
+    draw()
+    if (!row) return
+    const rows = [...list.querySelectorAll<HTMLElement>('.hist-row')]
+    const same = rows.find((x) => x.dataset['key'] === key) ?? rows[Math.min(index, rows.length - 1)]
+    const target = (same && (same.querySelector<HTMLElement>(`${kind}:not([disabled])`) ?? same.querySelector<HTMLElement>('button:not([disabled])'))) ?? filter
+    target.focus({ preventScroll: true })
+    target.scrollIntoView({ block: 'nearest' })
+  }
 
   const undoOne = async (r: JournalRecord, b: HTMLButtonElement): Promise<void> => {
-    // later steps on the same items: undone first (newest first), they would not find what they left
-    const later = conflictsAfter(r, journalRecords())
+    // later steps on the same items: undone first (newest first), they would not find what they left. This session's
+    // step as Ctrl+Z has it, whole: the record of a big one keeps only part of its items (R4)
+    const whole = liveEntry(r.id)
+    const later = conflictsAfter(whole ? { ...r, entry: whole, partial: undefined } : r, journalRecords())
     if (later.length) {
       const names = later
         .slice(-6)
         .reverse()
-        .map((x) => `・${describe(x.entry).title}（${formatDate(x.at)}）`)
+        .map((x) => t('・{title}（{date}）', { title: describe(x.entry).title, date: formatDate(x.at) }))
       const more = later.length > 6 ? '\n' + t('…他 {n} 件', { n: later.length - 6 }) : ''
       if (
         !(await confirm(
@@ -199,8 +246,10 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
     }
     b.disabled = true
     // this session's step as Ctrl+Z has it (whole); an earlier one as it was kept
-    const e = liveEntry(r.id) ?? (JSON.parse(JSON.stringify(r.entry)) as UndoEntry)
-    const out = await undoStep(r.id, e)
+    const e = whole ?? (JSON.parse(JSON.stringify(r.entry)) as UndoEntry)
+    // the preview lets go of a file it is playing first, as Ctrl+Z makes it: the step may move or bin that file (R4)
+    host.release?.()
+    const out = await undoStep(r.id, e).finally(() => host.resume?.())
     if (out === null) {
       b.disabled = false
       infoToast(t('ほかの処理が終わってから、もう一度お試しください'))
@@ -216,6 +265,7 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
     const d = describe(r.entry)
     const row = h('div', 'hist-row' + (r.state === 'done' ? '' : ' inactive'))
     row.setAttribute('role', 'listitem')
+    row.dataset['key'] = r.id
     const icon = h('span', 'hist-icon')
     icon.append(svgIcon(d.icon))
     const main = h('div', 'hist-main')
@@ -267,7 +317,33 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
   deepLabel.append(deepBox, document.createTextNode(t('サブフォルダーの中の項目も含める')))
   const folderLabel = h('span', 'muted hist-where', folder ?? '')
   folderLabel.title = folder ?? ''
-  const footDeleted = [deepLabel, folderLabel]
+  // まとめて元に戻す: the items ticked among those shown (path|deleted), and a tick for all of them
+  const picked = new Set<string>()
+  const keyOf = (item: TrashItem): string => `${item.path}|${item.deleted}`
+  let shown: TrashItem[] = []
+  const pickAllLabel = h('label', 'hist-check')
+  const pickAll = h('input', 'hist-pick-all')
+  pickAll.type = 'checkbox'
+  pickAllLabel.append(pickAll, document.createTextNode(t('すべて選ぶ')))
+  const restorePicked = h('button', 'btn hist-restore', '')
+  const syncPicked = (): void => {
+    const n = shown.filter((x) => picked.has(keyOf(x))).length
+    restorePicked.textContent = n ? t('選んだ {n} 項目を元に戻す', { n }) : t('選んだ項目を元に戻す')
+    restorePicked.disabled = !n
+    pickAll.checked = n > 0 && n === shown.length
+    pickAll.indeterminate = n > 0 && n < shown.length
+    pickAll.disabled = !shown.length
+    for (const box of list.querySelectorAll<HTMLInputElement>('.hist-pick')) box.checked = picked.has(box.dataset['key'] ?? '')
+  }
+  pickAll.addEventListener('change', () => {
+    for (const x of shown) {
+      if (pickAll.checked) picked.add(keyOf(x))
+      else picked.delete(keyOf(x))
+    }
+    syncPicked()
+  })
+  restorePicked.addEventListener('click', () => void restoreMany(shown.filter((x) => picked.has(keyOf(x)))))
+  const footDeleted = [pickAllLabel, deepLabel, folderLabel, restorePicked]
 
   const renderSteps = (): void => {
     const recs = [...journalRecords()].reverse()
@@ -281,11 +357,13 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
         if (!fold(`${d.title}\n${d.detail}\n${touchedPaths(r.entry).slice(0, 50).join('\n')}`).includes(q)) continue
       }
       const g = dateSlot(r.at, now).label
-      if (g !== group) rows.push(h('div', 'hist-group', (group = g)))
+      if (g !== group) rows.push(groupHead((group = g)))
       rows.push(stepRow(r))
     }
-    list.replaceChildren(...(rows.length ? rows : [empty(q ? t('一致する操作はありません') : t('まだ記録された操作はありません'))]))
+    keepFocus(() => list.replaceChildren(...(rows.length ? rows : [empty(q ? t('一致する操作はありません') : t('まだ記録された操作はありません'))])))
     count.textContent = recs.length ? t('{n} 件（{days} 日分まで記録します）', { n: recs.length, days: JOURNAL_DAYS }) : ''
+    // (it is going: the keyboard on it goes to the list's box first, not to <body>)
+    if (!recs.length && document.activeElement === clear) filter.focus()
     clear.hidden = !recs.length
   }
 
@@ -315,14 +393,69 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
         for (const [p, c] of labels) setLabel([p], c)
       })
     infoToast(t('元に戻しました: {label}', { label: baseName(item.path) }))
+    forgetRestored(item.path, item.deleted)
     deleted = deleted?.filter((x) => x !== item) ?? null
     host.changed()
     if (alive && current === 'deleted') void renderDeleted()
   }
 
+  /** The ticked items back out of the recycle bin in one go; what could not come back is listed with why. */
+  const restoreMany = async (items: TrashItem[]): Promise<void> => {
+    if (!items.length) return
+    restorePicked.disabled = true
+    let r: RestoreResult
+    try {
+      r = await api.fs.restoreTrash(items.map((x) => ({ path: x.path, since: x.deleted, until: x.deleted })))
+    } catch (err) {
+      await alert(t('元に戻せませんでした'), (err as Error).message)
+      syncPicked()
+      return
+    }
+    const back = new Set(r.restored.map((p) => p.toLowerCase()))
+    const done = items.filter((x) => back.has(x.path.toLowerCase()))
+    if (done.length) {
+      batchLabelChanges(() => {
+        for (const x of done) for (const [p, c] of labelsOf(x)) setLabel([p], c)
+      })
+      for (const x of done) {
+        forgetRestored(x.path, x.deleted)
+        picked.delete(keyOf(x))
+      }
+      infoToast(done.length === 1 ? t('元に戻しました: {label}', { label: baseName(done[0].path) }) : t('{n} 項目を元に戻しました', { n: done.length }))
+      host.changed()
+    }
+    const why = (p: string): string =>
+      r.blocked.some((x) => isSamePath(x, p))
+        ? t('元の場所に同じ名前の項目があります')
+        : r.missing.some((x) => isSamePath(x, p))
+          ? t('ごみ箱に見つかりません')
+          : t('ごみ箱から戻せませんでした')
+    const left = items.filter((x) => !back.has(x.path.toLowerCase()))
+    // (gone from the bin meanwhile: read it again; else the ones that came back leave the list)
+    deleted = r.missing.length ? null : (deleted?.filter((x) => !done.includes(x)) ?? null)
+    if (alive && current === 'deleted') void renderDeleted()
+    if (left.length) {
+      const lines = left.slice(0, 8).map((x) => `${baseName(x.path)}: ${why(x.path)}`)
+      if (left.length > 8) lines.push(t('…他 {n} 件', { n: left.length - 8 }))
+      await alert(done.length ? t('一部を元に戻せませんでした') : t('元に戻せませんでした'), lines.join('\n'))
+    }
+  }
+
   const deletedRow = (item: TrashItem, base: string): HTMLElement => {
-    const row = h('div', 'hist-row')
+    const row = h('div', 'hist-row pickable')
     row.setAttribute('role', 'listitem')
+    row.dataset['key'] = keyOf(item)
+    const box = h('input', 'hist-pick')
+    box.type = 'checkbox'
+    box.dataset['key'] = keyOf(item)
+    box.checked = picked.has(keyOf(item))
+    box.setAttribute('aria-label', t('選ぶ: {name}', { name: baseName(item.path) }))
+    box.addEventListener('change', () => {
+      if (box.checked) picked.add(keyOf(item))
+      else picked.delete(keyOf(item))
+      syncPicked()
+    })
+    row.append(box)
     const icon = h('span', 'hist-icon')
     icon.append(iconEl(stubEntry(item.path, item.isDir), 16))
     const main = h('div', 'hist-main')
@@ -359,16 +492,24 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
     const now = Date.now()
     const rows: HTMLElement[] = []
     let group = ''
+    shown = []
     for (const item of deleted) {
       if (!underFolder(item.path, folder, deep)) continue
       if (q && !fold(item.path).includes(q)) continue
+      shown.push(item)
       const g = dateSlot(item.deleted, now).label
-      if (g !== group) rows.push(h('div', 'hist-group', (group = g)))
+      if (g !== group) rows.push(groupHead((group = g)))
       rows.push(deletedRow(item, folder))
     }
-    list.replaceChildren(
-      ...(rows.length ? rows : [empty(q ? t('一致する項目はありません') : t('このフォルダーから削除して、ごみ箱に残っている項目はありません'))])
+    // (what is ticked is what is shown: a tick hidden by the box's words must not come back with the others)
+    const keys = new Set(shown.map(keyOf))
+    for (const k of picked) if (!keys.has(k)) picked.delete(k)
+    keepFocus(() =>
+      list.replaceChildren(
+        ...(rows.length ? rows : [empty(q ? t('一致する項目はありません') : t('このフォルダーから削除して、ごみ箱に残っている項目はありません'))])
+      )
     )
+    syncPicked()
   }
 
   const render = (): void => {

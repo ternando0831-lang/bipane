@@ -1,6 +1,6 @@
-import { createReadStream, createWriteStream, promises as fs, type WriteStream } from 'node:fs'
+import { createReadStream, createWriteStream, promises as fs, type ReadStream, type WriteStream } from 'node:fs'
 import path from 'node:path'
-import { Readable, Transform, type TransformCallback } from 'node:stream'
+import { pipeline as chainStreams, Readable, Transform, type TransformCallback } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
 import type { WebContents } from 'electron'
@@ -29,6 +29,7 @@ import {
   type EntryHead
 } from './zipcrypto'
 import { markFromInternet, zoneOf } from './zone'
+import { noteProgress } from './taskbar'
 
 // zip is done in-process (yazl / yauzl) rather than with Windows' tar.exe: tar takes names through the ANSI code
 // page, so a name outside it (an emoji, é on a Japanese system, Japanese on an English one) crashed it or failed.
@@ -44,7 +45,9 @@ const STORE = new Set([
 type Send = (p: Partial<OpProgress>) => void
 function sender(id: string, wc: WebContents): Send {
   return (p) => {
-    if (!wc.isDestroyed()) wc.send('fs:progress', { id, done: 0, total: 0, current: '', finished: false, ...p })
+    const msg: OpProgress = { id, done: 0, total: 0, current: '', finished: false, ...p }
+    noteProgress(msg) // (the taskbar button too)
+    if (!wc.isDestroyed()) wc.send('fs:progress', msg)
   }
 }
 
@@ -128,9 +131,13 @@ async function zipPaths(req: ArchiveCreateRequest, wc: WebContents): Promise<voi
   let outPath = req.out
   let created = false
   let out: WriteStream | null = null
+  /** the files being read into it: yazl leaves a stream it was handed open when the archive stops (中止, a write that
+   *  failed) — the file's handle stayed until the app quit, and its folder could not be renamed or ejected (R4) */
+  const reading = new Set<ReadStream>()
   /** Drop the archive being made: its handle closed first (Windows keeps a file that is still open, and the handle
    *  would leak), then the file — only one this job made. */
   const discard = async (): Promise<void> => {
+    for (const rs of reading) rs.destroy()
     const o = out
     if (o && !o.closed) await new Promise<void>((resolve) => (o.once('close', () => resolve()), o.destroy()))
     if (created) await fs.rm(outPath, { force: true }).catch(() => undefined)
@@ -170,6 +177,8 @@ async function zipPaths(req: ArchiveCreateRequest, wc: WebContents): Promise<voi
       // after it was counted (a log being written) failed the whole archive with "unexpected number of bytes"
       zip.addReadStreamLazy(it.rel, { mtime: it.mtime, compressionLevel: compress ? level : 0 }, (cb) => {
         const rs = createReadStream(it.abs)
+        reading.add(rs)
+        rs.once('close', () => reading.delete(rs))
         rs.once('end', () => tick(it.rel))
         // a file that cannot be opened (in use, no permission, gone since it was counted): the archive fails, and
         // says which file. yazl listens on a stream only when it opened it itself: without this the error was an
@@ -475,6 +484,20 @@ function entryStream(z: yauzl.ZipFile, e: yauzl.Entry): Promise<NodeJS.ReadableS
   return new Promise((resolve, reject) => z.openReadStream(e, (err, s) => (err ? reject(err) : resolve(s))))
 }
 
+/** A plain (not encrypted) entry's contents, checked against its CRC at the end: yauzl does not check it, and a damaged
+ *  zip was written out as garbage without a word — over a good file, extracting with 上書き (R4). */
+async function checkedStream(z: yauzl.ZipFile, e: yauzl.Entry): Promise<NodeJS.ReadableStream> {
+  return chain(await entryStream(z, e), [crcCheck(e.crc32, e.uncompressedSize)])
+}
+
+/** `src` through `stages`, as one stream (the last stage): one that fails — or is destroyed, by a 中止 — takes all the
+ *  others with it. Piped by hand, destroying the last left yauzl's stream open, and with it the zip's handle (R4). */
+function chain(src: NodeJS.ReadableStream, stages: NodeJS.ReadWriteStream[]): NodeJS.ReadableStream {
+  const all = [src, ...stages] as unknown as NodeJS.ReadWriteStream[]
+  // (the error reaches whoever reads the last stage; this callback only keeps it from being thrown)
+  return chainStreams(all, () => undefined) as unknown as NodeJS.ReadableStream
+}
+
 // ---- password-protected entries (zipcrypto.ts decrypts: the names stay yauzl's and entryName's) ----
 
 /** An encrypted entry this app cannot open itself: PKWARE's "strong encryption", or AES around a method other than
@@ -557,13 +580,7 @@ async function decryptedStream(z: yauzl.ZipFile, e: yauzl.Entry, password: Uint8
   if (method === 8) stages.push(zlib.createInflateRaw())
   // AE-2 keeps no CRC (it is 0): the authentication code is the check then
   if (!aes || aes.version === 1) stages.push(crcCheck(e.crc32, e.uncompressedSize))
-  let s: NodeJS.ReadableStream = raw
-  for (const st of stages) {
-    const from = s
-    from.on('error', (err: Error) => (st as unknown as { destroy(e: Error): void }).destroy(err))
-    s = from.pipe(st)
-  }
-  return s
+  return chain(raw, stages)
 }
 
 /**
@@ -842,7 +859,7 @@ export async function extractZipItems(
       taken.add(target.toLowerCase())
       try {
         await fs.mkdir(path.dirname(target), { recursive: true })
-        const rs = pw ? await decryptedStream(z, e, pw) : await entryStream(z, e)
+        const rs = pw ? await decryptedStream(z, e, pw) : await checkedStream(z, e)
         state.stop = () => (rs as unknown as { destroy?: (e: Error) => void }).destroy?.(new Error('cancelled'))
         await pipeline(rs, createWriteStream(target, { flags: 'wx' }))
         state.stop = undefined
@@ -851,7 +868,8 @@ export async function extractZipItems(
         written.push(target)
       } catch (err) {
         state.stop = undefined
-        await fs.rm(target, { force: true }).catch(() => undefined)
+        // (never one that was not written here: 'wx' found it there)
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') await fs.rm(target, { force: true }).catch(() => undefined)
         if (state.cancelled) return null
         notes.push(`${name}: ${zipError(err, e.isEncrypted())}`)
       }
@@ -868,6 +886,8 @@ export async function extractZipItems(
  *  be), the rest from the disk. */
 function zipError(err: unknown, encrypted: boolean): string {
   if (err instanceof BadPassword) return t('パスワードが違います')
+  // (a plain entry's CRC that does not match: no password involved)
+  if (err instanceof Damaged && !encrypted) return t('中身が壊れています（元の書庫が壊れている可能性があります）')
   if (err instanceof Damaged || (encrypted && zlibFailure(err))) return t('パスワードが違うか、中身が壊れています')
   if (zlibFailure(err)) return t('書庫が壊れています')
   return describeError(err)
@@ -999,7 +1019,7 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
       // damaged entry, a cancel) leaves the file that was there as it was instead of deleting it
       const into = replacing ? partPath(target) : target
       try {
-        const rs = pw ? await decryptedStream(z, e, pw) : await entryStream(z, e)
+        const rs = pw ? await decryptedStream(z, e, pw) : await checkedStream(z, e)
         current = rs
         await pipeline(rs, createWriteStream(into, { flags: 'wx' }))
         current = null
@@ -1010,7 +1030,9 @@ export async function unzip(req: { id: string; zip: string; destDir: string; ove
         written.set(key, name)
       } catch (err) {
         current = null
-        await fs.rm(into, { force: true }).catch(() => undefined) // no half-written file (never the one it replaces)
+        // no half-written file (never the one it replaces) — nor one that was not this job's: a second extraction into
+        // the same new folder made it first ('wx' said EEXIST), and removing it lost hundreds of files (R4)
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') await fs.rm(into, { force: true }).catch(() => undefined)
         if (state.cancelled) break
         notes.push(`${name}: ${zipError(err, e.isEncrypted())}`)
       }

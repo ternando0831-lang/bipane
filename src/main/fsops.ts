@@ -9,6 +9,7 @@ import { removeEmptyFolders, sameBytes } from './filetools'
 import { describeError, isFixedDrive } from './listing'
 import * as host from './shellhost'
 import { system32 } from './winpaths'
+import { noteProgress } from './taskbar'
 
 // ---- cancellable jobs (copy / move, archives, folder sizes) ----
 interface Job {
@@ -54,6 +55,25 @@ function samePath(a: string, b: string): boolean {
   return path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
 }
 
+/**
+ * `a` and `b` are one item seen under two paths (C:\x and \\localhost\C$\x, a mapped drive and its UNC, a share and
+ * its folder): the same volume and file ID. The paths alone do not tell — a move "onto itself" that way replaced the
+ * file with a copy of itself and then deleted the original, losing both (R4). False when either is missing or the file
+ * system gives no IDs (0).
+ */
+export async function sameItem(a: string, b: string): Promise<boolean> {
+  const [x, y] = await Promise.all([fs.lstat(a, { bigint: true }).catch(() => null), fs.lstat(b, { bigint: true }).catch(() => null)])
+  return !!x && !!y && x.ino !== 0n && x.ino === y.ino && x.dev === y.dev
+}
+
+/** A rename of `from` to `to` would put it over another item: a different name that is taken — or the other spelling of
+ *  the same name in a folder that tells case apart (WSL makes such folders), where a rename changing only the case
+ *  silently replaced that other file (R4). */
+export async function renameBlocked(from: string, to: string): Promise<boolean> {
+  if (from.toLowerCase() !== to.toLowerCase()) return pathExists(to)
+  return from !== to && (await pathExists(to)) && !(await sameItem(from, to))
+}
+
 async function pathExists(p: string): Promise<boolean> {
   try {
     await fs.lstat(p)
@@ -95,6 +115,21 @@ export async function uniqueName(target: string, isDir = false): Promise<string>
   const base = path.basename(target, ext)
   for (let i = 2; i < 10_000; i++) {
     const cand = path.join(dir, `${base} (${i})${ext}`)
+    if (!(await pathExists(cand))) return cand
+  }
+  throw new Error(t('一意な名前を作れませんでした'))
+}
+
+/**
+ * A copy into the folder the item is in, named as Explorer names it: "名前 - コピー", then "名前 - コピー (2)"… (" - Copy"
+ * in English). Keep-both on a conflict stays "名前 (2)" (uniqueName), as Explorer's 「両方保持」 does.
+ */
+export async function copyName(target: string, isDir = false): Promise<string> {
+  const dir = path.dirname(target)
+  const ext = isDir ? '' : path.extname(target)
+  const base = path.basename(target, ext) + t(' - コピー')
+  for (let i = 1; i < 10_000; i++) {
+    const cand = path.join(dir, `${base}${i === 1 ? '' : ` (${i})`}${ext}`)
     if (!(await pathExists(cand))) return cand
   }
   throw new Error(t('一意な名前を作れませんでした'))
@@ -246,7 +281,30 @@ export function setArchiveStager(s: ArchiveStager): void {
  * and they already have the destination's permissions — a file moved in from %TEMP% would keep %TEMP%'s (only its
  * owner may read it), which in a shared folder locks the others out.
  */
+/**
+ * What a run of this app that ended abruptly (killed, a crash, a power cut) left in a folder it was writing to: its
+ * hidden staging folders (~exploreme-…) and the files a replacement is written to before the swap (~em….part), a day
+ * old or more. Swept when this app next writes there — nothing else has these names; %TEMP% has its own sweep (R4).
+ */
+export async function sweepLeftovers(dir: string): Promise<void> {
+  const before = Date.now() - 86_400_000
+  let names: string[]
+  try {
+    names = await fs.readdir(dir)
+  } catch {
+    return
+  }
+  for (const n of names) {
+    if (!/^~exploreme-[A-Za-z0-9]{6}$/.test(n) && !/^~em[0-9a-z]+\.part$/.test(n)) continue
+    const p = path.join(dir, n)
+    const st = await fs.lstat(p).catch(() => null)
+    if (!st || st.isSymbolicLink() || st.mtimeMs > before) continue
+    await fs.rm(p, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
 async function stagingFolder(destDir: string): Promise<string> {
+  await sweepLeftovers(destDir)
   const dir = await fs.mkdtemp(path.join(destDir, '~exploreme-'))
   await new Promise<void>((resolve) => execFile(system32('attrib.exe'), ['+h', dir], { windowsHide: true, timeout: 3000 }, () => resolve()))
   return dir
@@ -267,7 +325,9 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
     true
   )
   const send = (p: Partial<OpProgress>): void => {
-    if (!wc.isDestroyed()) wc.send('fs:progress', { id: req.id, done: 0, total: 0, current: '', finished: false, ...p })
+    const msg: OpProgress = { id: req.id, done: 0, total: 0, current: '', finished: false, ...p }
+    noteProgress(msg) // (the taskbar button too)
+    if (!wc.isDestroyed()) wc.send('fs:progress', msg)
   }
   const results: OpResultItem[] = []
   const errors: string[] = []
@@ -384,12 +444,20 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
         let overwrote = false
         let merged = false
         const there = claimed.has(path.resolve(target).toLowerCase()) ? null : await fs.lstat(target).catch(() => null)
+        // the item itself under another path (a share of this PC, a mapped drive and its UNC): a move is already there,
+        // a copy makes a sibling — never "replace it with itself"
+        const itself = !!there && !samePath(target, src) && (await sameItem(src, target))
+        if (moving && itself) {
+          results.push({ src: asked, dest: target, overwrote: false, skipped: true })
+          continue
+        }
         if (claimed.has(path.resolve(target).toLowerCase())) {
           target = await uniqueName(target, srcIsDir)
         } else if (there) {
-          if (!moving && samePath(target, src)) {
-            // copying into its own folder: always make a sibling copy (Explorer's "- コピー")
-            target = await uniqueName(target, srcIsDir)
+          if (!moving && (itself || samePath(target, src))) {
+            // copying into its own folder: always a sibling copy, named as Explorer names it ("名前 - コピー"; it was
+            // "名前 (2)", the keep-both name — the user's choice to follow Explorer, 2026-10-04)
+            target = await copyName(target, srcIsDir)
           } else if (req.policy === 'skip') {
             results.push({ src: asked, dest: target, overwrote: false, skipped: true })
             continue
@@ -471,6 +539,8 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
     if (req.kind === 'move' && req.pruneEmpty?.length && !state.cancelled)
       for (const dir of req.pruneEmpty) if (typeof dir === 'string' && !isRootPath(dir)) await releaseWatches([dir], () => removeEmptyFolders(dir))
     send({ done, total, current: '', finished: true, cancelled: state.cancelled, ...outcome(), bytesDone: Math.min(bytesDone, bytesTotal), bytesTotal })
+    // (it replaced files there: what an earlier run that ended abruptly left in their place goes now, in the background)
+    if (whereTo && results.some((r) => r.overwrote)) void sweepLeftovers(whereTo)
   } catch (err) {
     await dropStaging()
     send({ finished: true, error: describeError(err), ...outcome() })
@@ -522,6 +592,10 @@ async function copyOne(src: string, target: string, ctx: Ctx, deleteAfter: boole
     return
   }
   if (st.isDirectory()) {
+    // merging into a folder: a file (or a link) of this name there is not merged into, nor replaced (runOp makes the same
+    // check for the items asked for; this is it one level down)
+    const there = await fs.lstat(target).catch(() => null)
+    if (there && !there.isDirectory()) throw refusal(t('種類が異なる同名の項目があります'))
     await fs.mkdir(target, { recursive: true })
     ctx.tick()
     for (const k of await fs.readdir(src)) {
@@ -547,6 +621,14 @@ async function copyOne(src: string, target: string, ctx: Ctx, deleteAfter: boole
   }
   const existing = await fs.lstat(target).catch(() => null)
   if (existing && (ctx.policy === 'skip' || (ctx.policy === 'newer' && !isNewer(st, existing)))) {
+    ctx.tick(1, st.size)
+    return
+  }
+  // a folder (or a link) of this name where the file goes, inside a folder being merged: it is not replaced by the file
+  // — the swap would send that folder, with everything in it, to the recycle bin (R4)
+  if (existing && !existing.isFile()) throw refusal(t('種類が異なる同名の項目があります'))
+  // the file itself under another path: nothing to do (replacing it with its copy, then removing the original, lost it)
+  if (existing && (await sameItem(src, target))) {
     ctx.tick(1, st.size)
     return
   }
@@ -707,10 +789,16 @@ async function injectFault(src: string, dst: string): Promise<void> {
  * no helper) is replaced as before.
  */
 async function swapIn(from: string, to: string, ctx: Ctx): Promise<void> {
+  // only a file is replaced: the recycle bin would take a folder whole (callers check; this is the last guard)
+  const was = await fs.lstat(to).catch(() => null)
+  if (was && !was.isFile()) throw refusal(t('種類が異なる同名の項目があります'))
   if (!ctx.binReplaced || to.length >= 260) return replaceFile(from, to)
   const since = Date.now()
   try {
-    const r = await host.call<{ aborted?: boolean } | null>('trash', { paths: [to], silent: true }, 120_000)
+    // no deadline: it shows nothing to wait on, and it goes on after a deadline — a full recycle bin making room took
+    // longer than one, the copy gave up and removed its new file, and then the old one went to the bin too: the place
+    // was left empty (R4)
+    const r = await host.call<{ aborted?: boolean } | null>('trash', { paths: [to], silent: true }, null)
     if (r?.aborted) return replaceFile(from, to) // (it stayed where it was)
   } catch (err) {
     if (host.isHostFailure(err)) return replaceFile(from, to)

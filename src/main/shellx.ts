@@ -197,11 +197,14 @@ export async function openTerminal(dir: string): Promise<void> {
   // with that folder as the working directory, a bare "wt.exe" would be looked for in the folder first (winpaths.ts)
   const wt = spawn(WT, ['-d', '.'], { cwd: dir, detached: true, stdio: 'ignore', windowsHide: true })
   wt.on('error', () => {
-    // console apps must not be `detached` (see showProperties); `start` gives PowerShell its own window
+    // console apps must not be `detached` (see showProperties); `start` gives PowerShell its own window. The command line
+    // is written out as cmd reads it: Node's own quoting turned the empty title into "\"\"", which start does not read
+    // as a title (R4). Nothing of the folder is on it (the environment variable carries that)
     detach(
-      spawn(CMD, ['/d', '/c', 'start', '""', POWERSHELL, '-NoExit', '-Command', 'Set-Location -LiteralPath $env:EXPLORE_DIR'], {
+      spawn(CMD, ['/d', '/c', 'start', '""', `"${POWERSHELL}"`, '-NoExit', '-Command', '"Set-Location -LiteralPath $env:EXPLORE_DIR"'], {
         stdio: 'ignore',
         windowsHide: true,
+        windowsVerbatimArguments: true,
         env: { ...process.env, EXPLORE_DIR: dir }
       }),
       'terminal'
