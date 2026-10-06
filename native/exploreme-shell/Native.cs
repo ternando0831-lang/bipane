@@ -38,6 +38,12 @@ namespace ShellHost {
     public uint nFileSizeLow;
   }
 
+  [StructLayout(LayoutKind.Sequential)]
+  struct MEMORYSTATUSEX {
+    public uint dwLength, dwMemoryLoad;
+    public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
+  }
+
   [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
   [StructLayout(LayoutKind.Sequential)] struct SIZE { public int cx, cy; public SIZE(int x, int y) { cx = x; cy = y; } }
   [StructLayout(LayoutKind.Sequential)] struct MARGINS { public int Left, Right, Top, Bottom; }
@@ -204,6 +210,7 @@ namespace ShellHost {
     public static extern bool GetDiskFreeSpaceExW(string dir, out ulong freeToCaller, out ulong total, out ulong totalFree);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool GetVolumePathNameW(string path, StringBuilder root, uint len);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX m);
     [DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode);
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
 

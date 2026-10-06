@@ -35,6 +35,12 @@
   --row-sel: #cce8ff;
   --row-sel-hover: #b8dcff;
   --row-sel-inactive: #e8e8e8;
+  /* the same four as see-through tints, for the list and the home page over a background picture (a selection there was
+     a gray plate on the picture, standing out from it). Over the plain surface they come out as the colors above */
+  --row-hover-tint: rgba(0, 137, 255, 0.102);
+  --row-sel-tint: rgba(0, 140, 255, 0.2);
+  --row-sel-hover-tint: rgba(0, 129, 255, 0.278);
+  --row-sel-inactive-tint: rgba(0, 0, 0, 0.09);
   --row-focus: #99d1ff;
   --nav-sel: rgba(0, 0, 0, 0.06);
   --flyout: #f9f9f9;
@@ -107,6 +113,11 @@
   --row-sel: #333333;
   --row-sel-hover: #505050;
   --row-sel-inactive: #2a2a2a;
+  /* (white over #191919 makes the four above) */
+  --row-hover-tint: rgba(255, 255, 255, 0.226);
+  --row-sel-tint: rgba(255, 255, 255, 0.113);
+  --row-sel-hover-tint: rgba(255, 255, 255, 0.239);
+  --row-sel-inactive-tint: rgba(255, 255, 255, 0.074);
   --row-focus: #6b6b6b;
   --nav-sel: #333333;
   --flyout: #2c2c2c;
@@ -1197,6 +1208,11 @@ html.has-bg .home {
   background-repeat: no-repeat, var(--bg-repeat);
   background-position: center, var(--bg-position);
   background-attachment: scroll, fixed;
+  /* hover and selection as tints: the picture goes on under them (as plates of their own color they floated above it) */
+  --row-hover: var(--row-hover-tint);
+  --row-sel: var(--row-sel-tint);
+  --row-sel-hover: var(--row-sel-hover-tint);
+  --row-sel-inactive: var(--row-sel-inactive-tint);
 }
 .list.drop-here {
   box-shadow: inset 0 0 0 2px var(--accent-soft);
@@ -1593,17 +1609,23 @@ html.has-bg .home {
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
+/* the row's state color in a variable: the focused item's name, opened over the items below, is drawn in the same one
+   (it kept the selection's color while the row under the mouse lit up, and sat in a darker patch of its own) */
+.row {
+  --row-bg: transparent;
+  background: var(--row-bg);
+}
 .row:hover {
-  background: var(--row-hover);
+  --row-bg: var(--row-hover);
 }
 .row.selected {
-  background: var(--row-sel);
+  --row-bg: var(--row-sel);
 }
 .row.selected:hover {
-  background: var(--row-sel-hover);
+  --row-bg: var(--row-sel-hover);
 }
 .pane:not(.active) .row.selected {
-  background: var(--row-sel-inactive);
+  --row-bg: var(--row-sel-inactive);
 }
 .row.selected .col-ext,
 .row.selected .col-size,
@@ -1844,11 +1866,22 @@ html.has-bg .home {
   position: relative;
   padding-bottom: 4px;
   border-radius: 0 0 4px 4px;
-  background: var(--surface);
+  /* opaque (it covers the items below): the row's own color over the list's — the same as the rest of the row shows */
+  background: linear-gradient(var(--row-bg), var(--row-bg)) var(--surface);
 }
-.list.mode-icons:focus .row.cursor.selected .name,
-.list.mode-large:focus .row.cursor.selected .name {
-  background: var(--row-sel);
+/* over a background picture: the list's own layers under the row's tint (the picture is fixed to the window, so the
+   name's piece of it is the list's) */
+html.has-bg .list.mode-icons:focus .row.cursor .name,
+html.has-bg .list.mode-large:focus .row.cursor .name {
+  background-color: var(--surface);
+  background-image:
+    linear-gradient(var(--row-bg), var(--row-bg)),
+    linear-gradient(color-mix(in srgb, var(--surface) var(--bg-veil), transparent), color-mix(in srgb, var(--surface) var(--bg-veil), transparent)),
+    var(--bg-image);
+  background-size: auto, auto, var(--bg-size);
+  background-repeat: no-repeat, no-repeat, var(--bg-repeat);
+  background-position: center, center, var(--bg-position);
+  background-attachment: scroll, scroll, fixed;
 }
 .list.mode-icons .row.editing .rename-input,
 .list.mode-large .row.editing .rename-input {
@@ -2070,6 +2103,16 @@ html.has-bg .home {
 }
 .hcard:active {
   background: var(--press);
+}
+/* a click selects (a double click opens): the selected card in the list's selection colors */
+.hcard.selected {
+  background: var(--row-sel);
+}
+.hcard.selected:hover {
+  background: var(--row-sel-hover);
+}
+.pane:not(.active) .hcard.selected {
+  background: var(--row-sel-inactive);
 }
 .hcard:focus-visible,
 .hcard:focus {
@@ -4025,10 +4068,12 @@ html.has-bg .home {
 /* ---------- 動き: 控えめに (WinUI の 83〜250ms、動かすのは数 px まで)。prefers-reduced-motion で全部止まる ----------
    Only things that come and go get one: the tab strip and the navigation tree are redrawn on every render, so an
    entrance there would replay all the time (the tab just opened is the exception, marked once). */
-@keyframes rise {
+/* (the home page's rise moves its top padding, not a transform: under a transform the background picture — fixed to
+   the window — is laid out on the page instead, and switching to two panes showed a second copy for those 200 ms) */
+@keyframes home-rise {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    padding-top: 14px;
   }
 }
 @keyframes grow-y {
@@ -4054,7 +4099,7 @@ html.has-bg .home {
 }
 /* the home page comes in with a short rise */
 .pane.on-home .home {
-  animation: rise 200ms var(--ease);
+  animation: home-rise 200ms var(--ease);
 }
 /* the preview pane and the second pane open by width (main.ts / preview.ts, Web Animations): while the preview
    slides, its content keeps the full width and is clipped instead of re-wrapping every frame */
@@ -4113,7 +4158,9 @@ html.has-bg .home {
   }
   /* 背景の画像: none here (the theme's colors are the point of the mode) */
   html.has-bg .list,
-  html.has-bg .home {
+  html.has-bg .home,
+  html.has-bg .list.mode-icons:focus .row.cursor .name,
+  html.has-bg .list.mode-large:focus .row.cursor .name {
     background-image: none;
   }
   /* a カラーラベル is its color: keep it (with a ring in the text color so it shows on any background) */

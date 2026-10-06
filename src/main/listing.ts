@@ -2,9 +2,11 @@ import { promises as fs, Dirent, type Stats } from 'node:fs'
 import path from 'node:path'
 import { app, shell } from 'electron'
 import { execFile } from 'node:child_process'
-import type { CloudState, DirListing, DriveInfo, Entry, QuickPlace, RecentFile } from '@shared/types'
+import type { CloudState, DirListing, DriveInfo, Entry, FolderPeek, QuickPlace, RecentFile } from '@shared/types'
 import { t } from '@shared/i18n'
 import * as host from './shellhost'
+import { cloudState, extsOf, type Row } from '@shared/rows'
+import { entriesFromRows, joinPrefix, peekEntries, peekRows } from './rows'
 import { POWERSHELL, system32 } from './winpaths'
 
 const HIDDEN_NAMES = new Set([
@@ -48,56 +50,8 @@ export async function entryFromDirent(dir: string, d: Dirent): Promise<Entry | n
   return { name: d.name, path: full, isDir, isLink, hidden: isHiddenName(d.name), size, mtime, birthtime, ext, attrs: '', attr: 0, system: false, cloud: 0 }
 }
 
-const A_READONLY = 0x1
 const A_HIDDEN = 0x2
 const A_SYSTEM = 0x4
-const A_DIRECTORY = 0x10
-const A_ARCHIVE = 0x20
-const A_OFFLINE = 0x1000
-const A_PINNED = 0x80000
-const A_RECALL_ON_OPEN = 0x40000
-const A_RECALL_ON_DATA_ACCESS = 0x400000
-const TAG_MOUNT_POINT = 0xa0000003
-const TAG_SYMLINK = 0xa000000c
-
-/** OneDrive-style placeholder state from the attributes and the reparse tag (IO_REPARSE_TAG_CLOUD_*). */
-export function cloudState(attr: number, tag: number): CloudState {
-  const isCloud = ((tag & 0xffff0fff) >>> 0) === 0x9000001a
-  if (attr & (A_RECALL_ON_DATA_ACCESS | A_RECALL_ON_OPEN | A_OFFLINE)) return 1
-  if (!isCloud) return 0
-  return attr & A_PINNED ? 3 : 2
-}
-
-/** [name, attributes, size, mtime, ctime, reparseTag] rows from shellhost's `list` → entries. */
-function entriesFromRows(dir: string, rows: Array<[string, number, number, number, number, number]>): Entry[] {
-  const out: Entry[] = new Array(rows.length)
-  for (let i = 0; i < rows.length; i++) {
-    const [name, attr, size, mtime, ctime, tag] = rows[i]
-    const isDir = (attr & A_DIRECTORY) !== 0
-    const hidden = (attr & A_HIDDEN) !== 0
-    let attrs = ''
-    if (attr & A_READONLY) attrs += 'R'
-    if (hidden) attrs += 'H'
-    if (attr & A_SYSTEM) attrs += 'S'
-    if (attr & A_ARCHIVE) attrs += 'A'
-    out[i] = {
-      name,
-      path: path.join(dir, name),
-      isDir,
-      isLink: tag === TAG_MOUNT_POINT || tag === TAG_SYMLINK,
-      hidden,
-      system: hidden && (attr & A_SYSTEM) !== 0,
-      size,
-      mtime,
-      birthtime: ctime,
-      ext: isDir ? '' : path.extname(name).toLowerCase(),
-      attrs,
-      attr,
-      cloud: cloudState(attr, tag)
-    }
-  }
-  return out
-}
 
 const ATTRIB_EXE = system32('attrib.exe')
 // "A  SH        C:\dir\name": flag letters, whitespace, then a path starting with a drive or UNC prefix.
@@ -176,8 +130,11 @@ export function entryFromRow(full: string, attr: number, size: number, mtime: nu
 /** Type names already asked for (per extension, '' = folder); they never change while the app runs. */
 const typeNameCache = new Map<string, string>()
 
-export async function typeNamesFor(entries: Entry[]): Promise<Record<string, string>> {
-  const exts = new Set<string>(entries.map((e) => (e.isDir ? '' : e.ext)))
+export function typeNamesFor(entries: Entry[]): Promise<Record<string, string>> {
+  return typeNamesForExts(new Set<string>(entries.map((e) => (e.isDir ? '' : e.ext))))
+}
+
+async function typeNamesForExts(exts: Set<string>): Promise<Record<string, string>> {
   const missing = [...exts].filter((x) => !typeNameCache.has(x))
   if (missing.length) {
     try {
@@ -198,7 +155,7 @@ export async function typeNamesFor(entries: Entry[]): Promise<Record<string, str
 export async function listDir(dir: string): Promise<DirListing> {
   if (host.available()) {
     try {
-      const r = await host.call<{ entries: Array<[string, number, number, number, number, number]> }>('list', { path: dir }, 60_000)
+      const r = await host.call<{ entries: Row[] }>('list', { path: dir }, 60_000)
       const entries = entriesFromRows(dir, r.entries)
       return { path: dir, entries, types: await typeNamesFor(entries) }
     } catch (err) {
@@ -209,13 +166,41 @@ export async function listDir(dir: string): Promise<DirListing> {
   return listDirNode(dir)
 }
 
+/** A folder's listing for the page: the helper's rows as they are (the page makes the entries: @shared/rows). */
+export async function listDirForPage(dir: string): Promise<DirListing> {
+  if (host.available()) {
+    try {
+      const r = await host.call<{ entries: Row[] }>('list', { path: dir }, 60_000)
+      return { path: dir, entries: [], rows: r.entries, prefix: joinPrefix(dir), types: await typeNamesForExts(extsOf(r.entries)) }
+    } catch (err) {
+      if (!host.isHostFailure(err)) return { path: dir, entries: [], error: describeError(err), denied: isDenied(err) }
+    }
+  }
+  return listDirNode(dir)
+}
+
+/** The preview's look into a folder (rows.ts peekRows): its first `max` items and the count. */
+export async function peekDir(dir: string, max: number, showHidden: boolean): Promise<FolderPeek> {
+  if (host.available()) {
+    try {
+      const r = await host.call<{ entries: Row[] }>('list', { path: dir }, 60_000)
+      return { path: dir, ...peekRows(dir, r.entries, max, showHidden) }
+    } catch (err) {
+      if (!host.isHostFailure(err)) return { path: dir, entries: [], total: 0, error: describeError(err), denied: isDenied(err) }
+    }
+  }
+  const all = await listDirNode(dir)
+  if (all.error) return { path: dir, entries: [], total: 0, error: all.error, denied: all.denied }
+  return { path: dir, ...peekEntries(all.entries, max, showHidden) }
+}
+
 /** Folder names only (folder tree, path completion). */
 /** The folders in `dir` (the tree, the breadcrumb's › menu). `showHidden`: hidden ones too, as the list shows them
  *  then — but never hidden + system ones (protected OS folders), as in Explorer. */
 export async function listSubdirs(dir: string, showHidden = false): Promise<string[]> {
   if (host.available()) {
     try {
-      const r = await host.call<{ entries: Array<[string, number, number, number, number, number]> }>('list', { path: dir, dirsOnly: true }, 30_000)
+      const r = await host.call<{ entries: Row[] }>('list', { path: dir, dirsOnly: true }, 30_000)
       return r.entries.filter((e) => !(e[1] & A_HIDDEN) || (showHidden && !(e[1] & A_SYSTEM))).map((e) => e[0])
     } catch (err) {
       if (!host.isHostFailure(err)) throw err

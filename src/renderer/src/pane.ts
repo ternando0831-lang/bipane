@@ -94,13 +94,15 @@ import {
 } from './state'
 import { isPictureOrVideo, MEDIA_VIDEO_EXTS } from '@shared/formats'
 import { pushUndo, redoLabel, undoLabel } from './undo'
+import { isHeld } from './held'
 import { keyLabel, keyNote, withKey } from './keys'
-import { motionOk } from './motion'
+import { EASE, motionOk } from './motion'
 import { apps, openInCode, shareFiles } from './apps'
 import { batchRenameDialog, type RenamePair } from './rename-dialog'
 import { commonLabel, forgetLabels, LABEL_COLORS, LABEL_HEX, LABEL_NAME, labeledPaths, labelOf, labelsUnder, setLabel, type LabelColor } from './labels'
+import { listFolder } from './listfolder'
 import { cancelSize, dropWaiting, folderSize, onSizeUpdate, requestSize } from './dirsize'
-import { pruneThumbs, shellThumb, thumbKey, videoThumb } from './thumbs'
+import { rankThumbs, shellThumb, thumbKey, videoThumb } from './thumbs'
 
 
 /** Tabs whose folder is being opened (a non-silent load in flight). Shared by both panes: Ctrl+U hands a tab to the
@@ -1600,7 +1602,7 @@ export class PaneView {
     if (!silent) opening.add(t)
     let res: Awaited<ReturnType<typeof api.fs.list>>
     try {
-      res = await api.fs.list(t.path)
+      res = await listFolder(t.path)
     } finally {
       if (!silent && seq === t.loadSeq) opening.delete(t)
     }
@@ -3043,9 +3045,10 @@ export class PaneView {
       // Ctrl+Space toggles the item (Explorer); a space while typing a name is part of it ("new f…");
       // otherwise Space is クイックルック
       // (held down: once — the viewer opened and closed over and over, a toggle flipped back and forth)
-      if (ctrl) return e.repeat || t.cursor < 0 ? undefined : this.toggle(t.cursor)
+      const held = isHeld(e)
+      if (ctrl) return held || t.cursor < 0 ? undefined : this.toggle(t.cursor)
       if (this.typeBuf && performance.now() - this.typeAt < 1000) return this.typeAhead(' ')
-      if (e.repeat) return
+      if (held) return
       if (t.cursor < 0 && n) this.selectOnly(0)
       // クイックルック switched off (設定 → 機能) or moved to another key (設定 → ショートカット): Space selects the
       // focused item, as in Explorer
@@ -3106,11 +3109,11 @@ export class PaneView {
     // (Shift+F2 is フォルダーの比較: main.ts)
     if (k === 'F2' && !e.shiftKey) return handled(), void this.rename()
     // (held down, these act once: a repeat sent the same items again, or deleted what was already in the bin — R4)
-    if (k === 'F5' && e.shiftKey) return handled(), e.repeat ? undefined : void this.transferToOther('copy')
-    if (k === 'F6' && e.shiftKey) return handled(), e.repeat ? undefined : void this.transferToOther('move')
+    if (k === 'F5' && e.shiftKey) return handled(), isHeld(e) ? undefined : void this.transferToOther('copy')
+    if (k === 'F6' && e.shiftKey) return handled(), isHeld(e) ? undefined : void this.transferToOther('move')
     // (on search results: the search again — it read the folder again and left the results as they were, R4)
     if (k === 'F5') return handled(), void (t.search && t.search.kind !== 'list' && !t.search.running ? this.startSearch(t.search.query) : this.refresh())
-    if (k === 'Delete') return handled(), e.repeat ? undefined : void this.deleteSelected(e.shiftKey)
+    if (k === 'Delete') return handled(), isHeld(e) ? undefined : void this.deleteSelected(e.shiftKey)
     if (ctrl && e.altKey && k === 'Enter') return handled(), this.showProperties()
     // AltGr arrives as Ctrl+Alt on Windows: a character typed with it (@ on a German keyboard, ` on a French one) is a
     // name to jump to, not a shortcut (it opened a terminal: R4)
@@ -3125,7 +3128,7 @@ export class PaneView {
       }
       // Ctrl+D: to the recycle bin, as Delete — Explorer's own key (it was ピン留め here: the user's choice to follow
       // Explorer, 2026-10-04)
-      if (lk === 'd' && !e.shiftKey) return handled(), e.repeat ? undefined : void this.deleteSelected(false)
+      if (lk === 'd' && !e.shiftKey) return handled(), isHeld(e) ? undefined : void this.deleteSelected(false)
       if (lk === 'a' && e.shiftKey) return handled(), this.deselectAll()
       if (lk === 'a') return handled(), this.selectAll()
       if (lk === 'i') return handled(), this.invertSelection()
@@ -3691,6 +3694,40 @@ export class PaneView {
   }
   /** a tab just opened: its element slides in once (`.tab-new`) */
   private newTabId: string | null = null
+  /** closed tabs still narrowing away: until the last is gone, the others keep their widths */
+  private tabsLeaving = 0
+  /** Keep the tabs on the strip at the widths they have now (not one still widening in, nor one not placed yet). */
+  private holdTabWidths(els: HTMLElement[]): void {
+    for (const el of els) {
+      if (el.style.flex || !el.isConnected || el.classList.contains('tab-new')) continue
+      el.style.flex = `0 0 ${el.getBoundingClientRect().width}px`
+    }
+  }
+  /**
+   * Let them take their share of the strip again, widening from where they are to where they end (measured): toward the
+   * 240 px basis they reached their share in two frames. Closed with the mouse, not while it is on the tab row — the
+   * next tab's × stays under it for the next click, as in a browser.
+   */
+  private releaseTabWidths(): void {
+    if (this.tabBar.matches(':hover')) {
+      const later = (): void => {
+        if (this.tabsLeaving === 0) this.releaseTabWidths()
+      }
+      this.tabBar.addEventListener('pointerleave', later, { once: true })
+      return
+    }
+    const held = [...this.tabEls.values()].filter((el) => el.style.flex)
+    if (!held.length) return
+    const from = held.map((el) => el.getBoundingClientRect().width)
+    for (const el of held) el.style.flex = ''
+    const to = held.map((el) => el.getBoundingClientRect().width)
+    if (motionOk())
+      held.forEach((el, i) => {
+        if (Math.abs(to[i] - from[i]) < 0.5) return
+        el.animate([{ flex: `0 0 ${from[i]}px` }, { flex: `0 0 ${to[i]}px` }], { duration: 200, easing: EASE })
+      })
+    this.updateTabOverflow()
+  }
   /** tab elements by tab id, kept across renders: moving or rebuilding them would replay the entrance */
   private tabEls = new Map<string, HTMLElement>()
   private tabAdd: HTMLElement | null = null
@@ -3764,8 +3801,15 @@ export class PaneView {
       els.push(tab)
     })
     this.newTabId = null
-    for (const [id, el] of this.tabEls) {
-      if (live.has(id)) continue
+    const closing = [...this.tabEls].filter(([id]) => !live.has(id))
+    // the tabs that stay keep their widths while a closed one narrows away (measured before it starts): sharing a full
+    // strip, they widened as it narrowed, and the ones left of it pushed it — the tab being closed drifted 50 px right
+    // under its neighbour (closing any tab but the first, the user, 2026-10-07). They take their new share once it is gone
+    if (closing.length) {
+      this.holdTabWidths(els)
+      this.tabsLeaving += closing.length
+    }
+    for (const [id, el] of closing) {
       this.tabEls.delete(id)
       // a closed tab narrows away (styles.css `tab-out`), then goes; it no longer counts for the order below. It is not
       // the current one any more: two tabs looked selected while it narrowed
@@ -3774,6 +3818,7 @@ export class PaneView {
       el.setAttribute('aria-selected', 'false')
       setTimeout(() => {
         el.remove()
+        if (--this.tabsLeaving === 0) this.releaseTabWidths()
         this.updateTabOverflow()
       }, 240)
     }
@@ -4145,7 +4190,7 @@ export class PaneView {
         else {
           // a folder's picture at the icon's size, as Explorer draws it: it lines up with the folders that have none
           const px = e.isDir ? size.icon : size.thumb
-          // kept alive by renderRows while this row is on screen (pruneThumbs cancels every other request)
+          // ranked by renderRows while this row is on screen (rankThumbs drops every other request)
           row.dataset['thumb'] = thumbKey(e, px)
           const now = shellThumb(e, px, this.thumbOwner, later)
           if (now === 'fallback') this.pageThumb(e, put)
@@ -4448,15 +4493,24 @@ export class PaneView {
     // a screen reader follows the cursor item (when it is drawn: the list is virtual)
     if (cursorShown) this.scroller.setAttribute('aria-activedescendant', this.cursorRowId)
     else this.scroller.removeAttribute('aria-activedescendant')
-    // thumbnails still queued for rows that scrolled away: drop them so the visible ones come first. What stays is
-    // what the rows on screen asked for (buildRow notes it), not a second guess at which items have pictures: a guess
+    // thumbnails in the order to make them: the rows on screen top to bottom, then the ones just below it (scrolling on
+    // is the likelier next step), then just above; requests of rows that scrolled away are dropped. The keys are what
+    // the rows on screen asked for (buildRow notes them), not a second guess at which items have pictures: a guess
     // that left folders out cancelled each folder's picture in the very pass that asked for it
-    const live = new Set<string>()
+    const top = this.scroller.scrollTop - ROWS_TOP
+    const bottom = top + this.scroller.clientHeight
+    const onScreen: string[] = []
+    const below: string[] = []
+    const above: string[] = []
     for (const i of shown) {
       const key = this.rowEls.get(v[i].path)?.dataset['thumb']
-      if (key) live.add(key)
+      if (!key) continue
+      const y = this.cellOf(g, i).y
+      if (y + cellH <= top) above.push(key)
+      else if (y >= bottom) below.push(key)
+      else onScreen.push(key)
     }
-    pruneThumbs(this.thumbOwner, live)
+    rankThumbs(this.thumbOwner, [...onScreen, ...below, ...above.reverse()])
   }
 
   /** the cursor row's element id (aria-activedescendant) */

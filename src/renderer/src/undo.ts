@@ -5,6 +5,7 @@ import { alert, confirm } from './dialog'
 import { baseName, isInsideOf, uid } from './format'
 import type { StepState } from './journal'
 import { batchLabelChanges, forgetLabels, labelsUnder, setLabel, type LabelColor } from './labels'
+import { listFolder } from './listfolder'
 import { compressPaths, onOpCompleted, renameAll, runRequest, trashSilently, unzipInto } from './ops'
 import { askNewPassword, PACK_EXT, type PackFormat, type PackLevel } from './pack-dialog'
 import { settings } from './state'
@@ -241,7 +242,7 @@ async function binCreated(path: string, isDir: boolean, mustAsk: boolean, made?:
     return 'gone'
   }
   if (isDir && mustAsk) {
-    const listing = await api.fs.list(path)
+    const listing = await listFolder(path)
     if (listing.entries.length && !(await confirm(t('フォルダーは空ではありません'), t('{name} の中身ごとごみ箱に移動しますか？', { name: baseName(path) }), t('ごみ箱へ'), true)))
       return 'cancelled'
   }

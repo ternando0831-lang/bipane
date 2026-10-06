@@ -11,6 +11,7 @@ import { companionKinds, photoGroups, withoutCompanions, type PhotoGroups } from
 import { readOnlyNotice } from './archives'
 import { infoToast } from './dialog'
 import { G } from './glyphs'
+import { isHeld } from './held'
 import { withKey } from './keys'
 
 /**
@@ -554,7 +555,7 @@ export class QuickLook {
     const key = `qlzoom|${lower(e.path)}|${Date.now()}`
     this.zoomKey = key
     img.classList.add('ql-loading')
-    const r = await api.inspect.image({ key, path: e.path, px: Math.min(px, FULL_PX) }).catch(() => null)
+    const r = await api.inspect.image({ key, path: e.path, px: Math.min(px, FULL_PX), urgent: true }).catch(() => null)
     img.classList.remove('ql-loading')
     if (this.zoomKey !== key) return // (fitted again, or moved on)
     this.zoomKey = null
@@ -627,20 +628,20 @@ export class QuickLook {
     if (k === 'Tab') return this.tabWithin(e)
     this.tips.classList.remove('on') // (the keys are known now)
     // (a held Space would open and close it over and over, as the list opens it again)
-    if (k === ' ' && e.repeat && !(e.target instanceof HTMLMediaElement)) return done()
+    if (k === ' ' && !(e.target instanceof HTMLMediaElement) && isHeld(e)) return done()
     // Esc backs out of 等倍 first, then out of the viewer
     if (k === 'Escape' && this.zoomed) return done(), this.unzoom()
     if (k === 'Escape' || (k === ' ' && !(e.target instanceof HTMLMediaElement))) return done(), this.close()
-    if ((k === 'z' || k === 'Z') && !e.ctrlKey && !e.altKey && !e.metaKey) return done(), e.repeat ? undefined : this.toggleZoom()
+    if ((k === 'z' || k === 'Z') && !e.ctrlKey && !e.altKey && !e.metaKey) return done(), isHeld(e) ? undefined : this.toggleZoom()
     if (k === 'ArrowRight' || k === 'ArrowDown' || k === 'PageDown') return done(), this.step(1)
     if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'PageUp') return done(), this.step(-1)
     if (k === 'Home') return done(), this.step(-Infinity)
     if (k === 'End') return done(), this.step(Infinity)
     if (k === 'Enter') return done(), this.openCurrent()
     // 写真の選別 (a held Delete repeats: only the press counts)
-    if (k === 'Delete' && !e.ctrlKey && !e.altKey) return done(), e.repeat ? undefined : void this.remove(e.shiftKey)
+    if (k === 'Delete' && !e.ctrlKey && !e.altKey) return done(), isHeld(e) ? undefined : void this.remove(e.shiftKey)
     // (held: only the press counts — a held 3 put the label on and off until it was let go)
-    if (/^[0-7]$/.test(k) && !e.ctrlKey && !e.altKey && !e.metaKey) return done(), e.repeat ? undefined : this.labelKey(Number(k))
+    if (/^[0-7]$/.test(k) && !e.ctrlKey && !e.altKey && !e.metaKey) return done(), isHeld(e) ? undefined : this.labelKey(Number(k))
     if (e.ctrlKey && !e.altKey && (k.toLowerCase() === 'z' || k.toLowerCase() === 'y')) return done(), void this.undoKey(k.toLowerCase() === 'y' || e.shiftKey)
     // everything else stays inside the viewer: the list underneath must not act on keys meant for it
     if (!e.ctrlKey && !e.altKey) e.stopPropagation()

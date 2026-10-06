@@ -59,8 +59,20 @@ namespace ShellHost {
     public static string Q(string s) {
       if (s == null) return "null";
       var sb = new StringBuilder(s.Length + 2);
-      sb.Append('"');
-      for (int i = 0; i < s.Length; i++) {
+      QInto(sb, s);
+      return sb.ToString();
+    }
+
+    /// <summary>`s` as a JSON string, written straight into `sb` — most names need no escaping and go in whole (a big
+    /// listing wrote every name through a builder of its own).</summary>
+    public static void QInto(StringBuilder sb, string s) {
+      int i = 0;
+      for (; i < s.Length; i++) {
+        char c = s[i];
+        if (c < 0x20 || c == '"' || c == '\\' || c == (char)0x2028 || c == (char)0x2029 || char.IsSurrogate(c)) break;
+      }
+      sb.Append('"').Append(s, 0, i);
+      for (; i < s.Length; i++) {
         char c = s[i];
         // a name can hold half of a surrogate pair (NTFS names are raw UTF-16): the UTF-8 writer would turn it into
         // U+FFFD, so it goes out escaped and two such names stay two names
@@ -84,7 +96,6 @@ namespace ShellHost {
         }
       }
       sb.Append('"');
-      return sb.ToString();
     }
     public static string B(bool b) { return b ? "true" : "false"; }
     public static string N(double v) { return v.ToString("R", System.Globalization.CultureInfo.InvariantCulture); }
@@ -163,7 +174,7 @@ namespace ShellHost {
       Ui.CreateControl();
       UiHandle = Ui.Handle; // force the handle on this thread
       MenuWindow = new MenuHost();
-      Thumbs.Start(3);
+      Thumbs.Start();
 
       var reader = new Thread(ReadLoop);
       reader.IsBackground = true;

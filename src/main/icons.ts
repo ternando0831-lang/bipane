@@ -47,7 +47,11 @@ export function getIconDataUrl(r: IconRequest): Promise<string> {
 export async function getThumb(r: ThumbRequest): Promise<ThumbResult> {
   if (!host.available()) return { fallback: true }
   try {
-    return await host.call<ThumbResult>('thumb', { key: r.key, path: r.path, px: r.px, cacheOnly: r.cacheOnly, folder: r.folder === true }, 30_000)
+    return await host.call<ThumbResult>(
+      'thumb',
+      { key: r.key, path: r.path, px: r.px, cacheOnly: r.cacheOnly, folder: r.folder === true, urgent: r.urgent === true },
+      30_000
+    )
   } catch (err) {
     if (host.isHostFailure(err)) return { fallback: true }
     // a timeout says nothing about the file (a slow NAS, a long queue): drop the request and let the row ask again

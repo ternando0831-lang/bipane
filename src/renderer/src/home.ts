@@ -70,8 +70,14 @@ export class HomeView {
     if (e.key === 'End') return go(cards.length - 1)
     if (e.key === 'Enter' && cur >= 0) {
       e.preventDefault()
-      cards[cur].click()
+      openers.get(cards[cur])?.(e.ctrlKey ? 'tab' : 'active')
     }
+  }
+
+  /** The card the click or the keys are on: selected, as an item in Explorer's home (the others not). */
+  private select(c: HTMLElement): void {
+    for (const x of this.root.querySelectorAll<HTMLElement>('.hcard.selected')) if (x !== c) x.classList.remove('selected')
+    c.classList.add('selected')
   }
 
   private card(opts: { label: string; sub?: string; path: string; isDir: boolean; icon: Node; menu?: MenuItem[]; fill?: number }): HTMLElement {
@@ -93,7 +99,18 @@ export class HomeView {
     if (opts.sub) text.append(el('div', 'hcard-sub', opts.sub))
     c.append(ic, text)
     const open = (where: NavWhere): void => (opts.isDir ? this.host.open(opts.path, where) : this.host.openFile(opts.path))
-    c.addEventListener('click', (e) => open(e.ctrlKey ? 'tab' : 'active'))
+    openers.set(c, open)
+    // a click selects and a double click opens, as in Explorer's home: one click opened, and a slip of the mouse opened a
+    // folder or a file (the user, 2026-10-07) — or the second click of a double click landed on an item of the folder
+    // the first had opened. 設定「シングルクリックで開く」 opens on one click here too, as in the list
+    c.addEventListener('focus', () => this.select(c))
+    c.addEventListener('click', (e) => {
+      this.select(c)
+      if (settings.singleClick && e.detail === 1) open(e.ctrlKey ? 'tab' : 'active')
+    })
+    c.addEventListener('dblclick', (e) => {
+      if (!settings.singleClick) open(e.ctrlKey ? 'tab' : 'active')
+    })
     c.addEventListener('auxclick', (e) => e.button === 1 && open('tab'))
     c.addEventListener('contextmenu', (e) => {
       e.preventDefault()
@@ -194,7 +211,11 @@ export class HomeView {
     const had = document.activeElement
     const kept = had instanceof HTMLElement && this.root.contains(had) ? { path: had.dataset['path'], index: this.cards().indexOf(had) } : null
     const last = this.host.lastSession?.()
-    this.root.replaceChildren(greeting, ...(last ? [this.lastStrip(last)] : []), ...sections.filter((s): s is HTMLElement => !!s))
+    // the drives and recent files as they were last time go up with the rest (every switch to a home tab draws the page
+    // again, and they came 25–60 ms after it, pushing nothing but popping in); what they are now replaces them below
+    const known = slower
+    const shownMore = known ? this.more(known.drives, known.files) : []
+    this.root.replaceChildren(greeting, ...(last ? [this.lastStrip(last)] : []), ...sections.filter((s): s is HTMLElement => !!s), ...shownMore)
     if (kept) {
       const cards = this.cards()
       const same = cards[kept.index]?.dataset['path'] === kept.path ? cards[kept.index] : cards.find((c) => c.dataset['path'] === kept.path)
@@ -203,6 +224,25 @@ export class HomeView {
     // slower sources arrive later; ignore them if the page was rebuilt meanwhile
     const [drives, files] = await Promise.all([api.fs.drives().catch((): DriveInfo[] => []), api.fs.recentFiles(12).catch((): RecentFile[] => [])])
     if (my !== this.seq) return
+    slower = { drives, files }
+    if (known && JSON.stringify(known) === JSON.stringify(slower)) return
+    // the keyboard on one of the cards being replaced stays on that card (or on the page)
+    const at = document.activeElement
+    const onMore = at instanceof HTMLElement && shownMore.some((s) => s.contains(at)) ? at.dataset['path'] : undefined
+    for (const s of shownMore) s.remove()
+    this.root.append(...this.more(drives, files))
+    // the card it was on was one of these (a drive, a recent item): back on it now that it is here again — it had been
+    // left on the last card above (a USB stick plugged in redraws the page: R4). Not when the keyboard went elsewhere
+    const want = onMore ?? kept?.path
+    if (want) {
+      const card = this.cards().find((c) => c.dataset['path'] === want)
+      const now = document.activeElement
+      if (card && card !== now && (now === document.body || this.root.contains(now))) card.focus({ preventScroll: true })
+    }
+  }
+
+  /** The drives and the recently used files, as sections (none for an empty one). */
+  private more(drives: DriveInfo[], files: RecentFile[]): HTMLElement[] {
     const driveCards = drives.map((d) =>
       this.card({
         label: `${d.label} (${d.path.slice(0, 2)})`,
@@ -219,13 +259,17 @@ export class HomeView {
       return this.card({ label: f.name, sub: `${parentOf(f.path) ?? ''}  ·  ${formatDate(f.at)}`, path: f.path, isDir: f.isDir, icon })
     })
     const more = [this.section(t('ドライブ'), ICON_DRIVE, driveCards), this.section(t('最近使った項目'), ICON_CLOCK, fileCards, 'hsec-files')]
-    this.root.append(...more.filter((s): s is HTMLElement => !!s))
-    // the card it was on was one of these (a drive, a recent item): back on it now that it is here again — it had been
-    // left on the last card above (a USB stick plugged in redraws the page: R4). Not when the keyboard went elsewhere
-    if (kept?.path) {
-      const card = this.cards().find((c) => c.dataset['path'] === kept.path)
-      const at = document.activeElement
-      if (card && card !== at && (at === document.body || this.root.contains(at))) card.focus({ preventScroll: true })
-    }
+    return more.filter((s): s is HTMLElement => !!s)
   }
+}
+
+/** each card's way of opening what it shows (Enter, the double click) */
+const openers = new WeakMap<HTMLElement, (where: NavWhere) => void>()
+
+/** what the drives and the recent files were when a home page last asked (both home pages share it) */
+let slower: { drives: DriveInfo[]; files: RecentFile[] } | null = null
+
+/** A drive came or went: the next home page waits for the drives as they are now (not one that was just taken out). */
+export function forgetHomeDrives(): void {
+  slower = null
 }

@@ -1,4 +1,4 @@
-import type { Entry } from '@shared/types'
+import type { Entry, ThumbResult } from '@shared/types'
 import { api } from './api'
 import { fileUrl } from './format'
 
@@ -7,8 +7,32 @@ import { fileUrl } from './format'
 const shellCache = new Map<string, string>()
 const shellOrder: string[] = []
 const SHELL_LIMIT = 600
-/** requests on the wire: key → the panes that want it (both may show the same folder) and the callbacks waiting */
-const inflight = new Map<string, { owners: Set<string>; waiters: Array<(url: string) => void> }>()
+
+/**
+ * A thumbnail asked for and not answered yet: waiting here (`sent` false) or with the helper. The helper is given a
+ * few at a time per lane, in the order the panes rank them (`rankThumbs`: the rows on screen first, top to bottom) —
+ * given all at once it took the newest first, so a screen filled from the bottom up and the rows below it came before
+ * the ones on it (a screen of phone DNGs: 9 s, the top-left one last; 2026-10-07).
+ */
+interface Want {
+  key: string
+  e: Entry
+  px: number
+  /** files' thumbnails and folders' pictures go to workers of their own in the helper */
+  lane: Lane
+  /** the panes that want it (both may show the same folder), each with its place in that pane's order */
+  owners: Map<string, number>
+  waiters: Array<(url: string) => void>
+  sent: boolean
+}
+type Lane = 'file' | 'folder'
+const wants = new Map<string, Want>()
+/** with the helper at once, per lane: a couple more than it has workers (3–6 for files, 2–4 for folders), so a worker
+ *  that finishes finds the next one there rather than waiting for the page to send it */
+const IN_FLIGHT: Record<Lane, number> = { file: 8, folder: 6 }
+const flying: Record<Lane, number> = { file: 0, folder: 0 }
+/** a row built but not ranked yet (its pane ranks its rows once they are all built) */
+const UNRANKED = Number.MAX_SAFE_INTEGER
 
 /** Result of `shellThumb`: a URL now, `null` = wait for onReady, `'fallback'` = draw it the old way. */
 export type ThumbNow = string | null | 'fallback'
@@ -16,7 +40,7 @@ export type ThumbNow = string | null | 'fallback'
 /**
  * Thumbnail for the icon view, from Windows (images, videos, PDFs, Office files — whatever has a thumbnail
  * handler). Online-only cloud files only get what Windows already has cached, so browsing never downloads them.
- * `owner` identifies the pane so its scrolled-away requests can be dropped with `pruneThumbs`.
+ * `owner` identifies the pane, which ranks its requests with `rankThumbs` (and so drops the ones scrolled away).
  * `onReady` receives the URL, or `'fallback'` when the helper is unavailable.
  */
 export function shellThumb(e: Entry, cssSize: number, owner: string, onReady: (url: string) => void): ThumbNow {
@@ -24,44 +48,111 @@ export function shellThumb(e: Entry, cssSize: number, owner: string, onReady: (u
   const key = `${e.path.toLowerCase()}|${e.mtime}|${e.size}|${px}`
   const hit = shellCache.get(key)
   if (hit !== undefined) return hit === 'fallback' ? 'fallback' : hit || null
-  const cur = inflight.get(key)
-  if (cur) {
-    cur.waiters.push(onReady)
-    cur.owners.add(owner)
-    return null
+  let w = wants.get(key)
+  if (!w) {
+    w = { key, e, px, lane: e.isDir ? 'folder' : 'file', owners: new Map(), waiters: [], sent: false }
+    wants.set(key, w)
   }
-  const rec = { owners: new Set([owner]), waiters: [onReady] }
-  inflight.set(key, rec)
-  void api.thumb.get({ key, path: e.path, px, cacheOnly: e.cloud === 1, folder: e.isDir }).then((r) => {
-    const current = inflight.get(key) === rec
-    if (current) inflight.delete(key)
-    if (r.cancelled) return // asked again later if the row comes back
-    const url = r.fallback ? 'fallback' : (r.url ?? '')
-    shellCache.set(key, url)
-    shellOrder.push(key)
-    while (shellOrder.length > SHELL_LIMIT) shellCache.delete(shellOrder.shift()!)
-    // waiters get the URL, or 'fallback' so they can draw it themselves (a request dropped meanwhile has none left:
-    // a row that came back asked anew)
-    if (url && current) for (const w of rec.waiters) w(url)
-  })
+  w.waiters.push(onReady)
+  if (!w.owners.has(owner)) w.owners.set(owner, UNRANKED)
+  // sent after the pane has ranked the rows it is building now (a pane that does not rank still gets them sent)
+  if (!shellPumpQueued) {
+    shellPumpQueued = true
+    queueMicrotask(pumpShell)
+  }
   return null
 }
 
-/** Drop this pane's queued requests whose keys are no longer on screen — cancelled once no pane wants them. */
-export function pruneThumbs(owner: string, liveKeys: Set<string>): void {
+/**
+ * This pane's thumbnails in the order to make them (`ordered`: keys, first first). Its other requests are dropped —
+ * cancelled in the helper once no pane wants them.
+ */
+export function rankThumbs(owner: string, ordered: string[]): void {
+  const place = new Map<string, number>()
+  ordered.forEach((k, i) => place.set(k, i))
   const drop: string[] = []
-  for (const [key, rec] of inflight) {
-    if (!rec.owners.has(owner) || liveKeys.has(key)) continue
-    rec.owners.delete(owner)
-    if (rec.owners.size) continue // the other pane still shows it
+  for (const [key, w] of wants) {
+    if (!w.owners.has(owner)) continue
+    const at = place.get(key)
+    if (at !== undefined) {
+      w.owners.set(owner, at)
+      continue
+    }
+    w.owners.delete(owner)
+    if (w.owners.size) continue // the other pane still shows it
     // forgotten here at once: asked again (the row scrolled back), it is a new request, not a wait on this one
-    inflight.delete(key)
-    drop.push(key)
+    wants.delete(key)
+    if (w.sent) drop.push(key)
   }
   if (drop.length) void api.thumb.cancel(drop)
+  pumpShell()
 }
 
-/** The key `shellThumb` uses, for `pruneThumbs`. */
+let shellPumpQueued = false
+/** Send the best-ranked waiting requests while their lane has room. */
+function pumpShell(): void {
+  shellPumpQueued = false
+  for (const lane of ['file', 'folder'] as const) {
+    while (flying[lane] < IN_FLIGHT[lane]) {
+      let best: Want | null = null
+      let bestAt = Infinity
+      for (const w of wants.values()) {
+        if (w.sent || w.lane !== lane) continue
+        let at = UNRANKED
+        for (const n of w.owners.values()) at = Math.min(at, n)
+        // (equal places — one from each pane — go in the order they were asked)
+        if (at < bestAt) {
+          best = w
+          bestAt = at
+        }
+      }
+      if (!best) break
+      send(best)
+    }
+  }
+}
+
+function send(w: Want): void {
+  w.sent = true
+  flying[w.lane]++
+  void api.thumb.get({ key: w.key, path: w.e.path, px: w.px, cacheOnly: w.e.cloud === 1, folder: w.e.isDir }).then(
+    (r) => answered(w, r),
+    () => answered(w, { none: true })
+  )
+}
+
+function answered(w: Want, r: ThumbResult): void {
+  // (a request dropped while with the helper keeps its place until the helper lets go of it: it may be running)
+  flying[w.lane]--
+  const current = wants.get(w.key) === w
+  if (current) wants.delete(w.key)
+  if (!r.cancelled) {
+    const url = r.fallback ? 'fallback' : (r.url ?? '')
+    shellCache.set(w.key, url)
+    shellOrder.push(w.key)
+    while (shellOrder.length > SHELL_LIMIT) shellCache.delete(shellOrder.shift()!)
+    // waiters get the URL, or 'fallback' so they can draw it themselves (a request dropped meanwhile has none left:
+    // a row that came back asked anew)
+    if (url && current) for (const f of w.waiters) f(url)
+  }
+  // (cancelled: asked again later if the row comes back)
+  pumpShell()
+}
+
+/** A thumbnail the list already has for this file (any size; the latest), or null: the preview shows it at once while
+ *  it decodes the picture itself. */
+export function listedThumb(e: Entry): string | null {
+  const head = `${e.path.toLowerCase()}|${e.mtime}|${e.size}|`
+  for (let i = shellOrder.length - 1; i >= 0; i--) {
+    const k = shellOrder[i]
+    if (!k.startsWith(head)) continue
+    const url = shellCache.get(k)
+    if (url && url !== 'fallback') return url
+  }
+  return null
+}
+
+/** The key `shellThumb` uses, for `rankThumbs`. */
 export function thumbKey(e: Entry, cssSize: number): string {
   const px = Math.round(cssSize * (window.devicePixelRatio || 1))
   return `${e.path.toLowerCase()}|${e.mtime}|${e.size}|${px}`

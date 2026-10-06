@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -37,8 +38,17 @@ namespace ShellHost {
     }
 
     static string Encode(BitmapSource frame, int w, int h, int orient, int frames, int px) {
+      int ow, oh;
+      string url = DataUrl(frame, orient, px, out ow, out oh);
+      bool swap = orient >= 5 && orient <= 8;
+      return J.Obj("url", J.Q(url), "w", (swap ? h : w).ToString(), "h", (swap ? w : h).ToString(), "frames", frames.ToString());
+    }
+
+    /// <summary>`frame` shrunk to fit `px` (never enlarged) and turned upright, as a JPEG data URL (PNG when it has
+    /// transparency); `outW` × `outH`: the size of what was encoded.</summary>
+    static string DataUrl(BitmapSource frame, int orient, int px, out int outW, out int outH) {
       BitmapSource src = frame;
-      double s = Math.Min(1.0, (double)px / Math.Max(w, h));
+      double s = Math.Min(1.0, (double)px / Math.Max(frame.PixelWidth, frame.PixelHeight));
       if (s < 1) {
         // shrink first and keep the result: a rotation on the full-size frame would be done at full size
         var small = new CachedBitmap(new TransformedBitmap(frame, new ScaleTransform(s, s)), BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
@@ -46,7 +56,6 @@ namespace ShellHost {
       }
       var turn = OrientTransform(orient);
       if (turn != null) src = new TransformedBitmap(src, turn);
-      bool swap = orient >= 5 && orient <= 8;
 
       bool alpha = HasAlpha(ref src);
       BitmapEncoder enc;
@@ -59,12 +68,97 @@ namespace ShellHost {
         enc = new JpegBitmapEncoder { QualityLevel = 88 };
         mime = "image/jpeg";
       }
+      outW = src.PixelWidth;
+      outH = src.PixelHeight;
       enc.Frames.Add(BitmapFrame.Create(src));
       using (var ms = new MemoryStream()) {
         enc.Save(ms);
-        return J.Obj(
-          "url", J.Q("data:" + mime + ";base64," + Convert.ToBase64String(ms.ToArray())),
-          "w", (swap ? h : w).ToString(), "h", (swap ? w : h).ToString(), "frames", frames.ToString());
+        return "data:" + mime + ";base64," + Convert.ToBase64String(ms.ToArray());
+      }
+    }
+
+    /// <summary>
+    /// The list's thumbnail of a photo Windows has not cached, made here. Windows makes uncached thumbnails one at a
+    /// time for the whole system — 36 JPEGs took 0.7 s on 1 to 8 threads, and on 1 to 4 processes, a phone DNG 0.65 s
+    /// each — while this runs on every thumbnail worker at once (the same 36 in 0.26 s on 6, the DNGs in 0.1 s each;
+    /// measured 2026-10-07). Null when it is not for here (no codec, too big to decode whole): Windows makes it then.
+    /// `raw`: the codec's own preview or thumbnail when one is big enough (an embedded JPEG), else the developed picture.
+    /// </summary>
+    public static string Thumb(string path, int px, bool raw) {
+      px = Math.Max(16, Math.Min(px, 1024));
+      using (var fs = Win.OpenRead(path)) {
+        BitmapDecoder dec;
+        try {
+          dec = BitmapDecoder.Create(fs, BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
+        } catch (NotSupportedException) {
+          return null;
+        } catch (FileFormatException) {
+          return null;
+        }
+        var frame = dec.Frames[0];
+        long pixels = (long)frame.PixelWidth * frame.PixelHeight;
+        // what decoding it may hold at once: a JPEG streams through the scaler (6 × 48 MP at once peaked at 43 MB);
+        // a RAW is developed whole (6 × 12 MP phone DNGs: 1 GB); anything else is taken as decoded whole
+        long cost = dec is JpegBitmapDecoder ? pixels : pixels * (raw ? 14 : 4);
+        if (!DecodeBudget.Take(cost)) return null;
+        try {
+          BitmapSource src = raw ? Embedded(dec, frame, px) ?? frame : frame;
+          int ow, oh;
+          string url = DataUrl(src, Orientation(frame), px, out ow, out oh);
+          return J.Obj("url", J.Q(url), "w", ow.ToString(), "h", oh.ToString());
+        } finally {
+          DecodeBudget.Give(cost);
+        }
+      }
+    }
+
+    /// <summary>A RAW's own smaller picture at least `px` on its long side and of the frame's shape (a letterboxed
+    /// thumbnail would show its bars), as stored — the frame's orientation turns it, as it does the frame.</summary>
+    static BitmapSource Embedded(BitmapDecoder dec, BitmapFrame frame, int px) {
+      double shape = (double)frame.PixelWidth / Math.Max(1, frame.PixelHeight);
+      Func<BitmapSource, bool> fits = (b) =>
+        b != null && Math.Max(b.PixelWidth, b.PixelHeight) >= px && Math.Abs((double)b.PixelWidth / Math.Max(1, b.PixelHeight) - shape) < shape * 0.02;
+      try {
+        var p = dec.Preview;
+        if (fits(p)) return p;
+      } catch { } // (codecs without one throw)
+      try {
+        var t = frame.Thumbnail;
+        if (fits(t)) return t;
+      } catch { }
+      return null;
+    }
+
+    /// <summary>
+    /// How much memory the thumbnails made here may hold at once: a sixteenth of the PC's memory, 256 MB to 1.5 GB. A
+    /// worker whose picture does not fit waits for the others; one bigger than all of it is left to Windows.
+    /// </summary>
+    static class DecodeBudget {
+      static readonly object gate = new object();
+      static long inUse;
+      static readonly long total = Total();
+
+      static long Total() {
+        var m = new MEMORYSTATUSEX();
+        m.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
+        long phys = Win.GlobalMemoryStatusEx(ref m) ? (long)m.ullTotalPhys : 4L << 30;
+        return Math.Max(256L << 20, Math.Min(1536L << 20, phys / 16));
+      }
+
+      public static bool Take(long bytes) {
+        if (bytes > total) return false;
+        lock (gate) {
+          while (inUse > 0 && inUse + bytes > total) Monitor.Wait(gate);
+          inUse += bytes;
+        }
+        return true;
+      }
+
+      public static void Give(long bytes) {
+        lock (gate) {
+          inUse -= bytes;
+          Monitor.PulseAll(gate);
+        }
       }
     }
 
@@ -139,11 +233,33 @@ namespace ShellHost {
 
     /// <summary>Every extension an installed WIC decoder claims (".heic", ".cr3", …), lower-case.</summary>
     public static string Extensions() {
+      var items = new List<string>();
+      foreach (var s in ExtensionSet()) items.Add(J.Q(s));
+      return J.Arr(items);
+    }
+
+    static volatile SortedSet<string> extensionSet;
+    static readonly object extensionGate = new object();
+    /// <summary>
+    /// The same as a set, read once (codecs installed while the app runs show up at its next start) and by one thread:
+    /// six thumbnail workers reading it at once on their first photo waited 1.3 s, all but one, until that one had
+    /// nothing left to do (2026-10-07). Read on the pool at the helper's start (Thumbs.Start), before any thumbnail asks.
+    /// </summary>
+    public static SortedSet<string> ExtensionSet() {
+      var known = extensionSet;
+      if (known != null) return known;
+      lock (extensionGate) {
+        if (extensionSet == null) extensionSet = ReadExtensions();
+        return extensionSet;
+      }
+    }
+
+    static SortedSet<string> ReadExtensions() {
       var exts = new SortedSet<string>(StringComparer.Ordinal);
       object factory = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("cacaf262-9370-4615-a13b-9f5539da4c0a")));
       try {
         IEnumUnknown e;
-        if (((IWICImagingFactory)factory).CreateComponentEnumerator(1 /*WICDecoder*/, 0, out e) != 0 || e == null) return "[]";
+        if (((IWICImagingFactory)factory).CreateComponentEnumerator(1 /*WICDecoder*/, 0, out e) != 0 || e == null) return exts;
         object o;
         uint n;
         while (e.Next(1, out o, out n) == 0 && n == 1) {
@@ -165,9 +281,7 @@ namespace ShellHost {
       } finally {
         Marshal.ReleaseComObject(factory);
       }
-      var items = new List<string>();
-      foreach (var s in exts) items.Add(J.Q(s));
-      return J.Arr(items);
+      return exts;
     }
   }
 }

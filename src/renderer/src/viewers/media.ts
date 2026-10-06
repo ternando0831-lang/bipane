@@ -3,6 +3,7 @@ import { t } from '@shared/i18n'
 import { formatKind } from '@shared/formats'
 import { api } from '../api'
 import { fileUrl } from '../format'
+import { listedThumb } from '../thumbs'
 import { el, type ViewCtx } from './ctx'
 
 const CANNOT_PLAY = (): string => t('このアプリでは再生できない形式です')
@@ -67,7 +68,8 @@ const decoding = new Map<string, Promise<DecodedImage>>()
 const DECODED_MAX = 24
 const decodeKey = (e: Entry, px: number): string => `${e.path.toLowerCase()}|${e.mtime}|${e.size}|${px}`
 
-function decode(e: Entry, px: number, key: string): Promise<DecodedImage> {
+/** `urgent`: the picture on show (before the list's thumbnails in the helper), not one decoded ahead */
+function decode(e: Entry, px: number, key: string, urgent: boolean): Promise<DecodedImage> {
   const k = decodeKey(e, px)
   const hit = decoded.get(k)
   if (hit) {
@@ -77,8 +79,8 @@ function decode(e: Entry, px: number, key: string): Promise<DecodedImage> {
   }
   // already on its way (decoded ahead): wait for that one; if it was dropped before it started, ask again
   const running = decoding.get(k)
-  if (running) return running.then((r) => (r.cancelled ? decode(e, px, key) : r))
-  const p = api.inspect.image({ key, path: e.path, px }).then((r) => {
+  if (running) return running.then((r) => (r.cancelled ? decode(e, px, key, urgent) : r))
+  const p = api.inspect.image({ key, path: e.path, px, urgent }).then((r) => {
     decoding.delete(k)
     if (r.url) {
       decoded.set(k, r)
@@ -100,15 +102,20 @@ export async function wicImage(ctx: ViewCtx): Promise<void> {
   img.alt = e.name
   img.addEventListener('dblclick', () => void api.shell.open(e.path))
   if (!decoded.has(decodeKey(e, px))) {
-    // while it is decoded: the thumbnail Windows has cached for it, if any (a few ms), shown soft
-    void api.thumb.get({ key: ctx.key('ph'), path: e.path, px: 256, cacheOnly: true }).then((th) => {
-      if (!ctx.alive() || !th.url || img.src) return
-      img.src = th.url
+    // while it is decoded: the list's thumbnail of it, or the one Windows has cached (a few ms), shown soft
+    const listed = listedThumb(e)
+    const soft = (url: string): void => {
+      img.src = url
       img.classList.add('pv-placeholder')
       ctx.stage.append(img)
-    })
+    }
+    if (listed) soft(listed)
+    else
+      void api.thumb.get({ key: ctx.key('ph'), path: e.path, px: 256, cacheOnly: true, urgent: true }).then((th) => {
+        if (ctx.alive() && th.url && !img.src) soft(th.url)
+      })
   }
-  const r = await decode(e, px, ctx.key('img'))
+  const r = await decode(e, px, ctx.key('img'), true)
   if (!ctx.alive() || r.cancelled) return
   if (!r.url) {
     img.remove()
@@ -126,7 +133,7 @@ export async function wicImage(ctx: ViewCtx): Promise<void> {
   if (r.frames && r.frames > 1) ctx.row(t('ページ'), t('{n} ページ（1 ページ目を表示）', { n: r.frames }))
   // the pictures either side of it in the list, for the next arrow key (after this one: they never hold it up)
   for (const n of ctx.neighbors())
-    if (!n.isDir && n.cloud !== 1 && formatKind(n.ext) === 'wic') void decode(n, px, ctx.key('ahead|' + n.path.toLowerCase()))
+    if (!n.isDir && n.cloud !== 1 && formatKind(n.ext) === 'wic') void decode(n, px, ctx.key('ahead|' + n.path.toLowerCase()), false)
 }
 
 const FONT_SIZES = [12, 18, 24, 36, 48, 72]

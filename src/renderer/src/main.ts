@@ -11,6 +11,7 @@ import { isDialogOpen } from './dialog'
 import { inArchive, readOnlyNotice } from './archives'
 import { setEjectHooks } from './eject'
 import { existsCached, forgetExists } from './exists'
+import { forgetHomeDrives } from './home'
 import { askRemovePermanent, askTrash, checkClipboard, copyOrMove, onClipboardState, onOpCompleted, onRenamed, setFileHolder, whenOpsIdle } from './ops'
 import { compareListChanged, compareOn, compareOnlyDiff, holdCompare, setCompare, setCompareOnlyDiff, setupCompare } from './comparemode'
 import { usesLabels } from './filter'
@@ -585,6 +586,10 @@ function setShowHidden(on: boolean): void {
   }
   sidebar.refreshTree() // (the tree lists hidden folders too while they are shown)
   compareListChanged() // (hidden items are compared while they are shown)
+  // a folder in the preview: its items and their count follow (the same item, so it was not drawn again). Only a
+  // folder: a playing video would start over
+  const cur = active().cursorEntry
+  if (preview.visible && cur?.isDir) void preview.show(cur, true)
   persist()
 }
 
@@ -840,6 +845,7 @@ setEjectHooks({
 })
 api.fs.onDrivesChanged(() => {
   forgetExists()
+  forgetHomeDrives()
   for (const p of panes) p.refreshHome()
 })
 

@@ -1,4 +1,4 @@
-import type { Entry, FileDetail } from '@shared/types'
+import type { Entry, FileDetail, FolderPeek } from '@shared/types'
 import { t } from '@shared/i18n'
 import { formatKind } from '@shared/formats'
 import { api } from './api'
@@ -227,7 +227,7 @@ export class Preview {
       return
     }
     if (e.isDir) {
-      this.showFolder(e, my, rows, addRow)
+      this.showFolder(e, my, rows)
       return
     }
     if (e.cloud) addRow(t('状態'), CLOUD_LABEL[e.cloud])
@@ -480,9 +480,8 @@ export class Preview {
     }
   }
 
-  private showFolder(e: Entry, my: number, rows: HTMLElement, addRow: (k: string, v: string) => void): void {
-    if (this.folderContents) this.folderItems(e, my, addRow)
-    else {
+  private showFolder(e: Entry, my: number, rows: HTMLElement): void {
+    if (!this.folderContents) {
       const icon = iconEl(e, 128)
       icon.classList.add('pv-folder-icon')
       this.stage.append(icon)
@@ -506,29 +505,58 @@ export class Preview {
       )
     }
     rows.append(el('div', 'pv-k', t('サイズ')), this.sizeCell)
+    // (after the size: the item count comes last whenever it is known)
+    if (this.folderContents) this.folderItems(e, my, rows)
   }
 
-  /** A look inside the folder: its first items (the listing reads names only — nothing is downloaded or opened). */
-  private folderItems(e: Entry, my: number, addRow: (k: string, v: string) => void): void {
+  /**
+   * A look inside the folder: its first items (the listing reads names only — nothing is downloaded or opened). The
+   * main process picks them (fs.peek): a folder of 100,000 items costs the page 200 of them, not the whole listing.
+   * One seen lately shows at once while it is read again; stepping through folders with a key held down, the ones the
+   * cursor only passes are not read (one read at a time, then the latest).
+   */
+  private folderItems(e: Entry, my: number, rows: HTMLElement): void {
     const inside = el('div', 'pv-folder')
     this.stage.append(inside)
-    void api.fs.list(e.path).then((r) => {
-      if (my !== this.seq) return
+    let count: HTMLElement | null = null
+    let shown: FolderPeek | null = null
+    const draw = (r: FolderPeek): void => {
+      shown = r
+      inside.replaceChildren()
       if (r.error) return void inside.append(el('div', 'pv-empty', r.error))
-      const items = r.entries
-        .filter((x) => !x.system && (settings.showHidden || !x.hidden))
-        // one collator for the whole sort (localeCompare with options builds one per comparison: 10,000 items held
-        // the page for half a second)
-        .sort((a, b) => Number(b.isDir) - Number(a.isDir) || NAME_ORDER.compare(a.name, b.name))
-      if (!items.length) return void inside.append(el('div', 'pv-empty', t('このフォルダーは空です')))
-      const SHOW = 200
-      for (const x of items.slice(0, SHOW)) {
+      if (!r.total) return void inside.append(el('div', 'pv-empty', t('このフォルダーは空です')))
+      // (the main process picked them in the list's order; the same order here as before it did)
+      const items = [...r.entries].sort((a, b) => Number(b.isDir) - Number(a.isDir) || NAME_ORDER.compare(a.name, b.name))
+      for (const x of items) {
         const row = el('div', 'pv-folder-row' + (x.hidden ? ' hidden' : ''))
         row.append(iconEl(x), el('span', 'pv-folder-name', x.name))
         inside.append(row)
       }
-      if (items.length > SHOW) inside.append(el('div', 'pv-more', t('…他 {n} 件', { n: (items.length - SHOW).toLocaleString() })))
-      addRow(t('項目'), t('{n} 個の項目', { n: items.length.toLocaleString() }))
+      if (r.total > items.length) inside.append(el('div', 'pv-more', t('…他 {n} 件', { n: (r.total - items.length).toLocaleString() })))
+      const text = t('{n} 個の項目', { n: r.total.toLocaleString() })
+      if (count) count.textContent = text
+      else rows.append(el('div', 'pv-k', t('項目')), (count = el('div', 'pv-v', text)))
+    }
+    const key = `${e.path.toLowerCase()}|${settings.showHidden ? 1 : 0}`
+    const known = peeks.get(key)
+    if (known && known.mtime === e.mtime) draw(known.r)
+    // seen moments ago and unchanged since (a folder's time moves when an item in it is added, removed or renamed)
+    if (known && known.mtime === e.mtime && performance.now() - known.at < PEEK_FRESH_MS) return
+    peekInTurn(async () => {
+      if (my !== this.seq) return // passed by
+      const r = await api.fs.peek(e.path, PEEK_SHOW, settings.showHidden).catch((err: unknown) => ({
+        path: e.path,
+        entries: [],
+        total: 0,
+        error: err instanceof Error ? err.message : String(err)
+      }))
+      if (!r.error) {
+        peeks.delete(key)
+        peeks.set(key, { mtime: e.mtime, at: performance.now(), r })
+        while (peeks.size > PEEK_KEEP) peeks.delete(peeks.keys().next().value!)
+      }
+      if (my !== this.seq || (shown && samePeek(shown, r))) return
+      draw(r)
     })
   }
 
@@ -537,7 +565,7 @@ export class Preview {
 
   /** Windows' thumbnail at `px` device pixels in the stage (before `before`, or first); `fallback` text when there is none. */
   private async shellThumb(e: Entry, my: number, fallback: string | null, px: number, before?: HTMLElement): Promise<void> {
-    const r = await api.thumb.get({ key: `pv|${e.path.toLowerCase()}|${e.mtime}|${px}`, path: e.path, px, cacheOnly: e.cloud === 1 })
+    const r = await api.thumb.get({ key: `pv|${e.path.toLowerCase()}|${e.mtime}|${px}`, path: e.path, px, cacheOnly: e.cloud === 1, urgent: true })
     if (my !== this.seq) return
     if (r.url) {
       const img = el('img', 'pv-image')
@@ -550,3 +578,31 @@ export class Preview {
 }
 
 const CLOUD_LABEL = { 0: '', 1: t('クラウドのみ'), 2: t('このデバイスで使用可能'), 3: t('常にこのデバイスに保持') } as const
+
+// ---- looks into folders ----
+const PEEK_SHOW = 200
+/** folders looked into lately (path and whether hidden items show → what was found), the oldest dropped past this */
+const PEEK_KEEP = 64
+/** one found this long ago is shown and not read again, when the folder's time is the same */
+const PEEK_FRESH_MS = 30_000
+const peeks = new Map<string, { mtime: number; at: number; r: FolderPeek }>()
+let peeking = false
+let peekNext: (() => Promise<void>) | null = null
+/** One read at a time; a newer one waiting replaces the one that waited before it (that folder was passed by). */
+function peekInTurn(run: () => Promise<void>): void {
+  if (peeking) {
+    peekNext = run
+    return
+  }
+  peeking = true
+  void run().finally(() => {
+    peeking = false
+    const next = peekNext
+    peekNext = null
+    if (next) peekInTurn(next)
+  })
+}
+function samePeek(a: FolderPeek, b: FolderPeek): boolean {
+  if (a.total !== b.total || a.error !== b.error || a.entries.length !== b.entries.length) return false
+  return a.entries.every((x, i) => x.name === b.entries[i].name && x.hidden === b.entries[i].hidden && x.attr === b.entries[i].attr)
+}

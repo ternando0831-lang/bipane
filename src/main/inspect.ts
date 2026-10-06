@@ -29,9 +29,9 @@ export async function details(req: { key: string; path: string }): Promise<FileD
   }
 }
 
-export async function image(req: { key: string; path: string; px: number }): Promise<DecodedImage> {
+export async function image(req: { key: string; path: string; px: number; urgent?: boolean }): Promise<DecodedImage> {
   try {
-    const r = await queued<DecodedImage>('image', { key: req.key, path: req.path, px: req.px }, 60_000)
+    const r = await queued<DecodedImage>('image', { key: req.key, path: req.path, px: req.px, urgent: req.urgent === true }, 60_000)
     if (r === 'failed') return { fallback: true }
     if (r === 'cancelled') return { cancelled: true }
     return r

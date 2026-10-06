@@ -38,9 +38,17 @@ export interface StatInfo {
   birthtime: number
 }
 
+/** A listing row as the helper writes it: [name, attributes, size, mtime (ms), creation time (ms), reparse tag] */
+export type ListingRow = [string, number, number, number, number, number]
+
 export interface DirListing {
   path: string
   entries: Entry[]
+  /** the items as the helper's rows, `entries` left empty: the page makes the entries (@shared/rows) — copying 100,000
+   *  entry objects to the page took 0.15 s, the rows a fifth of that (2026-10-07). `prefix`: what goes before each
+   *  name in its path */
+  rows?: ListingRow[]
+  prefix?: string
   error?: string
   /** the error was a refusal (no permission, sign-in needed), not a missing folder */
   denied?: boolean
@@ -50,6 +58,18 @@ export interface DirListing {
   archive?: { file: string; inner: string }
   /** inside an archive whose names are encrypted too: the password opens it (the error says so) */
   locked?: boolean
+}
+
+/** A look into a folder for the preview: its first items (folders first, by name) and how many it holds — the hidden
+ *  ones counted and listed only when shown, protected OS files never. */
+export interface FolderPeek {
+  path: string
+  /** at most the number asked for */
+  entries: Entry[]
+  /** all the items that would be shown */
+  total: number
+  error?: string
+  denied?: boolean
 }
 
 export interface DriveInfo {
@@ -278,9 +298,10 @@ export interface ThumbRequest {
   px: number
   /** only what Windows already has cached (online-only cloud files must not be downloaded for a preview) */
   cacheOnly: boolean
-  /** a folder's picture (the folder with a look inside): made only when no file thumbnail or preview picture is
-   *  waiting, one at a time, so it never holds those up */
+  /** a folder's picture (the folder with a look inside): made on the helper's folder workers, beside the files' */
   folder?: boolean
+  /** the preview's own (the item on show): taken before the list's thumbnails */
+  urgent?: boolean
 }
 
 export interface ThumbResult {
@@ -439,6 +460,9 @@ export interface ClipboardFiles {
 export interface ExploreApi {
   fs: {
     list(path: string): Promise<DirListing>
+    /** The preview's look into a folder: its first `max` items and the count, not the whole listing (a folder of
+     *  100,000 is a few hundred items' worth of work for the page, not all of them) */
+    peek(path: string, max: number, showHidden: boolean): Promise<FolderPeek>
     drives(): Promise<DriveInfo[]>
     places(): Promise<QuickPlace[]>
     /** Recently opened files (Windows Recent shortcuts), newest first. */
@@ -517,8 +541,9 @@ export interface ExploreApi {
   inspect: {
     /** Explorer's details for it; null when unavailable or cancelled (`key` cancels through `thumb.cancel`) */
     details(req: { key: string; path: string }): Promise<FileDetail[] | null>
-    /** A picture Chromium cannot draw, decoded to fit `px` device pixels (`key` cancels through `thumb.cancel`) */
-    image(req: { key: string; path: string; px: number }): Promise<DecodedImage>
+    /** A picture Chromium cannot draw, decoded to fit `px` device pixels (`key` cancels through `thumb.cancel`);
+     *  `urgent`: the one on show, before the list's thumbnails (not one decoded ahead) */
+    image(req: { key: string; path: string; px: number; urgent?: boolean }): Promise<DecodedImage>
     /** Extensions the PC's WIC codecs decode (".heic", ".cr3", …); a fixed list when the helper is unavailable */
     imageExts(): Promise<string[]>
     exe(req: { key: string; path: string }): Promise<ExeInfo | null>

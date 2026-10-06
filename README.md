@@ -49,11 +49,13 @@ npm run dist       # electron-builder で dist/ に配布フォルダを生成
 
 ```
 native/exploreme-shell/  Windows 補助プロセス（C#、Windows 標準の csc でビルド → resources/exploreme-shell.exe）
-                         一覧・アイコン・サムネイル・シェルメニュー・プロパティ・クリップボード・ごみ箱
+                         一覧・アイコン・サムネイル（Windows のキャッシュに無い写真は WIC で並行にデコード）・
+                         シェルメニュー・プロパティ・クリップボード・ごみ箱
 scripts/build-native.mjs 補助プロセスのビルド（npm run dev / build / dist の前に自動）
 src/main/      メインプロセス（IPC ハンドラ）
   shellhost.ts 補助プロセスの起動・要求・異常時のフォールバック判定
   listing.ts   一覧取得（補助プロセス、失敗時は readdir + stat + attrib.exe）・ドライブ・クイックアクセス・最近使ったファイル
+  rows.ts      補助プロセスの行 → 項目（パスの組み立て）、プレビュー用にフォルダーの先頭 200 件を選ぶ（fs:peek）
   fsops.ts     コピー／移動／削除／監視、キャンセル可能なジョブ登録、失敗の記録と検証（filetools.ts: 比較・空フォルダーの片付け）
   netguard.ts  ほかの PC のパスへの呼び出し（サーバーごとの同時数・期限・応答しないサーバーを休ませる）
   archive.ts   圧縮（zip は yazl、tar・tar.gz は tarwriter.ts、7z は sevenzip.ts へ）・zip の展開（yauzl。tar.exe は範囲外の名前で落ちるため使わない）
@@ -83,7 +85,9 @@ src/renderer/  UI（フレームワーク不使用の TypeScript）
   comparemode.ts フォルダーの比較（Shift+F2）の状態。判定は src/shared/compare.ts
   quicklook.ts クイックルック（写真の選別: Delete・1〜7 のラベル。companions.ts が RAW＋JPEG などの組）
   pack-dialog.ts その他の形式で圧縮（7z・zip・tar・tar.gz、強さ、7z のパスワード）
-  settings-dialog.ts / rename-dialog.ts（renamepattern.ts: {date}）/ dirsize.ts / thumbs.ts / dialog.ts / menu.ts / icons.ts / format.ts / state.ts
-src/shared/    型定義（IPC の契約）、compare.ts（「新しい」の 2 秒と比較の判定）
+  thumbs.ts    サムネイルの要求（画面の行から上から順に、補助プロセスへは数本ずつ）
+  listfolder.ts 一覧の取得（main から行のまま届いたものを項目にする。api.fs.list を直接使わない）
+  settings-dialog.ts / rename-dialog.ts（renamepattern.ts: {date}）/ dirsize.ts / dialog.ts / menu.ts / icons.ts / format.ts / state.ts
+src/shared/    型定義（IPC の契約）、compare.ts（「新しい」の 2 秒と比較の判定）、rows.ts（一覧の行 → 項目。main とページの両方で使う）
 design/        旧デザイン（Claude Design「新UI」）の記録。現在の見た目の基準は Windows 11 のエクスプローラー
 ```

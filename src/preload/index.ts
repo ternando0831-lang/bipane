@@ -24,6 +24,7 @@ function on<T>(channel: string): (cb: (v: T) => void) => () => void {
 const api: ExploreApi = {
   fs: {
     list: (p) => invoke('fs:list', p),
+    peek: (p, max, showHidden) => invoke('fs:peek', p, max, showHidden),
     drives: () => invoke('fs:drives'),
     places: () => invoke('fs:places'),
     recentFiles: (n) => invoke('fs:recentFiles', n),

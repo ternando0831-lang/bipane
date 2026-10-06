@@ -1,5 +1,6 @@
-// Shell icons (system image list, per extension) and thumbnails (IShellItemImageFactory) as data URLs, and the
-// preview's other per-file requests (decoded pictures, details, programs' signatures) in queues it can cancel by key.
+// Shell icons (system image list, per extension) and thumbnails (IShellItemImageFactory; photos it has not cached are
+// decoded here) as data URLs, and the preview's other per-file requests (decoded pictures, details, programs'
+// signatures) in queues it can cancel by key.
 // Icons have their own STA thread so a slow thumbnail provider can never hold up the list's icons.
 using System;
 using System.Collections.Generic;
@@ -13,30 +14,25 @@ using System.Threading;
 namespace ShellHost {
   static class Thumbs {
     /// <summary>Op: "thumb" (shell thumbnail), "image" (WicImage), "details" (Props), "fileInfo" / "certs" (FileInfoOp)
-    /// — icons use Mode instead.</summary>
-    class Job { public long Id; public string Key; public string Path; public int Px; public bool CacheOnly; public bool IsIcon; public string Mode; public string Op; public DateTime Queued; }
+    /// — icons use Mode instead. Urgent: the preview's own (the item on show), ahead of the list's.</summary>
+    class Job { public long Id; public string Key; public string Path; public int Px; public bool CacheOnly; public bool IsIcon; public bool Urgent; public bool Folder; public string Mode; public string Op; public DateTime Queued; }
 
     static readonly object gate = new object();
-    /// <summary>shell thumbnails and pictures decoded for the preview (both read and decode files)</summary>
+    /// <summary>
+    /// shell thumbnails and pictures decoded for the preview (both read and decode files). The preview's (urgent) first,
+    /// then the list's in the order they came: the page sends the rows on screen first, top to bottom, and only as many
+    /// as the workers can take next (thumbs.ts) — taking the newest first, a screen filled from the bottom up, rows below
+    /// the screen first: 9 s for a screen of phone DNGs, the top-left one last (measured 2026-10-07)
+    /// </summary>
     static readonly List<Job> thumbQueue = new List<Job>();
     /// <summary>
     /// folders' pictures (the folder with a look inside: Windows reads into the folder and makes a picture of what it
-    /// finds, as costly as a file's thumbnail). The thumbnail workers take one only when no thumbnail or preview picture
-    /// is waiting, and never all of them at once: asked along with the files on screen they made the files' thumbnails
-    /// come about 0.2 s later on a first view and twice as late from the cache (measured 2026-09-29). Oldest first: only
-    /// the rows on screen are left in it (the page drops the others), and the top ones were asked for first — newest
-    /// first, one at a time, a screen of slow folders filled from the bottom and the top rows ran into the main
-    /// process's 30 s limit (R4 review)
+    /// finds, as costly as a file's thumbnail), oldest first, on workers of their own: behind the file thumbnails, two
+    /// at a time and only once those were done, a screen of folders took 0.66 s when Windows had not seen the pictures
+    /// inside (2026-10-07). On the same workers they made the files' thumbnails wait (2026-09-29); beside them they only
+    /// share the processor
     /// </summary>
     static readonly List<Job> folderQueue = new List<Job>();
-    /// <summary>the workers making a folder's picture now; the watchdog takes out one it replaces</summary>
-    static readonly HashSet<Thread> folderWorkers = new HashSet<Thread>();
-    /// <summary>when the last thumbnail or folder picture was asked for (ms on a clock that only goes forward): a folder's
-    /// picture waits until the asking has paused this long, since a screen asks for its folders (at the top) just
-    /// before its files</summary>
-    static long lastAsk;
-    static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
-    const int FolderGraceMs = 50;
     /// <summary>the preview's details (property handlers): their own worker so they never wait behind a screen of
     /// thumbnails, and a stuck handler is replaced by the watchdog like any other</summary>
     static readonly List<Job> infoQueue = new List<Job>();
@@ -49,7 +45,7 @@ namespace ShellHost {
     /// <summary>an item's own icon (drives, shortcuts, customised folders) reads the item: a disconnected network drive
     /// can hold it for many seconds, so these wait in their own line and never hold up the list's type icons</summary>
     static readonly List<Job> fileIconQueue = new List<Job>();
-    enum Kind { Thumb, Icon, FileIcon, Info, Inspect }
+    enum Kind { Thumb, Folder, Icon, FileIcon, Info, Inspect }
     /// <summary>keys cancelled while their job was running: that job answers {cancelled} instead of its (large) result</summary>
     static readonly HashSet<string> cancelled = new HashSet<string>();
     /// <summary>keys of the thumbnail / image / details / fileInfo / certs jobs being worked on now, with how many</summary>
@@ -60,18 +56,37 @@ namespace ShellHost {
     const int IconCacheMax = 3000;
     /// <summary>when each worker picked up its current job (watchdog)</summary>
     static readonly Dictionary<Thread, DateTime> busySince = new Dictionary<Thread, DateTime>();
-    static int thumbWorkers;
 
-    public static void Start(int workers) {
-      thumbWorkers = workers;
-      for (int i = 0; i < workers; i++) StartWorker(Kind.Thumb);
+    /// <summary>
+    /// How many of each. Photos Windows has not cached are decoded here, on every thumbnail worker at once (ThumbJson —
+    /// Windows makes uncached thumbnails one at a time for the whole system, however many ask), so more workers fill a
+    /// screen sooner: half the logical processors, 3 to 6. Folders' pictures (Windows' own; from its cache they come
+    /// side by side): a quarter, 2 to 4. Items' own icons read an exe or a shortcut each: 2.
+    /// EXPLOREME_THUMB_WORKERS / EXPLOREME_FOLDER_WORKERS override (measuring).
+    /// </summary>
+    public static void Start() {
+      int cpus = Environment.ProcessorCount;
+      int thumbs = Workers("EXPLOREME_THUMB_WORKERS", Math.Max(3, Math.Min(6, cpus / 2)));
+      int folders = Workers("EXPLOREME_FOLDER_WORKERS", Math.Max(2, Math.Min(4, cpus / 4)));
+      for (int i = 0; i < thumbs; i++) StartWorker(Kind.Thumb);
+      for (int i = 0; i < folders; i++) StartWorker(Kind.Folder);
       StartWorker(Kind.Icon);
+      StartWorker(Kind.FileIcon);
       StartWorker(Kind.FileIcon);
       StartWorker(Kind.Info);
       StartWorker(Kind.Inspect);
+      // which photos are made here depends on the codecs: known before the first thumbnail is asked for
+      ThreadPool.QueueUserWorkItem(delegate {
+        try { WicImage.ExtensionSet(); } catch { }
+      });
       var dog = new Thread(Watchdog);
       dog.IsBackground = true;
       dog.Start();
+    }
+
+    static int Workers(string env, int def) {
+      int n;
+      return int.TryParse(Environment.GetEnvironmentVariable(env), out n) && n >= 1 && n <= 32 ? n : def;
     }
 
     static void StartWorker(Kind kind) {
@@ -89,11 +104,12 @@ namespace ShellHost {
         var stuck = new List<Thread>();
         lock (gate) {
           foreach (var kv in busySince) if ((DateTime.UtcNow - kv.Value).TotalSeconds > 20) stuck.Add(kv.Key);
-          foreach (var t in stuck) busySince.Remove(t);
-          // a folder stuck in its picture must not keep the other folders waiting
-          bool freed = false;
-          foreach (var t in stuck) freed |= folderWorkers.Remove(t);
-          if (freed) Monitor.PulseAll(gate);
+          foreach (var t in stuck) {
+            busySince.Remove(t);
+            // (counted out here: a stuck thumbnail must not hold Windows' own making of the photos back for good)
+            if (t.Name == "Thumb" || t.Name == "Folder") foreground--;
+          }
+          Monitor.PulseAll(gate);
         }
         foreach (var t in stuck) {
           Program.Log("worker stuck, replacing " + t.Name);
@@ -108,20 +124,31 @@ namespace ShellHost {
     }
 
     /// <summary>
-    /// `op`: "thumb" / "image" go to the thumbnail workers ("thumb" with `folder`: behind them, see folderQueue),
-    /// "details" to the info worker, "fileInfo" / "certs" to the inspect worker. `key` (optional) is what thumbCancel
-    /// names to drop the request.
+    /// `op`: "thumb" / "image" go to the thumbnail workers ("thumb" with `folder`: to the folder workers), "details" to
+    /// the info worker, "fileInfo" / "certs" to the inspect worker. `key` (optional) is what thumbCancel names to drop
+    /// the request; `urgent`: the preview's own, taken before the list's.
     /// </summary>
     public static void Enqueue(long id, Args a, string op) {
-      var j = new Job { Id = id, Key = a.StrOr("key", ""), Path = a.Str("path"), Px = a.Int("px", 96), CacheOnly = a.Bool("cacheOnly"), Op = op, Queued = DateTime.UtcNow };
+      var j = new Job {
+        Id = id, Key = a.StrOr("key", ""), Path = a.Str("path"), Px = a.Int("px", 96), CacheOnly = a.Bool("cacheOnly"), Urgent = a.Bool("urgent"),
+        Folder = op == "thumb" && a.Bool("folder"), Op = op, Queued = DateTime.UtcNow
+      };
       lock (gate) {
         cancelled.Remove(j.Key);
-        var q = op == "details" ? infoQueue : op == "fileInfo" || op == "certs" ? inspectQueue :
-          op == "thumb" && a.Bool("folder") ? folderQueue : thumbQueue;
+        var q = op == "details" ? infoQueue : op == "fileInfo" || op == "certs" ? inspectQueue : j.Folder ? folderQueue : thumbQueue;
         q.Add(j);
-        if (q == thumbQueue || q == folderQueue) lastAsk = clock.ElapsedMilliseconds;
         Monitor.PulseAll(gate);
       }
+    }
+
+    /// <summary>The next job of a queue: thumbnails — the newest urgent one, else the oldest; the preview's details and
+    /// programs' signatures — the newest (the item on show); icons and folders' pictures — the oldest.</summary>
+    static int Next(Kind kind, List<Job> q) {
+      if (kind == Kind.Thumb) {
+        for (int i = q.Count - 1; i >= 0; i--) if (q[i].Urgent) return i;
+        return 0;
+      }
+      return kind == Kind.Info || kind == Kind.Inspect ? q.Count - 1 : 0;
     }
 
     /// <summary>
@@ -150,28 +177,10 @@ namespace ShellHost {
       while (true) {
         Job j;
         lock (gate) {
-          var q = kind == Kind.Thumb ? thumbQueue : kind == Kind.Info ? infoQueue : kind == Kind.Inspect ? inspectQueue :
-            kind == Kind.Icon ? iconQueue : fileIconQueue;
-          if (kind == Kind.Thumb) {
-            // thumbnails and the preview's pictures first; a folder's picture when none of those waits, a worker is
-            // left for the next file (scrolling on) and the asking has paused (the files of the same screen come right
-            // after)
-            while (thumbQueue.Count == 0) {
-              if (folderQueue.Count == 0 || folderWorkers.Count >= Math.Max(1, thumbWorkers - 1)) {
-                Monitor.Wait(gate);
-                continue;
-              }
-              long wait = FolderGraceMs - (clock.ElapsedMilliseconds - lastAsk);
-              if (wait <= 0) break;
-              Monitor.Wait(gate, (int)wait);
-            }
-            if (thumbQueue.Count == 0) {
-              q = folderQueue;
-              folderWorkers.Add(Thread.CurrentThread);
-            }
-          } else while (q.Count == 0) Monitor.Wait(gate);
-          // newest first: while scrolling, the rows on screen are the ones asked for last (folders: oldest first, above)
-          int idx = icons || q == folderQueue ? 0 : q.Count - 1;
+          var q = kind == Kind.Thumb ? thumbQueue : kind == Kind.Folder ? folderQueue : kind == Kind.Info ? infoQueue :
+            kind == Kind.Inspect ? inspectQueue : kind == Kind.Icon ? iconQueue : fileIconQueue;
+          while (q.Count == 0) Monitor.Wait(gate);
+          int idx = Next(kind, q);
           j = q[idx];
           q.RemoveAt(idx);
           if (!icons) {
@@ -180,6 +189,10 @@ namespace ShellHost {
             runningKeys[j.Key] = n + 1;
           }
           busySince[Thread.CurrentThread] = DateTime.UtcNow;
+          if (kind == Kind.Thumb || kind == Kind.Folder) {
+            foreground++;
+            lastForeground = clock.ElapsedMilliseconds;
+          }
         }
         string result = null;
         Exception error = null;
@@ -200,11 +213,18 @@ namespace ShellHost {
               cancelled.Remove(j.Key); // consumed: the last job with this key is done
             } else runningKeys[j.Key] = n - 1;
           }
-          if (folderWorkers.Remove(Thread.CurrentThread)) Monitor.PulseAll(gate); // the next folder's turn
           abandoned = !busySince.ContainsKey(Thread.CurrentThread);
           busySince.Remove(Thread.CurrentThread);
+          if (!abandoned && (kind == Kind.Thumb || kind == Kind.Folder)) {
+            foreground--;
+            lastForeground = clock.ElapsedMilliseconds;
+            Monitor.PulseAll(gate);
+          }
         }
-        if (wasCancelled) Program.Reply(j.Id, "{\"cancelled\":true}");
+        // a list thumbnail dropped while it was being made still goes back (small, and the page keeps it: the row may
+        // scroll back — a phone DNG is 0.4 s of work); anything else dropped answers {cancelled}
+        bool keep = wasCancelled && j.Op == "thumb" && !j.Urgent && error == null && result != null && result.StartsWith("{\"url\"");
+        if (wasCancelled && !keep) Program.Reply(j.Id, "{\"cancelled\":true}");
         else if (error != null) Program.Fail(j.Id, error);
         else Program.Reply(j.Id, result);
         if (abandoned) return; // the watchdog already started a replacement
@@ -334,19 +354,55 @@ namespace ShellHost {
     static readonly Guid IID_IShellItemImageFactory = new Guid("BCC18B79-BA16-442F-80C4-8A59C30C463B");
     const int SIIGBF_THUMBNAILONLY = 0x8, SIIGBF_INCACHEONLY = 0x10;
 
+    /// <summary>EXPLOREME_THUMB_TRACE=1: each thumbnail's way and time on stderr (measuring)</summary>
+    static readonly bool traceThumbs = Environment.GetEnvironmentVariable("EXPLOREME_THUMB_TRACE") == "1";
+
+    /// <summary>
+    /// A file's thumbnail or a folder's picture. A photo Windows has not cached is made here (WicImage.Thumb: Windows
+    /// would make it one at a time for the whole system) and then handed to Windows to make too, once nothing else is
+    /// asked (Warm): what is in its cache comes from there, as Explorer shows it. Everything else — videos, documents,
+    /// folders, online-only files — is Windows' own.
+    /// </summary>
     static string ThumbJson(Job j) {
+      var sw = traceThumbs ? System.Diagnostics.Stopwatch.StartNew() : null;
+      string way = "windows", result = null;
+      Own kind = !j.Folder && !j.CacheOnly && j.Op == "thumb" ? OwnKind(j.Path) : Own.No;
+      if (kind != Own.No) {
+        result = ShellImage(j.Path, j.Px, true);
+        way = "cache";
+        if (result == null) {
+          try {
+            result = WicImage.Thumb(j.Path, j.Px, kind == Own.Raw);
+            way = "here";
+          } catch (Exception) {
+            // unreadable here (locked, broken, a codec that gave up): Windows' answer, as before
+          }
+          if (result != null) Warm(j.Path, j.Px);
+        }
+      }
+      if (result == null) {
+        result = ShellImage(j.Path, j.Px, j.CacheOnly) ?? "{\"none\":true}";
+        way = "windows";
+      }
+      if (sw != null) Program.Log("thumb " + way + " " + sw.Elapsed.TotalMilliseconds.ToString("F0") + " ms t" + Thread.CurrentThread.ManagedThreadId + " " + System.IO.Path.GetFileName(j.Path));
+      return result;
+    }
+
+    /// <summary>Windows' thumbnail (or folder picture) at `px`; `cacheOnly`: only one it has cached. Null when there is
+    /// none (or the item is not there).</summary>
+    static string ShellImage(string path, int px, bool cacheOnly) {
       object o;
       Guid g = IID_IShellItemImageFactory;
       try {
-        Win.SHCreateItemFromParsingName(j.Path, IntPtr.Zero, ref g, out o);
+        Win.SHCreateItemFromParsingName(path, IntPtr.Zero, ref g, out o);
       } catch (Exception) {
-        return "{\"none\":true}";
+        return null;
       }
       try {
         IntPtr hbm;
-        int flags = SIIGBF_THUMBNAILONLY | (j.CacheOnly ? SIIGBF_INCACHEONLY : 0);
-        int hr = ((IShellItemImageFactory)o).GetImage(new SIZE(j.Px, j.Px), flags, out hbm);
-        if (hr != 0 || hbm == IntPtr.Zero) return "{\"none\":true}";
+        int flags = SIIGBF_THUMBNAILONLY | (cacheOnly ? SIIGBF_INCACHEONLY : 0);
+        int hr = ((IShellItemImageFactory)o).GetImage(new SIZE(px, px), flags, out hbm);
+        if (hr != 0 || hbm == IntPtr.Zero) return null;
         try {
           bool alpha;
           using (var b = FromHbitmap32(hbm, out alpha))
@@ -356,6 +412,86 @@ namespace ShellHost {
         }
       } finally {
         Marshal.ReleaseComObject(o);
+      }
+    }
+
+    // ---------- photos made here ----------
+    enum Own { No, Photo, Raw }
+    static readonly HashSet<string> photoExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+      ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".dib", ".gif", ".tif", ".tiff", ".webp", ".heic", ".heif", ".hif", ".avif", ".jxr", ".wdp", ".hdp"
+    };
+    static readonly HashSet<string> rawExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+      ".dng", ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".orf", ".rw2", ".raf", ".pef", ".srw", ".3fr", ".erf", ".kdc",
+      ".mos", ".mrw", ".x3f", ".iiq", ".rwl", ".dcr"
+    };
+
+    /// <summary>Whether a file is a photo this PC's codecs decode (and whether it is a camera RAW).</summary>
+    static Own OwnKind(string path) {
+      // (by hand: Path.GetExtension throws on characters .NET Framework calls invalid in a path)
+      int dot = path.LastIndexOf('.');
+      if (dot < 0 || dot < path.LastIndexOf('\\')) return Own.No;
+      string ext = path.Substring(dot);
+      bool raw = rawExts.Contains(ext);
+      if (!raw && !photoExts.Contains(ext)) return Own.No;
+      SortedSet<string> codecs;
+      try {
+        codecs = WicImage.ExtensionSet();
+      } catch {
+        return Own.No;
+      }
+      return !codecs.Contains(ext.ToLowerInvariant()) ? Own.No : raw ? Own.Raw : Own.Photo;
+    }
+
+    /// <summary>photos made here, for Windows to make as well (into its cache) once nothing else is asked: one at a time,
+    /// the latest first, at most 1000 waiting. Files on fixed drives only (no second read over the network).</summary>
+    static readonly List<KeyValuePair<string, int>> warmQueue = new List<KeyValuePair<string, int>>();
+    static readonly HashSet<string> warmWaiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    /// <summary>thumbnail / folder workers busy now, and when one last started or finished (ms on `clock`)</summary>
+    static int foreground;
+    static long lastForeground;
+    static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+    /// <summary>how long the thumbnails and folders' pictures must have been quiet before Windows is given one to make</summary>
+    const int WarmQuietMs = 1500;
+    static Thread warmer;
+
+    static void Warm(string path, int px) {
+      if (path.Length < 3 || path[1] != ':' || Win.GetDriveTypeW(path.Substring(0, 3)) != 3 /*DRIVE_FIXED*/) return;
+      lock (gate) {
+        if (!warmWaiting.Add(path)) return;
+        warmQueue.Add(new KeyValuePair<string, int>(path, px));
+        if (warmQueue.Count > 1000) {
+          warmWaiting.Remove(warmQueue[0].Key);
+          warmQueue.RemoveAt(0);
+        }
+        if (warmer == null) {
+          warmer = new Thread(WarmLoop);
+          warmer.Name = "Warm";
+          warmer.SetApartmentState(ApartmentState.STA);
+          warmer.IsBackground = true;
+          warmer.Start();
+        }
+        Monitor.PulseAll(gate);
+      }
+    }
+
+    static void WarmLoop() {
+      while (true) {
+        KeyValuePair<string, int> next;
+        lock (gate) {
+          for (;;) {
+            if (warmQueue.Count > 0 && thumbQueue.Count == 0 && folderQueue.Count == 0 && foreground == 0) {
+              long quiet = clock.ElapsedMilliseconds - lastForeground;
+              if (quiet >= WarmQuietMs) break;
+              Monitor.Wait(gate, (int)(WarmQuietMs - quiet));
+            } else Monitor.Wait(gate);
+          }
+          next = warmQueue[warmQueue.Count - 1];
+          warmQueue.RemoveAt(warmQueue.Count - 1);
+          warmWaiting.Remove(next.Key);
+        }
+        try {
+          ShellImage(next.Key, next.Value, false);
+        } catch { }
       }
     }
 

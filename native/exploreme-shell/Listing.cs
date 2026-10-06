@@ -8,6 +8,7 @@ using System.Text;
 namespace ShellHost {
   static class Listing {
     const int FindExInfoBasic = 1, FindExSearchNameMatch = 0, FIND_FIRST_EX_LARGE_FETCH = 2;
+    static readonly System.Globalization.CultureInfo Inv = System.Globalization.CultureInfo.InvariantCulture;
     static readonly IntPtr INVALID = new IntPtr(-1);
 
     /// <summary>`\\?\` form so paths longer than MAX_PATH work.</summary>
@@ -17,10 +18,12 @@ namespace ShellHost {
       return @"\\?\" + p;
     }
 
-    static double Ms(System.Runtime.InteropServices.ComTypes.FILETIME ft) {
+    /// <summary>A FILETIME as whole milliseconds since 1970 (written as an integer: a big listing spent much of its
+    /// time formatting these as doubles).</summary>
+    static long Ms(System.Runtime.InteropServices.ComTypes.FILETIME ft) {
       long v = ((long)(uint)ft.dwHighDateTime << 32) | (uint)ft.dwLowDateTime;
       if (v <= 0) return 0;
-      return Math.Floor((v - 116444736000000000L) / 10000.0);
+      return (long)Math.Floor((v - 116444736000000000L) / 10000.0);
     }
 
     public static HostError ErrorFor(int code, string path) {
@@ -70,13 +73,15 @@ namespace ShellHost {
           if (name == "." || name == "..") continue;
           bool isDir = (fd.dwFileAttributes & Win.FILE_ATTRIBUTE_DIRECTORY) != 0;
           if (dirsOnly && !isDir) continue;
-          double size = isDir ? 0 : ((double)fd.nFileSizeHigh * 4294967296.0 + fd.nFileSizeLow);
+          long size = isDir ? 0 : ((long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
           uint tag = (fd.dwFileAttributes & Win.FILE_ATTRIBUTE_REPARSE_POINT) != 0 ? fd.dwReserved0 : 0;
           if (!first) sb.Append(',');
           first = false;
-          sb.Append('[').Append(J.Q(name)).Append(',').Append(fd.dwFileAttributes).Append(',')
-            .Append(J.N(size)).Append(',').Append(J.N(Ms(fd.ftLastWriteTime))).Append(',')
-            .Append(J.N(Ms(fd.ftCreationTime))).Append(',').Append(tag).Append(']');
+          sb.Append('[');
+          J.QInto(sb, name);
+          // (integers in the invariant culture: a minus sign of the user's locale would not be JSON)
+          sb.Append(',').Append(fd.dwFileAttributes).Append(',').Append(size.ToString(Inv)).Append(',')
+            .Append(Ms(fd.ftLastWriteTime).ToString(Inv)).Append(',').Append(Ms(fd.ftCreationTime).ToString(Inv)).Append(',').Append(tag).Append(']');
           n++;
         } while (Win.FindNextFileW(h, out fd));
         int last = Marshal.GetLastWin32Error();

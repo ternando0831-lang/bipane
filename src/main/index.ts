@@ -10,6 +10,7 @@ import { FEEDBACK_EMAIL, type FeedbackKind } from '@shared/app-info'
 import type {
   ArchiveCreateRequest,
   DirListing,
+  FolderPeek,
   IconRequest,
   NativeMenuRequest,
   NativeMenuResult,
@@ -19,7 +20,19 @@ import type {
   ThumbRequest,
   UnlockResult
 } from '@shared/types'
-import { cloudStates, forgetDrives, isFixedDrive, listDir, listDrives, listSubdirs, quickPlaces, recentFiles, describeError } from './listing'
+import {
+  cloudStates,
+  forgetDrives,
+  isFixedDrive,
+  listDir,
+  listDirForPage,
+  listDrives,
+  listSubdirs,
+  peekDir,
+  quickPlaces,
+  recentFiles,
+  describeError
+} from './listing'
 import {
   cancelOp,
   cancelWritingJobs,
@@ -550,11 +563,12 @@ function wrap<T extends unknown[], R>(fn: (...args: T) => Promise<R> | R) {
 
 /** A folder's listing — or, when the path is not a folder, the folder inside an archive it names (書庫をフォルダーのように:
  *  only a failed listing looks for one, so ordinary folders pay nothing). A folder on a server goes through netguard:
- *  one that does not answer gets its "no answer" in time, not after a minute. */
-async function listAny(p: string): Promise<DirListing> {
+ *  one that does not answer gets its "no answer" in time, not after a minute. `forPage`: the helper's rows as they
+ *  are, for the page to make into entries (listDirForPage); else entries. */
+async function listAny(p: string, forPage = false): Promise<DirListing> {
   let r: DirListing
   try {
-    r = await netCall(p, () => listDir(p), LIST_DEADLINE_MS, (x) => !!x.error && !x.denied)
+    r = await netCall(p, () => (forPage ? listDirForPage(p) : listDir(p)), LIST_DEADLINE_MS, (x) => !!x.error && !x.denied)
   } catch (err) {
     if (err instanceof NetDownError) return { path: p, entries: [], error: err.message }
     throw err
@@ -570,7 +584,19 @@ function registerIpc(): void {
   // items inside an archive are taken out by the copy engine (fsops.ts) through archivefs.ts
   setArchiveStager({ which: archiveSources, stage: stageArchiveItems })
   // ---- fs ----
-  ipc.handle('fs:list', wrap((p: string) => listAny(p)))
+  ipc.handle('fs:list', wrap((p: string) => listAny(p, true)))
+  ipc.handle(
+    'fs:peek',
+    wrap(async (p: string, max: number, showHidden: boolean): Promise<FolderPeek> => {
+      const n = Math.max(0, Math.min(1000, Math.floor(Number(max) || 0)))
+      try {
+        return await netCall(p, () => peekDir(p, n, showHidden === true), LIST_DEADLINE_MS, (x) => !!x.error && !x.denied)
+      } catch (err) {
+        if (err instanceof NetDownError) return { path: p, entries: [], total: 0, error: err.message }
+        throw err
+      }
+    })
+  )
   ipc.handle(
     'fs:drives',
     wrap(async () => {
@@ -767,7 +793,7 @@ function registerIpc(): void {
 
   // ---- what the preview asks about a file (inspect.ts) ----
   ipc.handle('inspect:details', (_e, req: { key: string; path: string }) => inspect.details(req))
-  ipc.handle('inspect:image', (_e, req: { key: string; path: string; px: number }) => inspect.image(req))
+  ipc.handle('inspect:image', (_e, req: { key: string; path: string; px: number; urgent?: boolean }) => inspect.image(req))
   ipc.handle('inspect:imageExts', () => inspect.imageExts())
   ipc.handle('inspect:exe', (_e, req: { key: string; path: string }) => inspect.exe(req))
   ipc.handle('inspect:certs', (_e, req: { key: string; path: string }) => inspect.certs(req))
