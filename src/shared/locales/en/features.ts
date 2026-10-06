@@ -606,6 +606,15 @@ export const features: Record<string, Phrase> = {
   "削除の確認は、エクスプローラーの設定に合わせます": "Delete confirmation follows File Explorer's setting",
   "ごみ箱のないドライブ（USB メモリ・SD カード）での削除は、完全に削除されることを先に伝えます": "On drives without a Recycle Bin (USB sticks, SD cards), you're told first that deleting is permanent",
   "ファイル操作・書庫・元に戻す・キー操作の不具合を多数修正しました": "Many fixes to file operations, archives, undo and keyboard handling",
+  '写真のサムネイルが速くなりました。Windows がまだ作っていない写真（RAW も）も並べて作り、画面の上から順に出します':
+    'Photo thumbnails come much sooner: photos Windows has no thumbnail for yet (RAW too) are made side by side, from the top of the screen down',
+  '大きなフォルダーが速く開きます（10 万項目で約 3.5 倍）。プレビューのフォルダーの中身もすぐ出ます':
+    "Big folders open faster (about 3.5 times as fast with 100,000 items), and the preview's look into a folder comes at once",
+  'ホームの項目はダブルクリック（または Enter）で開きます。クリックは選ぶだけです（「シングルクリックで開く」がオンなら 1 クリックで開きます）':
+    'Items on the Home page open with a double-click (or Enter); a click only selects them (with "Open items with a single click" on, one click opens them)',
+  '背景の画像の上では、選んだ項目に画像が透けて見えます': 'Over a background picture, the picture shows through selected items',
+  'タブを閉じるときの動き、2 画面にした瞬間の背景、Space の押しっぱなしの不具合を修正しました':
+    'Fixes to how tabs close, to the background picture when switching to two panes, and to holding down Space',
   "Bipane {version} に更新しました": "Bipane was updated to {version}",
   "新しい点を見る": "See what's new",
   "新しい点": "What's new"
