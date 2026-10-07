@@ -3,7 +3,16 @@ import assert from 'node:assert/strict'
 import { archiveBase, extractDestProblem } from '@shared/archives'
 import { internetZone, zoneOf } from '../src/main/zone'
 import { localTarget } from '../src/renderer/src/mdlinks'
-import { shellMisreads } from '../src/main/winpaths'
+import { isShellFolder, isWinPath, shellMisreads } from '../src/main/winpaths'
+
+test('isWinPath: what the open / show / terminal calls take — a full path, never a URI or a relative name', () => {
+  for (const p of ['C:\\', 'C:\\x\\a.txt', 'd:\\x', '\\\\srv', '\\\\srv\\share', '\\\\srv\\share\\a b\\c.exe', '\\\\?\\C:\\long\\x']) assert.ok(isWinPath(p), p)
+  const bad: unknown[] = ['ms-settings:', 'search-ms:query=x', 'https://example.com/', 'file:///C:/x', 'C:x', 'x\\y', 'a.exe', '', 'C:\\a"b', 'C:\\a\nb', '\\\\', 3, null, ['C:\\x']]
+  for (const p of bad) assert.equal(isWinPath(p), false, JSON.stringify(p))
+  assert.ok(isShellFolder('shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}'))
+  assert.equal(isShellFolder('shell:startup'), false)
+  assert.equal(isShellFolder('shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903} x'), false)
+})
 
 test('shellMisreads: names the shell takes for another item (it sent "x" to the bin for "x.")', () => {
   for (const p of ['C:\\d\\x.', 'C:\\d\\x ', 'C:\\d\\x. .', '\\\\srv\\s\\a.', 'C:\\d\\a*b', 'C:\\d\\a?']) assert.ok(shellMisreads(p), p)

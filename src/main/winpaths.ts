@@ -11,6 +11,19 @@ export const EXPLORER = path.join(WINDIR, 'explorer.exe')
 export const POWERSHELL = path.join(SYSTEM32, 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 export const CMD = path.join(SYSTEM32, 'cmd.exe')
 /**
+ * A full path of this PC or a server — what the page hands to "open", "open with", "show in Explorer", the terminal:
+ * an item it listed. Not a URI (ShellExecute would start whatever handles "ms-settings:", "search-ms:" …), not a
+ * name relative to the working folder, nothing with a quote or a line break (no Windows path has them). The page only
+ * ever sends such paths; this holds if a page were ever made to send something else.
+ */
+export function isWinPath(p: unknown): p is string {
+  return typeof p === 'string' && p.length < 32_768 && !/["\0\r\n]/.test(p) && /^([A-Za-z]:\\|\\\\\?\\|\\\\[^\\/?.][^\\/]*(\\|$))/.test(p)
+}
+
+/** A shell folder by its class ID ("shell:::{f874310e-…}": Explorer's own Home), which "open in Explorer" also takes. */
+export const isShellFolder = (p: unknown): p is string => typeof p === 'string' && /^shell:::\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i.test(p)
+
+/**
  * A path the shell's own operations (SHFileOperation, IFileOperation, ShellExecute) would take for another item: Windows
  * drops a trailing dot or space from the last name — "x." is "x" to them (a delete of "x." sent "x" to the recycle
  * bin, measured) — and * ? are wildcards. Such names come from other systems (a Linux-made NTFS drive, a share) and
