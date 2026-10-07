@@ -27,6 +27,10 @@ namespace ShellHost {
         }
         var frame = dec.Frames[0];
         int w = frame.PixelWidth, h = frame.PixelHeight;
+        // the size is what the file says: a few bytes can claim 100,000 × 100,000, and the worker would grind at it long
+        // after the preview gave up. Past a gigapixel it is not decoded for a look (Windows' thumbnail stands in). (Not
+        // in the thumbnails' memory budget: the one picture asked for to look at is not made to wait behind them.)
+        if ((long)w * h > MaxPixels) throw new HostError("ETOOBIG", "too big to decode for a preview");
         int orient = Orientation(frame);
         int frames = 1;
         try { frames = dec.Frames.Count; } catch { }
@@ -36,6 +40,9 @@ namespace ShellHost {
         return Encode(frame, w, h, orient, frames, px);
       }
     }
+
+    /// <summary>What a preview decodes at most (a gigapixel scan still opens; a crafted header's claim does not).</summary>
+    const long MaxPixels = 1L << 30;
 
     static string Encode(BitmapSource frame, int w, int h, int orient, int frames, int px) {
       int ow, oh;
