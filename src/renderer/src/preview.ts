@@ -6,6 +6,7 @@ import { baseName, fileUrl, formatDate, formatSize, parentOf, typeLabel } from '
 import { iconEl } from './icons'
 import { folderSize, onSizeUpdate, requestSize } from './dirsize'
 import { renderMarkdown } from './markdown'
+import { localTarget } from './mdlinks'
 import { settings } from './state'
 import { EASE, motionOk } from './motion'
 import { button, el, type ViewCtx } from './viewers/ctx'
@@ -15,37 +16,6 @@ import { docx, pptx, xlsx } from './viewers/office'
 import { epub, odf } from './viewers/books'
 import { cert, exe, internetShortcut, shortcut } from './viewers/info'
 import { csv, html, json, notebook, rtf } from './viewers/textual'
-
-/**
- * A Markdown link / image target as a local path: relative to the document's folder, or an absolute drive path.
- * Network locations (UNC, file://host/…) give null — loading them would make Windows sign in to that server.
- */
-function localTarget(dir: string, href: string): string | null {
-  let h = href.replace(/[?#].*$/, '')
-  try {
-    h = decodeURIComponent(h)
-  } catch {
-    /* keep as written */
-  }
-  const fileUrl = h.match(/^file:(\/*)(.*)$/i)
-  if (fileUrl) {
-    // file:///C:/x is local; file://server/share/x is not
-    if (fileUrl[1].length !== 3 && fileUrl[1].length !== 1) return null
-    h = fileUrl[2]
-  }
-  h = h.replace(/\//g, '\\')
-  if (!h || h.startsWith('\\\\')) return null
-  if (/^[A-Za-z]:\\/.test(h)) return h
-  if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return null // some other scheme
-  if (h.startsWith('\\')) {
-    // root-relative: the root of the document's drive, or of its share (\\server\share) — never "\\" + the path,
-    // which a document on a share would turn into another server's name ("/attacker/x.png" → \\\attacker\x.png)
-    const share = /^\\\\[^\\]+\\[^\\]+/.exec(dir)
-    if (share) return share[0] + h
-    return /^[A-Za-z]:/.test(dir) ? dir.slice(0, 2) + h : null
-  }
-  return dir.endsWith('\\') ? dir + h : dir + '\\' + h
-}
 
 /** Windows' details that repeat what the preview already says (name, type, size, modified, where). */
 const NAME_ORDER = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
@@ -400,7 +370,7 @@ export class Preview {
         deferImages: true,
         resolve: (href) => {
           if (/^data:image\//i.test(href)) return href
-          const p = localTarget(dir, href)
+          const p = localTarget(dir, href, true)
           if (!p) return null // web images are blocked by the CSP anyway; network paths never load
           const url = fileUrl(p)
           local.set(url, p)

@@ -2,6 +2,23 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { archiveBase, extractDestProblem } from '@shared/archives'
 import { internetZone, zoneOf } from '../src/main/zone'
+import { localTarget } from '../src/renderer/src/mdlinks'
+
+test('localTarget: a picture loads from the document\'s own drive or share only', () => {
+  const dir = 'C:\\docs\\repo'
+  assert.equal(localTarget(dir, 'img/a.png', true), 'C:\\docs\\repo\\img\\a.png')
+  assert.equal(localTarget(dir, '/a.png', true), 'C:\\a.png')
+  assert.equal(localTarget(dir, 'C:/other/a.png', true), 'C:/other/a.png'.replace(/\//g, '\\'))
+  assert.equal(localTarget(dir, 'c:\\x.png', true), 'c:\\x.png')
+  for (const href of ['Z:\\x.png', 'D:/x.png', 'file:///Z:/x.png', '\\\\srv\\s\\x.png', '//srv/s/x.png', 'file://srv/s/x.png', 'ms-x:y']) {
+    assert.equal(localTarget(dir, href, true), null, href)
+  }
+  // on a share: its own tree only, never a drive of this PC
+  assert.equal(localTarget('\\\\srv\\share\\docs', 'C:\\x.png', true), null)
+  assert.equal(localTarget('\\\\srv\\share\\docs', '/x.png', true), '\\\\srv\\share\\x.png')
+  // a link (clicked, it only selects the file in the list) may still name another drive
+  assert.equal(localTarget(dir, 'D:\\setup.exe'), 'D:\\setup.exe')
+})
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
