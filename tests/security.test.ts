@@ -4,6 +4,17 @@ import { archiveBase, extractDestProblem } from '@shared/archives'
 import { internetZone, zoneOf } from '../src/main/zone'
 import { localTarget } from '../src/renderer/src/mdlinks'
 import { isShellFolder, isWinPath, shellMisreads } from '../src/main/winpaths'
+import { failure } from '../src/main/sevenzip-text'
+
+test('7-Zip failure: an "ERROR: name : name" line is passed over, fast on a long crafted name', () => {
+  assert.equal(failure({ out: [], err: ['ERROR: a.txt : a.txt', 'ERROR: Disk full'], rc: 2 }), 'Disk full')
+  assert.equal(failure({ out: [], err: ['ERROR: a.txt : b.txt'], rc: 2 }), 'a.txt : b.txt')
+  // (/^ERROR: (.+) : \1$/ tried every split of the line: 64 KB took 31 ms, 1 MB about 8 s)
+  const name = 'x : '.repeat(100_000)
+  const t0 = performance.now()
+  failure({ out: [], err: ['ERROR: ' + name + 'y : ' + name + 'z'], rc: 2 })
+  assert.ok(performance.now() - t0 < 200, `${(performance.now() - t0).toFixed(0)} ms`)
+})
 
 test('isWinPath: what the open / show / terminal calls take — a full path, never a URI or a relative name', () => {
   for (const p of ['C:\\', 'C:\\x\\a.txt', 'd:\\x', '\\\\srv', '\\\\srv\\share', '\\\\srv\\share\\a b\\c.exe', '\\\\?\\C:\\long\\x']) assert.ok(isWinPath(p), p)

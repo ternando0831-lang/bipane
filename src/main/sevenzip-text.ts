@@ -106,8 +106,17 @@ export function failure(r: RunText): string {
   if (has(/^ERROR: (CRC Failed|Data Error|Unexpected end of data|Headers Error)\b/) || has(/^(Unexpected end of archive|There are data after the end of archive|Headers Error)$/))
     return t('書庫が壊れています')
   if (has(/No space left on device|ENOSPC/)) return t('ディスクの空き容量が足りません')
-  const line = lines.find((l) => /^(Open )?ERROR:\s*\S/.test(l) && !/^ERROR: (.+) : \1$/.test(l)) ?? r.err.map(clean).find((l) => l && !/^\d+$/.test(l))
+  const line = lines.find((l) => /^(Open )?ERROR:\s*\S/.test(l) && !namedTwice(l)) ?? r.err.map(clean).find((l) => l && !/^\d+$/.test(l))
   return line?.replace(/^(Open )?ERROR:\s*/, '') || t('7-Zip がエラーを返しました（{rc}）', { rc: r.rc ?? '?' })
+}
+
+/** "ERROR: name : name": 7-Zip naming an item twice and giving no reason. Compared as strings: the backreference
+ *  /^ERROR: (.+) : \1$/ tried every split of the line (an item's name is the archive's to choose: 1 MB took ~8 s). */
+function namedTwice(l: string): boolean {
+  if (!l.startsWith('ERROR: ')) return false
+  const s = l.slice(7)
+  const n = (s.length - 3) / 2
+  return Number.isInteger(n) && n >= 1 && s.slice(n, n + 3) === ' : ' && s.slice(0, n) === s.slice(n + 3)
 }
 
 /**
