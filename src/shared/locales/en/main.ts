@@ -37,6 +37,8 @@ export const main: Record<string, Phrase> = {
   '補助プロセスが動いていないため、ごみ箱を読めません': "Can't read the Recycle Bin: the helper process isn't running",
   'コピーしたファイルが元のファイルと一致しません（読み直して比べました）': "The copy doesn't match the original (read back and compared)",
   ドライブのルートは削除できません: 'A drive root cannot be deleted',
+  '「{name}」は、名前の終わりが「.」か空白のため、ごみ箱に入れられません。名前を変えるか、完全に削除してください':
+    "“{name}” can't go to the Recycle Bin: its name ends in a dot or a space. Rename it, or delete it permanently",
   '{n} 件を削除できませんでした\n{list}': (v) => `Could not delete ${plural(v['n'] ?? '', 'item')}\n${v['list']}`,
   // archive.ts
   '{name}: シンボリック リンク／ジャンクションは含めません': '{name}: symbolic links / junctions are not included',

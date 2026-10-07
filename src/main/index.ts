@@ -82,6 +82,7 @@ import { dirSize } from './dirsize'
 import { checkZipPassword, createArchive, listZip, readZipParts, unzip, zipEntries, zipNeeds7z } from './archive'
 import { archiveOptions, check7zPassword, entries7z, extract7z, list7z } from './sevenzip'
 import { extractDestProblem, SEVEN_ZIP_EXTS } from '@shared/archives'
+import { shellMisreads } from './winpaths'
 import { isDefaultFileManager, isWinE, repairDefaultFileManager, setDefaultFileManager, setWinE } from './defaultfm'
 import { checkForUpdates, initUpdates, installUpdate, onUpdateStateChange, updateState } from './updater'
 import { qaList, qaPin, qaUnpin, renameThroughShell, shellRename, watchQuickAccess } from './quickaccess'
@@ -733,7 +734,8 @@ function registerIpc(): void {
       try {
         // クイック アクセスと共有: a pinned folder (or one with a pin inside) is renamed by the shell — only its own rename
         // takes the pin along, in its place. A path too long for it, or no helper: Node's (the page moves the pin then)
-        if (await renameThroughShell(from)) {
+        // (not a name the shell reads as another: "x." would rename "x")
+        if (!shellMisreads(from) && (await renameThroughShell(from))) {
           try {
             await releaseWatches([from], () => shellRename(from, to))
             return

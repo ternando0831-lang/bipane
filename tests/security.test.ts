@@ -3,6 +3,12 @@ import assert from 'node:assert/strict'
 import { archiveBase, extractDestProblem } from '@shared/archives'
 import { internetZone, zoneOf } from '../src/main/zone'
 import { localTarget } from '../src/renderer/src/mdlinks'
+import { shellMisreads } from '../src/main/winpaths'
+
+test('shellMisreads: names the shell takes for another item (it sent "x" to the bin for "x.")', () => {
+  for (const p of ['C:\\d\\x.', 'C:\\d\\x ', 'C:\\d\\x. .', '\\\\srv\\s\\a.', 'C:\\d\\a*b', 'C:\\d\\a?']) assert.ok(shellMisreads(p), p)
+  for (const p of ['C:\\d\\x', 'C:\\d\\x.txt', 'C:\\d\\.git', 'C:\\', 'C:\\d\\a b', '\\\\srv\\share']) assert.equal(shellMisreads(p), false, p)
+})
 
 test('localTarget: a picture loads from the document\'s own drive or share only', () => {
   const dir = 'C:\\docs\\repo'
