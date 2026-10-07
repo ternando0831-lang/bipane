@@ -81,7 +81,7 @@ import { loadWindowState, trackWindowState } from './winstate'
 import { dirSize } from './dirsize'
 import { checkZipPassword, createArchive, listZip, readZipParts, unzip, zipEntries, zipNeeds7z } from './archive'
 import { archiveOptions, check7zPassword, entries7z, extract7z, list7z } from './sevenzip'
-import { SEVEN_ZIP_EXTS } from '@shared/archives'
+import { extractDestProblem, SEVEN_ZIP_EXTS } from '@shared/archives'
 import { isDefaultFileManager, isWinE, repairDefaultFileManager, setDefaultFileManager, setWinE } from './defaultfm'
 import { checkForUpdates, initUpdates, installUpdate, onUpdateStateChange, updateState } from './updater'
 import { qaList, qaPin, qaUnpin, renameThroughShell, shellRename, watchQuickAccess } from './quickaccess'
@@ -971,6 +971,9 @@ function registerIpc(): void {
   })
   ipc.handle('archive:list', wrap((z: string) => (isZip(z) ? listZip(z) : list7z(z))))
   ipc.handle('archive:unzip', (e, req: { id: string; zip: string; destDir: string; overwrite: boolean }) => {
+    // the page names the folder ("<destination>\<archive's name>"): never one that is really another ("x\.." is the
+    // folder above; "x." is "x")
+    if (typeof req?.destDir !== 'string' || extractDestProblem(req.destDir)) throw new Error(t('展開先のフォルダー名に使えない名前です'))
     const zip = isZip(req.zip)
     // a zip compressed with a method yauzl does not read (Deflate64, BZip2, LZMA…) goes to 7-Zip
     void (zip ? zipNeeds7z(req.zip) : Promise.resolve(true)).then((use7z) => (use7z ? extract7z(req, e.sender) : unzip(req, e.sender)))
