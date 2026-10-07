@@ -11,6 +11,7 @@ import {
   aesOpens,
   aesStream,
   BadPassword,
+  crcCheck,
   Damaged,
   formsOpening,
   headOpens,
@@ -124,6 +125,40 @@ test('WinZip AES: 7-Zip made AES-256 (deflate) and AES-128 (stored) zips decrypt
         assert.deepEqual(plain, e.fileName === 'a.txt' ? Buffer.from(A_TXT) : B_BIN, `${e.fileName}, ${step} bytes at a time`)
       }
     }
+  }
+})
+
+test('crcCheck: an encrypted entry that holds more than it says stops there, not after writing it all', async () => {
+  // what the free space was checked against is what the entries say: an understated size (and AE-2 has no CRC to
+  // catch it at the end) let a small zip fill the disk
+  for (const zip of [zcDeflate, aes256]) {
+    const { e, raw } = (await rawEntries(zip)).find((x) => x.e.fileName === 'a.txt')!
+    const aes = aesInfo(e.extraFields)
+    const method = aes ? aes.method : e.compressionMethod
+    const expect = aes ? null : e.crc32
+    let out = 0
+    const run = async (declared: number): Promise<number> => {
+      out = 0
+      const decrypt = aes ? aesStream(PW, aes.strength, raw.length) : zipCryptoStream(PW, zipCryptoCheckByte(e.generalPurposeBitFlag, e.crc32, e.lastModFileTime))
+      const parts = [...Array(Math.ceil(raw.length / 64))].map((_, i) => raw.subarray(i * 64, i * 64 + 64))
+      const sink = new Writable({
+        write(c: Buffer, _e, cb) {
+          out += c.length
+          cb()
+        }
+      })
+      const stages: NodeJS.ReadWriteStream[] = [decrypt, ...(method === 8 ? [zlib.createInflateRaw()] : []), crcCheck(expect, declared)]
+      await pipeline(Readable.from(parts), ...(stages as [NodeJS.ReadWriteStream]), sink)
+      return out
+    }
+    assert.equal(await run(e.uncompressedSize), Buffer.byteLength(A_TXT), `${zip === aes256 ? 'AES' : 'ZipCrypto'}: the whole entry`)
+    let wrote = -1
+    await assert.rejects(
+      run(100).then((n) => (wrote = n)),
+      (err) => err instanceof Damaged
+    )
+    assert.equal(wrote, -1, 'it failed instead of finishing')
+    assert.ok(out <= 100, `${out} bytes went out before it stopped`)
   }
 })
 

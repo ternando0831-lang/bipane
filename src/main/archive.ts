@@ -1,6 +1,6 @@
 import { createReadStream, createWriteStream, promises as fs, type ReadStream, type WriteStream } from 'node:fs'
 import path from 'node:path'
-import { pipeline as chainStreams, Readable, Transform, type TransformCallback } from 'node:stream'
+import { pipeline as chainStreams, Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
 import type { WebContents } from 'electron'
@@ -21,6 +21,7 @@ import {
   aesInfo,
   aesStream,
   BadPassword,
+  crcCheck,
   Damaged,
   formsOpening,
   passwordCandidates,
@@ -549,22 +550,6 @@ const zlibFailure = (err: unknown): boolean => {
   return typeof code === 'string' && code.startsWith('Z_')
 }
 
-/** The CRC of what passes through, checked at the end (with the size): a wrong password that slipped past ZipCrypto's
- *  one-byte check, or a damaged entry, stops there instead of leaving a file of garbage. */
-function crcCheck(expect: number, size: number): Transform {
-  let crc = 0
-  let n = 0
-  return new Transform({
-    transform(c: Buffer, _e, cb: TransformCallback) {
-      crc = zlib.crc32(c, crc)
-      n += c.length
-      cb(null, c)
-    },
-    flush(cb) {
-      cb(crc >>> 0 === expect >>> 0 && n === size ? null : new Damaged('crc'))
-    }
-  })
-}
 
 /**
  * An encrypted entry's contents: decrypted with `password` (ZipCrypto or WinZip AES), inflated, checked (the CRC, or
@@ -578,8 +563,8 @@ async function decryptedStream(z: yauzl.ZipFile, e: yauzl.Entry, password: Uint8
   const decrypt = aes ? aesStream(password, aes.strength, e.compressedSize) : zipCryptoStream(password, zipCryptoCheckByte(e.generalPurposeBitFlag, e.crc32, e.lastModFileTime))
   const stages: NodeJS.ReadWriteStream[] = [decrypt]
   if (method === 8) stages.push(zlib.createInflateRaw())
-  // AE-2 keeps no CRC (it is 0): the authentication code is the check then
-  if (!aes || aes.version === 1) stages.push(crcCheck(e.crc32, e.uncompressedSize))
+  // AE-2 keeps no CRC (it is 0): the authentication code is the check then (and the size, here)
+  stages.push(crcCheck(!aes || aes.version === 1 ? e.crc32 : null, e.uncompressedSize))
   return chain(raw, stages)
 }
 

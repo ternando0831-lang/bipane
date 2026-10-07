@@ -6,6 +6,7 @@
 // Pure: Node's crypto and streams only (the unit tests run it on zips the real 7-Zip made).
 import { createCipheriv, createHmac, pbkdf2Sync, timingSafeEqual, type Hmac } from 'node:crypto'
 import { Transform, type TransformCallback } from 'node:stream'
+import zlib from 'node:zlib'
 
 /** The password does not open the entry: its check value did not match (or AES's verifier, or its authentication). */
 export class BadPassword extends Error {
@@ -17,6 +18,29 @@ export class BadPassword extends Error {
 /** The entry's data does not decrypt to what it says it holds (its CRC, AES's authentication code): the password is
  *  wrong (ZipCrypto's one-byte check lets a wrong one through once in 256) or the archive is damaged. */
 export class Damaged extends Error {}
+
+/**
+ * An entry's contents checked on the way out (archive.ts): the CRC at the end, with the size — a wrong password that
+ * slipped past ZipCrypto's one-byte check, or a damaged entry, stops there instead of leaving a file of garbage.
+ * `expect` null (AE-2 keeps no CRC): the size alone. More than the entry says it holds stops at once: the free space
+ * is checked against what the entries say, and an encrypted entry is read raw — yauzl's own count does not watch it —
+ * so a small zip whose entries understate their size would fill the disk before the check at the end.
+ */
+export function crcCheck(expect: number | null, size: number): Transform {
+  let crc = 0
+  let n = 0
+  return new Transform({
+    transform(c: Buffer, _e, cb: TransformCallback) {
+      n += c.length
+      if (n > size) return cb(new Damaged('size'))
+      if (expect !== null) crc = zlib.crc32(c, crc)
+      cb(null, c)
+    },
+    flush(cb) {
+      cb(n === size && (expect === null || crc >>> 0 === expect >>> 0) ? null : new Damaged('crc'))
+    }
+  })
+}
 
 const CRC_TABLE = (() => {
   const t = new Int32Array(256)
