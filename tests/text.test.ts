@@ -37,6 +37,28 @@ test('markdown: crafted files stay fast (they froze the window for seconds befor
   }
 })
 
+test('markdown: one long run of backticks stays fast (each place in the run was tried as an opening)', () => {
+  // 64 K backticks took 1.6 s and each doubling 4 times as long: a 256 KB .md froze the window for about 26 s
+  for (const text of ['a ' + '`'.repeat(200_000), 'a ' + '`'.repeat(200_000) + ' b']) {
+    const t0 = performance.now()
+    renderMarkdown(text, o)
+    const ms = performance.now() - t0
+    assert.ok(ms < 1500, `${ms.toFixed(0)} ms`)
+  }
+})
+
+test('markdown: code spans still pair runs of the same length', () => {
+  const codes = (text: string): string[] => {
+    const p = (renderMarkdown(text, o) as unknown as Stub).children[0] as Stub
+    return (p.children as Array<Stub | string>).filter((c): c is Stub => typeof c !== 'string' && c.tag === 'code').map((c) => c.textContent)
+  }
+  assert.deepEqual(codes('a `b` c'), ['b'])
+  assert.deepEqual(codes('a `` b`c `` d'), ['b`c'])
+  assert.deepEqual(codes('`a``b`'), ['a``b'])
+  assert.deepEqual(codes('x ```y``` z'), ['y'])
+  assert.deepEqual(codes('a ``b` c'), [], 'runs of different lengths do not pair')
+})
+
 test('xml elements: tags with and without a prefix, self-closing ones, and no look-alikes', () => {
   const xml = '<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"/></row><rowBreaks/><x:row r="2"></x:row></sheetData>'
   const rows = [...elements(xml, 'row')]
