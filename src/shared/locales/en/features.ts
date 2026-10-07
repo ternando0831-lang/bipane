@@ -606,6 +606,9 @@ export const features: Record<string, Phrase> = {
   "削除の確認は、エクスプローラーの設定に合わせます": "Delete confirmation follows File Explorer's setting",
   "ごみ箱のないドライブ（USB メモリ・SD カード）での削除は、完全に削除されることを先に伝えます": "On drives without a Recycle Bin (USB sticks, SD cards), you're told first that deleting is permanent",
   "ファイル操作・書庫・元に戻す・キー操作の不具合を多数修正しました": "Many fixes to file operations, archives, undo and keyboard handling",
+  'セキュリティの修正: 名前がドットだけの書庫の展開、名前の終わりがドットの項目の削除、細工したファイルでプレビューが固まる不具合など':
+    'Security fixes: extracting an archive named only with dots, deleting an item whose name ends in a dot, previews freezing on crafted files, and more',
+  'Electron 44.6.0 に更新しました（Chromium のセキュリティの修正を含みます）': "Electron 44.6.0, with Chromium's security fixes",
   '写真のサムネイルが速くなりました。Windows がまだ作っていない写真（RAW も）も並べて作り、画面の上から順に出します':
     'Photo thumbnails come much sooner: photos Windows has no thumbnail for yet (RAW too) are made side by side, from the top of the screen down',
   '大きなフォルダーが速く開きます（10 万項目で約 3.5 倍）。プレビューのフォルダーの中身もすぐ出ます':

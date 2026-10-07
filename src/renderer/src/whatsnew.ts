@@ -17,6 +17,13 @@ interface Notes {
 /** What each version brought, newest first. */
 const NOTES: Notes[] = [
   {
+    version: '0.13.1',
+    items: () => [
+      t('セキュリティの修正: 名前がドットだけの書庫の展開、名前の終わりがドットの項目の削除、細工したファイルでプレビューが固まる不具合など'),
+      t('Electron 44.6.0 に更新しました（Chromium のセキュリティの修正を含みます）')
+    ]
+  },
+  {
     version: '0.13.0',
     items: () => [
       t('写真のサムネイルが速くなりました。Windows がまだ作っていない写真（RAW も）も並べて作り、画面の上から順に出します'),
