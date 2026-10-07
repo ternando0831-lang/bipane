@@ -3,13 +3,38 @@
 // Protected View. Extraction here does the same — otherwise extracting a downloaded archive would wash the mark off.
 import { promises as fs } from 'node:fs'
 
-/** The archive's Zone.Identifier when it came from the internet or a restricted zone (3 / 4); null otherwise. */
+/** A real Zone.Identifier is a few hundred bytes; this much is read of one (the stream is the archive's to say). */
+const ZONE_MAX = 64 * 1024
+
+/**
+ * The zone a Zone.Identifier's text names when it is the internet's or a restricted one (3 / 4); null otherwise.
+ * Line by line: one regex over the whole text (/^\s*ZoneId\s*=\s*[34]\s*$/m) went back over all the line breaks
+ * after each line's start — 80 KB of them took 2.5 s, on the main process. Windows reads the key in any case.
+ */
+export function internetZone(text: string): 3 | 4 | null {
+  for (const line of text.split('\n')) {
+    const m = /^ZoneId\s*=\s*([34])$/i.exec(line.trim())
+    if (m) return m[1] === '3' ? 3 : 4
+  }
+  return null
+}
+
+/** The archive's Zone.Identifier when it came from the internet or a restricted zone (3 / 4); null otherwise. A stream
+ *  bigger than a real one is not copied as it is onto every file extracted: they get the zone alone. */
 export async function zoneOf(file: string): Promise<string | null> {
+  let h: fs.FileHandle | null = null
   try {
-    const z = await fs.readFile(file + ':Zone.Identifier', 'utf8')
-    return /^\s*ZoneId\s*=\s*[34]\s*$/m.test(z) ? z : null
+    h = await fs.open(file + ':Zone.Identifier', 'r')
+    const buf = Buffer.alloc(ZONE_MAX + 1)
+    const { bytesRead } = await h.read(buf, 0, buf.length, 0)
+    const z = buf.subarray(0, Math.min(bytesRead, ZONE_MAX)).toString('utf8')
+    const zone = internetZone(z)
+    if (!zone) return null
+    return bytesRead > ZONE_MAX ? `[ZoneTransfer]\r\nZoneId=${zone}\r\n` : z
   } catch {
     return null // no stream (a local file), or a file system without streams (FAT, network shares)
+  } finally {
+    await h?.close().catch(() => undefined)
   }
 }
 
