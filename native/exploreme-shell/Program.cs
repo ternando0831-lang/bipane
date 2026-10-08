@@ -285,7 +285,6 @@ namespace ShellHost {
         case "certs": Thumbs.Enqueue(id, a, "certs"); break;
         case "thumbCancel": Thumbs.Cancel(a.Strs("keys")); Reply(id, "null"); break;
         case "menu": OnUi(id, delegate { return ShellMenu.Show(a); }); break;
-        case "invokeVerb": OnUi(id, delegate { return ShellMenu.InvokeVerb(a); }); break;
         case "driveEject": OnOwnSta(id, delegate { return ShellMenu.EjectDrive(a.Str("path"), a.Bool("probe"), Hwnd(a)); }); break;
         case "share": ShareSheet.Start(id, a.Strs("paths"), Hwnd(a)); break;
         case "props": OnUi(id, delegate { return ShellOps.Properties(a.Strs("paths")); }); break;

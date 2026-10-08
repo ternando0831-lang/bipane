@@ -1,7 +1,8 @@
 // The real shell context menu (IContextMenu) for items or a folder background, shown from our own
 // hidden window. Verbs the app implements itself (open a folder, rename, delete, paste, new folder)
 // are handed back instead of being invoked, so they go through the app's undo / refresh / in-place editor.
-// One verb can also be run without showing the menu (invokeVerb; a drive's eject: driveEject).
+// One verb is also run without showing the menu: a drive's eject (driveEject). (No op runs any verb on any path: the
+// "invokeVerb" op nothing used was taken out.)
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -160,39 +161,6 @@ namespace ShellHost {
       } finally {
         host.Cm2 = null;
         host.Cm3 = null;
-        if (menu != IntPtr.Zero) Win.DestroyMenu(menu);
-        if (cm != null) Marshal.ReleaseComObject(cm);
-        foreach (var p in toFree) Win.CoTaskMemFree(p);
-      }
-    }
-
-    /// <summary>Invoke a canonical verb without showing the menu (e.g. "pintohome", "runas").</summary>
-    public static string InvokeVerb(Args a) {
-      var host = Program.MenuWindow;
-      var toFree = new List<IntPtr>();
-      IContextMenu cm = null;
-      IntPtr menu = IntPtr.Zero;
-      try {
-        cm = ItemsMenu(host.Handle, a.Strs("paths"), toFree);
-        menu = Win.CreatePopupMenu();
-        cm.QueryContextMenu(menu, 0, FIRST, LAST, CMF_NORMAL);
-        var ci = new CMINVOKECOMMANDINFOEX();
-        ci.cbSize = Marshal.SizeOf(typeof(CMINVOKECOMMANDINFOEX));
-        ci.fMask = 0x4000;
-        ci.hwnd = host.Handle;
-        string verb = a.Str("verb");
-        ci.lpVerb = Marshal.StringToHGlobalAnsi(verb);
-        ci.lpVerbW = Marshal.StringToHGlobalUni(verb);
-        ci.nShow = 1;
-        try {
-          int hr = cm.InvokeCommand(ref ci);
-          if (hr != 0) throw new HostError("EFAIL", "verb " + verb + " failed 0x" + hr.ToString("x"));
-        } finally {
-          Marshal.FreeHGlobal(ci.lpVerb);
-          Marshal.FreeHGlobal(ci.lpVerbW);
-        }
-        return "null";
-      } finally {
         if (menu != IntPtr.Zero) Win.DestroyMenu(menu);
         if (cm != null) Marshal.ReleaseComObject(cm);
         foreach (var p in toFree) Win.CoTaskMemFree(p);
