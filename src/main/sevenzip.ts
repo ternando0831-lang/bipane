@@ -108,11 +108,46 @@ const topOf = (p: string): string => p.replace(/\\/g, '/').replace(/^[A-Za-z]:/,
 const landing = (dir: string, item: string, nfc = false): string =>
   path.join(dir, ...item.split('/').filter((s) => s && s !== '.').map((s) => safeName(diskName(s, nfc))))
 
-/** The archive's items; null when the listing was cancelled. `track` gets the run (its cancel stops it). */
+/** At most this many items are listed whole for extracting or checking a password: each one's lines are held (in the
+ *  worker, then here), and a small archive can name millions of items (7z keeps its headers compressed). */
+const LIST_MAX = 1_000_000
+
+/** The archive's items; null when the listing was cancelled. `track` gets the run (its cancel stops it). Throws for
+ *  one of more than LIST_MAX items. */
 async function listItems(archive: string, track?: (r: Run) => void, password?: string): Promise<Item[] | null> {
-  const r = await listRun(archive, undefined, track, password)
-  return r && parseList(r.out)
+  const r = await listRun(archive, LIST_MAX, track, password)
+  if (!r) return null
+  if ((r.summary?.count ?? 0) > LIST_MAX) throw new ArchiveError(t('項目が多すぎるため扱えません（{n} 項目まで）', { n: LIST_MAX.toLocaleString() }), false)
+  return parseList(r.out)
 }
+
+/** Free space left on the drive below which a compressed tarball's outer layer stops being taken off (keepRoom).
+ *  Development runs only: EXPLOREME_KEEP_FREE (bytes) sets it, to see the stop without filling a drive. */
+const KEEP_FREE = !app.isPackaged && Number(process.env['EXPLOREME_KEEP_FREE']) > 0 ? Number(process.env['EXPLOREME_KEEP_FREE']) : 1024 ** 3
+
+/**
+ * Watch `dir`'s drive while `r` takes a compressed tarball's outer layer off: a few bytes of xz or bzip2 can stand for
+ * terabytes (and a gzip's own size field is the size modulo 4 GB), so nothing says beforehand how much comes out. `r`
+ * is stopped once less than 1 GB is left there; `full()` says whether that is why it ended.
+ */
+function keepRoom(dir: string, r: Run): { full: () => boolean; stop: () => void } {
+  let full = false
+  let asking = false // (one question at a time: a drive on a server may be slow to answer)
+  const check = async (): Promise<void> => {
+    if (asking || full) return
+    asking = true
+    const st = await fs.statfs(dir).catch(() => null)
+    asking = false
+    if (st && st.bavail * st.bsize < KEEP_FREE) {
+      full = true
+      r.cancel()
+    }
+  }
+  void check()
+  const timer = setInterval(() => void check(), 500)
+  return { full: () => full, stop: () => clearInterval(timer) }
+}
+const tooBigToUnwrap = (): string => t('ドライブの空きが残り 1 GB を切ったため中止しました（中身が大きすぎる書庫です）')
 
 /** `l -slt`, the first `maxItems` in full (all of them when undefined) and a count of the rest; null when cancelled. */
 async function listRun(archive: string, maxItems: number | undefined, track?: (r: Run) => void, password?: string): Promise<Result | null> {
@@ -212,7 +247,10 @@ export async function check7zPassword(archive: string, password: string): Promis
 export async function unwrapStream(archive: string, inner: string, into: string, track?: (r: Run) => void): Promise<string | null> {
   const r1 = run({ op: 'extract', archive, dest: into, overwrite: true })
   track?.(r1)
+  const room = keepRoom(into, r1)
   const r = await r1.result
+  room.stop()
+  if (room.full()) throw new ArchiveError(tooBigToUnwrap(), false)
   if (r.cancelled) return null
   if (r.rc !== 0) throw new ArchiveError(failure(r), notAnArchive(r))
   return landing(into, inner)
@@ -455,7 +493,10 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
       send({ current: items[0].path })
       const unwrap = run({ op: 'extract', archive, dest: tmp, overwrite: true })
       track(unwrap)
+      const room = keepRoom(tmp, unwrap)
       const r = await unwrap.result
+      room.stop()
+      if (room.full()) return { error: tooBigToUnwrap() }
       if (r.cancelled || cancelled) return { cancelled: true }
       if (r.rc !== 0) return { error: failure(r) }
       const tar = landing(tmp, items[0].path)

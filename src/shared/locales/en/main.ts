@@ -45,6 +45,11 @@ export const main: Record<string, Phrase> = {
   '{name}: シンボリック リンク／ジャンクションは含めません': '{name}: symbolic links / junctions are not included',
   '{name}: 展開先の外を指しているため展開しません': '{name}: not extracted, it points outside the destination folder',
   展開先のフォルダー名に使えない名前です: "The folder to extract into has a name that can't be used",
+  '項目が多すぎるため扱えません（{n} 項目まで）': 'Too many items to handle (up to {n})',
+  'ドライブの空きが残り 1 GB を切ったため中止しました（中身が大きすぎる書庫です）':
+    "Stopped: less than 1 GB was left on the drive (the archive's contents are too big)",
+  '一時フォルダーのドライブに空きが足りないため開けません。ほかの場所へコピーしてから開いてください':
+    "There isn't enough free space on the temporary folder's drive to open it. Copy it somewhere else first, then open it",
   '{name}: パスワード付きの項目は展開できません': '{name}: password-protected items cannot be extracted',
   '{name}: シンボリック リンクは展開しません': '{name}: symbolic links are not extracted',
   '{name}: 読んでいる間に変わったため、書庫の中のこのファイルは途中までか、読み始めたときの大きさまでです':

@@ -501,6 +501,11 @@ async function takeOutInto(tree: Tree, node: Node, dir: string): Promise<string>
   await fs.mkdir(work, { recursive: true })
   const notes: string[] = []
   try {
+    // %TEMP% is on the system drive: an item bigger than the room there is not taken out to be opened (filling that
+    // drive stalls Windows itself). Copying it out to a folder of one's choice still checks against that folder
+    const need = walk(node).reduce((n, x) => n + (x.isDir ? 0 : x.size), 0)
+    const st = await Promise.race([fs.statfs(work).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 3000))])
+    if (st && need > st.bavail * st.bsize) throw new Error(t('一時フォルダーのドライブに空きが足りないため開けません。ほかの場所へコピーしてから開いてください'))
     const ok = await takeOut(tree, [node], work, { cancelled: false }, notes, () => undefined, { bytes: Infinity, fs: '' })
     const got = path.join(work, ...node.parts.map(safeName))
     if (!ok || !(await fs.lstat(got).then(() => true, () => false))) throw new Error(notes[0] ?? t('書庫から取り出せませんでした'))
