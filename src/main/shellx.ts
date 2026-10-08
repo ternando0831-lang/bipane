@@ -8,6 +8,7 @@ import { t } from '@shared/i18n'
 import { describeError, forgetDrives, runPowerShell } from './listing'
 import { releaseWatches } from './fsops'
 import * as host from './shellhost'
+import { exe as inspectExe } from './inspect'
 import { CMD, EXPLORER, POWERSHELL, system32, WT } from './winpaths'
 
 /** PowerShell single-quoted literal. PowerShell also treats the typographic quotes ‘ ’ ‚ ‛ as single quotes, so
@@ -114,15 +115,26 @@ async function findCode(): Promise<string | null> {
     path.join(local, 'Programs', 'Microsoft VS Code Insiders', 'Code - Insiders.exe'),
     path.join(pf, 'Microsoft VS Code Insiders', 'Code - Insiders.exe')
   ]
-  // a portable or custom install found through PATH (…\bin\code.cmd sits next to Code.exe's folder)
+  const isFile = (c: string): Promise<boolean> => fs.stat(c).then((s) => s.isFile(), () => false)
+  for (const c of candidates) {
+    if (await isFile(c)) return (codeExe = c)
+  }
+  // a portable or custom install found through PATH (…\bin\code.cmd sits next to Code.exe's folder) — only when
+  // Microsoft signed it: a folder on PATH may be one other users of this PC can write to (a folder made at C:\'s root
+  // lets every user add files), and a Code.exe put there would start from 「VS Code で開く」
   for (const dir of (process.env['PATH'] ?? '').split(';')) {
     // (a relative PATH entry would resolve against the working directory: not a place to run programs from)
-    if (path.isAbsolute(dir) && /[\\/]bin[\\/]?$/i.test(dir)) candidates.push(path.join(dir, '..', 'Code.exe'))
-  }
-  for (const c of candidates) {
-    if (await fs.stat(c).then((s) => s.isFile(), () => false)) return (codeExe = c)
+    if (!/^([A-Za-z]:\\|\\\\)/.test(dir) || !/[\\/]bin[\\/]?$/i.test(dir)) continue
+    const c = path.join(dir, '..', 'Code.exe')
+    if ((await isFile(c)) && (await signedByMicrosoft(c))) return (codeExe = c)
   }
   return (codeExe = null)
+}
+
+/** Whether `exe` carries a valid signature of Microsoft's (the helper checks it; without the helper, no). */
+async function signedByMicrosoft(exe: string): Promise<boolean> {
+  const info = await inspectExe({ key: 'vscode-signature', path: exe })
+  return info?.signature.status === 'valid' && info.signature.signer === 'Microsoft Corporation'
 }
 
 export async function codeEditor(): Promise<string | null> {
