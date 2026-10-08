@@ -8,7 +8,7 @@ import { timeOrder } from '@shared/compare'
 import { removeEmptyFolders, sameBytes } from './filetools'
 import { describeError, isFixedDrive } from './listing'
 import * as host from './shellhost'
-import { system32 } from './winpaths'
+import { shellMisreads, system32 } from './winpaths'
 import { noteProgress } from './taskbar'
 
 // ---- cancellable jobs (copy / move, archives, folder sizes) ----
@@ -792,7 +792,8 @@ async function swapIn(from: string, to: string, ctx: Ctx): Promise<void> {
   // only a file is replaced: the recycle bin would take a folder whole (callers check; this is the last guard)
   const was = await fs.lstat(to).catch(() => null)
   if (was && !was.isFile()) throw refusal(t('種類が異なる同名の項目があります'))
-  if (!ctx.binReplaced || to.length >= 260) return replaceFile(from, to)
+  // (a name the shell reads as another — "x." — is replaced outright: the bin would get the other one)
+  if (!ctx.binReplaced || to.length >= 260 || shellMisreads(to)) return replaceFile(from, to)
   const since = Date.now()
   try {
     // no deadline: it shows nothing to wait on, and it goes on after a deadline — a full recycle bin making room took
@@ -875,6 +876,10 @@ export async function trashPaths(paths: string[]): Promise<boolean> {
   return releaseWatches(paths, () => trashNow(paths))
 }
 async function trashNow(paths: string[]): Promise<boolean> {
+  // "x." / "x ": both ways to the bin are the shell's, which would take "x" instead (shellMisreads). Nothing goes then:
+  // the item can be renamed (Node's rename reaches it) or deleted for good
+  const odd = paths.find(shellMisreads)
+  if (odd) throw new Error(t('「{name}」は、名前の終わりが「.」か空白のため、ごみ箱に入れられません。名前を変えるか、完全に削除してください', { name: path.basename(odd) }))
   // one shell operation for the whole selection (per-item trashItem is slow for many files); it cannot take
   // paths beyond MAX_PATH, and a "too big for the recycle bin" warning may wait on the user → no timeout
   if (host.available() && paths.every((p) => p.length < 260)) {

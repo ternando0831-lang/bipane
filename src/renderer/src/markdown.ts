@@ -35,8 +35,10 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 // groups: 1-2 code, 3-4 image, 5-6 link, 7 <autolink>, 8 **strong**, 9 __strong__, 10 *em*, 11 _em_, 12 ~~strike~~, 13 bare URL
 // Every span has a length limit: an opening mark that is never closed would otherwise be looked up to the end of
 // the paragraph from each of its places — a file of "*a " repeated froze the window for seconds (quadratic).
+// A code span opens only where a run of backticks starts, and a run of more than 16 stays text: every place inside one
+// long run was tried as an opening, of every length (64 K backticks took 1.6 s; a 256 KB file about 26 s).
 const INLINE =
-  /(`+)([^`]|[^`][\s\S]{0,2000}?[^`])\1(?!`)|!\[([^\]]{0,1000})\]\(([^)\s]{1,2048})(?:\s+"[^"]{0,1000}")?\)|\[([^\]]{1,1000})\]\(([^)\s]{1,2048})(?:\s+"[^"]{0,1000}")?\)|<(https?:\/\/[^>\s]{1,2048})>|\*\*(?=\S)([\s\S]{0,1000}?\S)\*\*|(?<![\p{L}\p{N}_])__(?=\S)([\s\S]{0,1000}?\S)__(?![\p{L}\p{N}_])|\*(?=\S)([\s\S]{0,1000}?\S)\*|(?<![\p{L}\p{N}_])_(?=\S)([\s\S]{0,1000}?\S)_(?![\p{L}\p{N}_])|~~(?=\S)([\s\S]{0,1000}?\S)~~|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'")\]])/gu
+  /(?<!`)(`{1,16})([^`]|[^`][\s\S]{0,2000}?[^`])\1(?!`)|!\[([^\]]{0,1000})\]\(([^)\s]{1,2048})(?:\s+"[^"]{0,1000}")?\)|\[([^\]]{1,1000})\]\(([^)\s]{1,2048})(?:\s+"[^"]{0,1000}")?\)|<(https?:\/\/[^>\s]{1,2048})>|\*\*(?=\S)([\s\S]{0,1000}?\S)\*\*|(?<![\p{L}\p{N}_])__(?=\S)([\s\S]{0,1000}?\S)__(?![\p{L}\p{N}_])|\*(?=\S)([\s\S]{0,1000}?\S)\*|(?<![\p{L}\p{N}_])_(?=\S)([\s\S]{0,1000}?\S)_(?![\p{L}\p{N}_])|~~(?=\S)([\s\S]{0,1000}?\S)~~|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'")\]])/gu
 
 /** Block quotes and lists nest at most this deep; deeper levels read as the deepest (a line of ">>>>…" re-read the
  *  rest of itself once per level). */

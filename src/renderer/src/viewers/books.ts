@@ -195,7 +195,9 @@ export async function epub(ctx: ViewCtx): Promise<void> {
     for (const b of body.getElementsByTagName('*')) {
       const tag = b.localName
       if (!/^(h[1-6]|p|li|blockquote|pre|dt|dd)$/.test(tag)) continue
-      if (b.parentElement && /^(p|li|blockquote|dt|dd)$/.test(b.parentElement.localName)) continue // counted with its parent
+      // counted with the block it is in — any of them up the tree, not only its parent: "blockquote > div > blockquote …"
+      // read the whole text once per level (2,400 levels of a 4 MB chapter took 2.5 s; 12 chapters are read)
+      if (b.parentElement?.closest('p, li, blockquote, dt, dd')) continue
       const txt = (b.textContent ?? '').replace(/\s+/g, ' ').trim()
       if (!txt) continue
       page.append(el(/^h[1-6]$/.test(tag) ? 'h4' : 'p', '', txt))

@@ -51,8 +51,22 @@ export function isMacJunk(parts: readonly string[], isDir: boolean): boolean {
  */
 export const diskName = (name: string, nfc: boolean): string => (nfc ? name.normalize('NFC') : name)
 
-/** The folder name an archive extracts into: "photos.tar.gz" → "photos", "notes.7z" → "notes". */
+/**
+ * Why an extraction must not go to `dest`, or false. A part "." or ".." (an archive named "...zip" asked for
+ * "Downloads\.." — the folder above, always there, which 上書き then filled), or a last part ending in a dot or a space
+ * (Windows drops those, so the folder would be another one than the one named). Relative paths are refused too.
+ */
+export function extractDestProblem(dest: string): boolean {
+  if (!/^([A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/.test(dest)) return true
+  const parts = dest.split(/[\\/]+/).filter(Boolean)
+  if (parts.some((p) => p === '.' || p === '..')) return true
+  const last = parts[parts.length - 1] ?? ''
+  return parts.length > 1 && /[. ]$/.test(last)
+}
+
+/** The folder name an archive extracts into: "photos.tar.gz" → "photos", "notes.7z" → "notes". As a name Windows holds
+ *  (safeName): "...zip" gave "..", the folder above; "a..zip" gave "a.", which Windows reads as "a". */
 export function archiveBase(name: string): string {
   const m = /^(.+?)(\.tar\.(gz|bz2|xz|zst|lzma|z)|\.[^.]+)$/i.exec(name)
-  return m && m[1] ? m[1] : name
+  return safeName(m && m[1] ? m[1] : name)
 }

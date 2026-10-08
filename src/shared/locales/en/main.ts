@@ -37,10 +37,14 @@ export const main: Record<string, Phrase> = {
   '補助プロセスが動いていないため、ごみ箱を読めません': "Can't read the Recycle Bin: the helper process isn't running",
   'コピーしたファイルが元のファイルと一致しません（読み直して比べました）': "The copy doesn't match the original (read back and compared)",
   ドライブのルートは削除できません: 'A drive root cannot be deleted',
+  開けない場所です: "This location can't be opened",
+  '「{name}」は、名前の終わりが「.」か空白のため、ごみ箱に入れられません。名前を変えるか、完全に削除してください':
+    "“{name}” can't go to the Recycle Bin: its name ends in a dot or a space. Rename it, or delete it permanently",
   '{n} 件を削除できませんでした\n{list}': (v) => `Could not delete ${plural(v['n'] ?? '', 'item')}\n${v['list']}`,
   // archive.ts
   '{name}: シンボリック リンク／ジャンクションは含めません': '{name}: symbolic links / junctions are not included',
   '{name}: 展開先の外を指しているため展開しません': '{name}: not extracted, it points outside the destination folder',
+  展開先のフォルダー名に使えない名前です: "The folder to extract into has a name that can't be used",
   '{name}: パスワード付きの項目は展開できません': '{name}: password-protected items cannot be extracted',
   '{name}: シンボリック リンクは展開しません': '{name}: symbolic links are not extracted',
   '{name}: 読んでいる間に変わったため、書庫の中のこのファイルは途中までか、読み始めたときの大きさまでです':

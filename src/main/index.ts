@@ -1,5 +1,5 @@
 import './userdata' // first: picks the profile folder before anything reads it (the rename from Explore Me)
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, shell, systemPreferences } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, session, shell, systemPreferences } from 'electron'
 import { existsSync, promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -81,7 +81,8 @@ import { loadWindowState, trackWindowState } from './winstate'
 import { dirSize } from './dirsize'
 import { checkZipPassword, createArchive, listZip, readZipParts, unzip, zipEntries, zipNeeds7z } from './archive'
 import { archiveOptions, check7zPassword, entries7z, extract7z, list7z } from './sevenzip'
-import { SEVEN_ZIP_EXTS } from '@shared/archives'
+import { extractDestProblem, SEVEN_ZIP_EXTS } from '@shared/archives'
+import { isShellFolder, isWinPath, shellMisreads } from './winpaths'
 import { isDefaultFileManager, isWinE, repairDefaultFileManager, setDefaultFileManager, setWinE } from './defaultfm'
 import { checkForUpdates, initUpdates, installUpdate, onUpdateStateChange, updateState } from './updater'
 import { qaList, qaPin, qaUnpin, renameThroughShell, shellRename, watchQuickAccess } from './quickaccess'
@@ -296,7 +297,8 @@ function createWindow(): void {
     pageBusy.clear()
   })
 
-  if (process.env['ELECTRON_RENDERER_URL']) {
+  // (the dev server's page only while developing: an installed copy always shows its own files)
+  if (process.env['ELECTRON_RENDERER_URL'] && !app.isPackaged) {
     win.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
     win.loadFile(path.join(__dirname, '../renderer/index.html'))
@@ -499,7 +501,7 @@ function openSettingsWindow(section: string): void {
     if (/^(https?:\/\/|mailto:)/i.test(url)) void shell.openExternal(url)
     return { action: 'deny' }
   })
-  if (process.env['ELECTRON_RENDERER_URL']) {
+  if (process.env['ELECTRON_RENDERER_URL'] && !app.isPackaged) {
     void sw.loadURL(`${process.env['ELECTRON_RENDERER_URL']}/settings.html${section ? '#' + encodeURIComponent(section) : ''}`)
   } else {
     void sw.loadFile(path.join(__dirname, '../renderer/settings.html'), section ? { hash: section } : undefined)
@@ -529,7 +531,8 @@ function trusted(e: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolea
   if (!f || f.parent) return false
   const url = f.url.toLowerCase()
   const dev = process.env['ELECTRON_RENDERER_URL']
-  if (dev && !app.isPackaged && url.startsWith(dev.toLowerCase())) return true
+  // (the dev server's own origin: "http://localhost:5173" must not also let in "…:51730" or "…:5173.example")
+  if (dev && !app.isPackaged && (url + '/').startsWith(dev.toLowerCase().replace(/\/*$/, '/'))) return true
   if (!url.startsWith('file:')) return false
   try {
     return path.resolve(fileURLToPath(f.url)).toLowerCase().startsWith(RENDERER_DIR)
@@ -733,7 +736,8 @@ function registerIpc(): void {
       try {
         // クイック アクセスと共有: a pinned folder (or one with a pin inside) is renamed by the shell — only its own rename
         // takes the pin along, in its place. A path too long for it, or no helper: Node's (the page moves the pin then)
-        if (await renameThroughShell(from)) {
+        // (not a name the shell reads as another: "x." would rename "x")
+        if (!shellMisreads(from) && (await renameThroughShell(from))) {
           try {
             await releaseWatches([from], () => shellRename(from, to))
             return
@@ -801,17 +805,23 @@ function registerIpc(): void {
   ipc.handle('inspect:bytes', wrap((p: string, n: number) => inspect.bytes(p, n)))
 
   // ---- shell ----
-  ipc.handle('shell:open', wrap((p: string) => shellx.openPath(p)))
-  ipc.handle('shell:openInExplorer', wrap((p: string) => shellx.openInExplorer(p)))
+  // what starts something (a program, a window of Explorer, a terminal) takes a full path the page listed, never a URI
+  // or a bare name (winpaths.ts isWinPath): ShellExecute would start whatever handles "ms-settings:" or "search-ms:"
+  const fullPath = (p: unknown): string => {
+    if (!isWinPath(p)) throw new Error(t('開けない場所です'))
+    return p
+  }
+  ipc.handle('shell:open', wrap((p: string) => shellx.openPath(fullPath(p))))
+  ipc.handle('shell:openInExplorer', wrap((p: string) => shellx.openInExplorer(isShellFolder(p) ? p : fullPath(p))))
   ipc.handle('shell:share', wrap((ps: string[]) => shellx.share(Array.isArray(ps) ? ps.filter((p) => typeof p === 'string') : [])))
   ipc.handle('shell:codeEditor', () => shellx.codeEditor())
-  ipc.handle('shell:openInCode', wrap((p: string) => shellx.openInCode(p)))
-  ipc.handle('shell:openWith', wrap((p: string) => shellx.openWith(p)))
+  ipc.handle('shell:openInCode', wrap((p: string) => shellx.openInCode(fullPath(p))))
+  ipc.handle('shell:openWith', wrap((p: string) => shellx.openWith(fullPath(p))))
   ipc.handle('shell:canEject', wrap((root: string) => shellx.canEject(root)))
   ipc.handle('shell:eject', wrap((root: string) => shellx.eject(root)))
-  ipc.handle('shell:showInExplorer', wrap((p: string) => shellx.showInExplorer(p)))
-  ipc.handle('shell:properties', wrap((ps: string[]) => shellx.showProperties(ps)))
-  ipc.handle('shell:openTerminal', wrap((d: string) => shellx.openTerminal(d)))
+  ipc.handle('shell:showInExplorer', wrap((p: string) => shellx.showInExplorer(fullPath(p))))
+  ipc.handle('shell:properties', wrap((ps: string[]) => shellx.showProperties(Array.isArray(ps) ? ps.map(fullPath) : [])))
+  ipc.handle('shell:openTerminal', wrap((d: string) => shellx.openTerminal(fullPath(d))))
   ipc.handle('shell:copyFiles', wrap((paths: string[], cut: boolean) => shellx.copyFilesToClipboard(paths, cut)))
   ipc.handle('shell:readFiles', wrap(() => shellx.readFilesFromClipboard()))
   ipc.handle('shell:clearClipboard', wrap(() => shellx.clearClipboard()))
@@ -971,6 +981,9 @@ function registerIpc(): void {
   })
   ipc.handle('archive:list', wrap((z: string) => (isZip(z) ? listZip(z) : list7z(z))))
   ipc.handle('archive:unzip', (e, req: { id: string; zip: string; destDir: string; overwrite: boolean }) => {
+    // the page names the folder ("<destination>\<archive's name>"): never one that is really another ("x\.." is the
+    // folder above; "x." is "x")
+    if (typeof req?.destDir !== 'string' || extractDestProblem(req.destDir)) throw new Error(t('展開先のフォルダー名に使えない名前です'))
     const zip = isZip(req.zip)
     // a zip compressed with a method yauzl does not read (Deflate64, BZip2, LZMA…) goes to 7-Zip
     void (zip ? zipNeeds7z(req.zip) : Promise.resolve(true)).then((use7z) => (use7z ? extract7z(req, e.sender) : unzip(req, e.sender)))
@@ -1229,8 +1242,30 @@ if (!primary) {
 }
 app.setAppUserModelId('dev.terua.exploreme')
 
+// Every page the app ever hosts — its two windows, and the PDF viewer's own (a guest inside the preview's frame) —
+// opens no window of its own: a web link goes to the browser, a mail link to the mail app, nothing else anywhere
+// (the windows set the same again for themselves). No <webview> either: the app uses none.
+app.on('web-contents-created', (_e, wc) => {
+  wc.setWindowOpenHandler(({ url }) => {
+    if (/^(https?:\/\/|mailto:)/i.test(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  wc.on('will-attach-webview', (e) => e.preventDefault())
+})
+
+/**
+ * What a page may be granted. Nothing the app shows needs a browser permission — no camera, microphone, location,
+ * notifications, clipboard reading, external protocols ("openExternal": a link to ms-settings: or search-ms: in a
+ * previewed document's frame). A video's own full-screen button is the one exception, for the app's own windows.
+ * Only the requests are answered: the checks (navigator.permissions.query and the like) grant nothing by themselves.
+ */
+function permissionGranted(wc: Electron.WebContents | null, permission: string): boolean {
+  return permission === 'fullscreen' && !!wc && allWindows().some((w) => w.webContents === wc)
+}
+
 app.whenReady().then(() => {
   if (!primary) return
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permissionGranted(wc, permission)))
   // until the page says which language it chose (Settings may fix one), follow Windows' display language
   setLang(resolveLang('auto', app.getPreferredSystemLanguages()[0] ?? app.getLocale()))
   Menu.setApplicationMenu(null)

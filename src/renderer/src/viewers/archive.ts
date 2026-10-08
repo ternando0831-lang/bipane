@@ -52,7 +52,8 @@ export async function archive(ctx: ViewCtx): Promise<void> {
     for (const k of kids) {
       const row = el('div', 'pv-arc-row')
       row.style.paddingLeft = `${8 + depth * 16}px`
-      const icon = iconEl(stubEntry(dir + '\\' + k.name, k.isDir))
+      // (virt: by its type — a name in the archive must not choose which real file of this PC Windows reads an icon from)
+      const icon = iconEl({ ...stubEntry(dir + '\\' + k.name, k.isDir), virt: true })
       const name = el('span', 'pv-arc-name', k.name)
       row.append(icon, name)
       if (k.encrypted) row.append(el('span', 'pv-arc-lock', t('パスワード付き')))

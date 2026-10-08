@@ -208,6 +208,18 @@ namespace ShellHost {
       return "null";
     }
 
+    /// <summary>
+    /// A path SHFileOperation would take for another item: Windows drops a trailing dot or space from the last name
+    /// ("x." is "x" to it: a rename of "x." renamed "x", measured 2026-10-07), and * ? are wildcards. The listing shows
+    /// such names (\\?\); main reaches them with Node's calls instead (winpaths.ts shellMisreads).
+    /// </summary>
+    static void RefuseMisread(string p) {
+      string name = p.Substring(p.LastIndexOfAny(new[] { '\\', '/' }) + 1);
+      if (name.Length == 0 || name == "." || name == "..") return;
+      if (name.EndsWith(".") || name.EndsWith(" ") || name.IndexOfAny(new[] { '*', '?' }) >= 0)
+        throw new HostError("EBADNAME", "a name the shell reads as another: " + name);
+    }
+
     // ---------- recycle bin ----------
     /// <summary>
     /// One SHFileOperation for the whole selection (per-item IFileOperation calls are slow for many files).
@@ -221,6 +233,7 @@ namespace ShellHost {
       var sb = new StringBuilder();
       foreach (var p in paths) {
         if (p.Length >= 260) throw new HostError("ELONG", "path too long for SHFileOperation");
+        RefuseMisread(p);
         sb.Append(p).Append('\0');
       }
       sb.Append('\0');
@@ -249,6 +262,8 @@ namespace ShellHost {
     /// </summary>
     public static string Rename(string from, string to) {
       if (from.Length >= 260 || to.Length >= 260) throw new HostError("ELONG", "path too long for SHFileOperation");
+      RefuseMisread(from);
+      RefuseMisread(to);
       // onto a folder that is there, the shell merges the two without a word (measured): never (a change of case only
       // names the same folder)
       if (!string.Equals(from, to, StringComparison.OrdinalIgnoreCase) && (Directory.Exists(to) || File.Exists(to)))
