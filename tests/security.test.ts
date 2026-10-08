@@ -5,6 +5,18 @@ import { internetZone, zoneOf } from '../src/main/zone'
 import { localTarget } from '../src/renderer/src/mdlinks'
 import { isShellFolder, isWinPath, shellMisreads } from '../src/main/winpaths'
 import { failure } from '../src/main/sevenzip-text'
+import { isLeftover, partName } from '../src/main/leftovers'
+
+test('isLeftover: what this app leaves behind, not a person\'s own files (they are deleted for good)', () => {
+  for (let i = 0; i < 20; i++) assert.ok(isLeftover(partName()), partName())
+  // 0.13.0's names: "~em" + process id, time and 0–4 random characters in base 36
+  assert.ok(isLeftover('~em' + (12345).toString(36) + Date.now().toString(36) + 'ab12' + '.part'))
+  assert.ok(isLeftover('~em' + (4).toString(36) + Date.now().toString(36) + '.part'))
+  assert.ok(isLeftover('~exploreme-Ab12xZ'))
+  for (const n of ['~emma.part', '~embed.part', '~em.part', '~emails2024.part', 'x~em123456789.part', '~exploreme-ab', '~EM123456789A.part']) {
+    assert.equal(isLeftover(n), false, n)
+  }
+})
 
 test('7-Zip failure: an "ERROR: name : name" line is passed over, fast on a long crafted name', () => {
   assert.equal(failure({ out: [], err: ['ERROR: a.txt : a.txt', 'ERROR: Disk full'], rc: 2 }), 'Disk full')
