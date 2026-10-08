@@ -9,6 +9,7 @@ import { removeEmptyFolders, sameBytes } from './filetools'
 import { describeError, isFixedDrive } from './listing'
 import * as host from './shellhost'
 import { shellMisreads, system32 } from './winpaths'
+import { isLeftover, partName } from './leftovers'
 import { noteProgress } from './taskbar'
 
 // ---- cancellable jobs (copy / move, archives, folder sizes) ----
@@ -283,8 +284,9 @@ export function setArchiveStager(s: ArchiveStager): void {
  */
 /**
  * What a run of this app that ended abruptly (killed, a crash, a power cut) left in a folder it was writing to: its
- * hidden staging folders (~exploreme-…) and the files a replacement is written to before the swap (~em….part), a day
- * old or more. Swept when this app next writes there — nothing else has these names; %TEMP% has its own sweep (R4).
+ * hidden staging folders (~exploreme-…) and the files a replacement is written to before the swap (~exploreme-….part;
+ * ~em….part before 0.13.1), a day old or more (leftovers.ts). Swept when this app next writes there — nothing else has
+ * these names; %TEMP% has its own sweep (R4).
  */
 export async function sweepLeftovers(dir: string): Promise<void> {
   const before = Date.now() - 86_400_000
@@ -295,7 +297,7 @@ export async function sweepLeftovers(dir: string): Promise<void> {
     return
   }
   for (const n of names) {
-    if (!/^~exploreme-[A-Za-z0-9]{6}$/.test(n) && !/^~em[0-9a-z]+\.part$/.test(n)) continue
+    if (!isLeftover(n)) continue
     const p = path.join(dir, n)
     const st = await fs.lstat(p).catch(() => null)
     if (!st || st.isSymbolicLink() || st.mtimeMs > before) continue
@@ -658,7 +660,7 @@ async function copyOne(src: string, target: string, ctx: Ctx, deleteAfter: boole
  * target's own was near that (a 240-character name could not be replaced at all).
  */
 export function partPath(target: string): string {
-  return path.join(path.dirname(target), `~em${process.pid.toString(36)}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}.part`)
+  return path.join(path.dirname(target), partName())
 }
 
 /**
