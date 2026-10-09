@@ -174,7 +174,7 @@ To make sure the file is the genuine one, compare its SHA-256 with the value on 
 Get-FileHash .\Bipane-Setup-0.11.0.exe -Algorithm SHA256
 ```
 
-VirusTotal: the v0.14.0 installer, [0 / 66 detections](https://www.virustotal.com/gui/file/a8d6612d35a406262b5fed17a4f5892bc39137b65a9aaeeaf3af243864f2287b) (scanned on 2026-10-09; Kaspersky included). The 0.9.0 and 0.10.0 installers were flagged by one engine, Kaspersky (`HEUR:Trojan-PSW.JS.Stealer.gen`): a false positive, fixed in 0.10.1. Its heuristic reacted to where the app chose which file of a password-protected archive to try your password on; since 0.10.1 the app makes that choice in another part of the app and behaves the same (see the [0.10.1 release notes](https://github.com/ternando0831-lang/bipane/releases/tag/v0.10.1)). Bipane reads no saved passwords and sends nothing anywhere.
+VirusTotal: the v0.14.0 installer, [0 / 68 detections](https://www.virustotal.com/gui/file/6379ac0aae3412dda115defc74740e0dbda8f1663fd2e5801c0b39959f399f30) (scanned on 2026-10-09; Kaspersky included). The 0.9.0 and 0.10.0 installers were flagged by one engine, Kaspersky (`HEUR:Trojan-PSW.JS.Stealer.gen`): a false positive, fixed in 0.10.1. Its heuristic reacted to where the app chose which file of a password-protected archive to try your password on; since 0.10.1 the app makes that choice in another part of the app and behaves the same (see the [0.10.1 release notes](https://github.com/ternando0831-lang/bipane/releases/tag/v0.10.1)). Bipane reads no saved passwords and sends nothing anywhere.
 
 ## Updates
 
@@ -391,7 +391,7 @@ Ask questions, share ideas or report bugs in [Discussions](../../discussions). Y
 Get-FileHash .\Bipane-Setup-0.11.0.exe -Algorithm SHA256
 ```
 
-VirusTotal での検査結果（v0.14.0 のインストーラー）: [検出 0 / 66](https://www.virustotal.com/gui/file/a8d6612d35a406262b5fed17a4f5892bc39137b65a9aaeeaf3af243864f2287b)（2026-10-09 に検査。Kaspersky も検出なし）。0.9.0 と 0.10.0 のインストーラーは、Kaspersky 1 社だけが推定で検出していました（`HEUR:Trojan-PSW.JS.Stealer.gen`、誤検出、0.10.1 で解消）。パスワード付きの書庫で、入力したパスワードをどのファイルで確かめるかを選ぶ処理の置き場所に反応していたため、0.10.1 からはアプリの別の部分でその処理をしています。動きは変わりません（[0.10.1 のリリースノート](https://github.com/ternando0831-lang/bipane/releases/tag/v0.10.1)）。Bipane は保存されたパスワードを読まず、どこにも何も送りません。
+VirusTotal での検査結果（v0.14.0 のインストーラー）: [検出 0 / 68](https://www.virustotal.com/gui/file/6379ac0aae3412dda115defc74740e0dbda8f1663fd2e5801c0b39959f399f30)（2026-10-09 に検査。Kaspersky も検出なし）。0.9.0 と 0.10.0 のインストーラーは、Kaspersky 1 社だけが推定で検出していました（`HEUR:Trojan-PSW.JS.Stealer.gen`、誤検出、0.10.1 で解消）。パスワード付きの書庫で、入力したパスワードをどのファイルで確かめるかを選ぶ処理の置き場所に反応していたため、0.10.1 からはアプリの別の部分でその処理をしています。動きは変わりません（[0.10.1 のリリースノート](https://github.com/ternando0831-lang/bipane/releases/tag/v0.10.1)）。Bipane は保存されたパスワードを読まず、どこにも何も送りません。
 
 ## 更新
 
