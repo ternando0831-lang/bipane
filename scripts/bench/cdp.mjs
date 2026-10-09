@@ -31,7 +31,14 @@ export async function connect(port, urlPart = 'index.html', timeoutMs = 30_000) 
       waiting.delete(msg.id)
     }
   })
+  // the page went (the app closed): what waits for an answer gets an error now — it waited for ever, and a script
+  // awaiting it ended with Node's "unsettled top-level await" (exit code 13)
+  ws.addEventListener('close', () => {
+    for (const done of waiting.values()) done({ error: { message: 'the page closed' } })
+    waiting.clear()
+  })
   const send = (method, params = {}) => {
+    if (ws.readyState !== WebSocket.OPEN) return Promise.resolve({ error: { message: 'the page closed' } })
     const id = ++seq
     ws.send(JSON.stringify({ id, method, params }))
     return new Promise((resolve) => waiting.set(id, resolve))
@@ -39,6 +46,7 @@ export async function connect(port, urlPart = 'index.html', timeoutMs = 30_000) 
   /** The value of `expr` (awaited when it is a promise); throws what the page threw. */
   const evaluate = async (expr) => {
     const msg = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true, userGesture: true })
+    if (msg.error) throw new Error('page: ' + msg.error.message)
     if (msg.result?.exceptionDetails) throw new Error('page: ' + JSON.stringify(msg.result.exceptionDetails).slice(0, 800))
     return msg.result?.result?.value
   }
