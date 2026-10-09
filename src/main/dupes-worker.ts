@@ -57,9 +57,14 @@ let cancelled = false
 let seq = 0
 const waiting = new Map<number, (items: DupeItem[] | null) => void>()
 
+/** stops the read under way (a cancel) */
+let stopRead: (() => void) | null = null
+
 port.on('message', (m: DupeReply) => {
-  if (m.type === 'cancel') cancelled = true
-  else if (m.type === 'listed') {
+  if (m.type === 'cancel') {
+    cancelled = true
+    stopRead?.()
+  } else if (m.type === 'listed') {
     waiting.get(m.seq)?.(m.items)
     waiting.delete(m.seq)
   }
@@ -82,33 +87,48 @@ function serverKey(p: string): string {
 }
 const stalled = new Set<string>()
 
-/** SHA-256 of the first `max` bytes (Infinity: all); null when it could not be read, was cancelled or stalled */
+/**
+ * SHA-256 of the first `max` bytes (Infinity: all); null when it could not be read, was cancelled or stalled. A
+ * stalled read is not waited for (Windows may take a minute or more to give up on a server): the next file goes on,
+ * that server's are left out, and the stream closes whenever its call comes back. A cancel waits a moment for the
+ * file to be let go of, so a cancelled job leaves nothing open.
+ */
 function hashOf(p: string, max: number): Promise<string | null> {
-  if (stalled.has(serverKey(p))) return Promise.resolve(null)
+  const key = serverKey(p)
+  if (stalled.has(key)) return Promise.resolve(null)
   return new Promise((resolve) => {
     const h = createHash('sha256')
     let ok = false
+    let settled = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = (v: string | null): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      stopRead = null
+      resolve(v)
+    }
     const s = createReadStream(p, max === Infinity ? {} : { start: 0, end: max - 1 })
     const arm = (): void => {
       clearTimeout(timer)
       timer = setTimeout(() => {
-        stalled.add(serverKey(p))
+        stalled.add(key)
         s.destroy()
+        finish(null)
       }, job.stallMs)
     }
+    stopRead = () => {
+      s.destroy()
+      clearTimeout(timer)
+      timer = setTimeout(() => finish(null), 2000)
+    }
     s.on('data', (chunk) => {
-      if (cancelled) return void s.destroy()
       h.update(chunk)
       arm()
     })
     s.on('end', () => (ok = true))
     s.on('error', () => (ok = false))
-    // (on close: the file is let go of before the answer, so a cancelled job leaves nothing open)
-    s.on('close', () => {
-      clearTimeout(timer)
-      resolve(ok && !cancelled ? h.digest('hex') : null)
-    })
+    s.on('close', () => finish(ok && !cancelled ? h.digest('hex') : null))
     arm()
   })
 }
