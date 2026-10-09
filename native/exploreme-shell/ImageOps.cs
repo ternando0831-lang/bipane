@@ -158,7 +158,13 @@ namespace ShellHost {
         var md = frame.Metadata as BitmapMetadata;
         if (md == null) return null;
         md = md.Clone();
+        // (the policy name is taken for writing too: a converted orientation-6 JPEG came out upright with 1 — checked
+        // 2026-10-09 against a review that said it would throw)
         try { md.SetQuery("System.Photo.Orientation", (ushort)1); } catch { }
+        // an XMP copy of it, when the picture has one (a reader that takes XMP first would turn it again)
+        try {
+          if (md.GetQuery("/xmp/tiff:Orientation") != null) md.SetQuery("/xmp/tiff:Orientation", "1");
+        } catch { }
         return md;
       } catch {
         return null;
