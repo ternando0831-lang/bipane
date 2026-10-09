@@ -20,6 +20,8 @@ export function setSkipDirs(names: string[]): void {
 }
 /** a folder a walk does not go into (the search's, and 中身が同じファイルを探す's) */
 export const skipsDir = (name: string): boolean => SKIP_DIRS.has(name.toLowerCase())
+/** the names skipsDir leaves out (lower case), for a walk elsewhere (dupes-worker.ts) */
+export const skipDirNames = (): string[] => [...SKIP_DIRS]
 
 /** The walk's test of a name: textmatch.ts's (the filter box's rules). It used to turn `*` into `.*` in a RegExp run
  *  on the main process's thread — `*a*a*a*a*a*b` against a long name of a's backtracked for minutes and froze the whole

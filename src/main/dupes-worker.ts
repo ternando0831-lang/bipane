@@ -1,0 +1,186 @@
+// 中身が同じファイルを探す (dupes.ts): the walk, the sieves and the reading, in a worker of their own. Imported by
+// nothing in the main process on purpose: this walk-and-read in the main process's bundle is what one antivirus's
+// heuristic took for a password stealer (Kaspersky, HEUR:Trojan-PSW.JS.Stealer.gen, the 0.14.0 build: a build without
+// it was not flagged — the same as probe.ts in 0.10.1). The folders are listed by the main process (listDir: the
+// helper's attributes, the network guard), asked for one at a time.
+//
+// Three sieves, each reading only what the one before could not tell apart: the size (the listing has it), a hash of
+// the first 64 KB, then a SHA-256 of the whole file. Online-only cloud files are not read (that would download them):
+// they are counted and left out. The walk keeps the search's rules (hidden folders only while shown, never Windows' own,
+// nor the folders in 高度な設定's list, nor links).
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { parentPort, workerData } from 'node:worker_threads'
+import type { DupeGroup, DupeProgress, DupeResult } from '@shared/types'
+import { groupsOf } from './dupegroups'
+
+/** What the main process sends of a listed item (dupes.ts) */
+export interface DupeItem {
+  path: string
+  name: string
+  isDir: boolean
+  size: number
+  mtime: number
+  hidden: boolean
+  system: boolean
+  isLink: boolean
+  cloud: number
+}
+
+export interface DupeJob {
+  root: string
+  recursive: boolean
+  includeHidden: boolean
+  minSize: number
+  /** folder names the walk leaves out (lower case) */
+  skip: string[]
+  /** a read that gets no data for this long is given up, with the rest of its server's files */
+  stallMs: number
+}
+
+/** worker → main */
+export type DupeMessage =
+  | { type: 'list'; seq: number; dir: string }
+  | ({ type: 'progress' } & Omit<DupeProgress, 'id'>)
+  | { type: 'done'; result: DupeResult }
+/** main → worker */
+export type DupeReply = { type: 'listed'; seq: number; items: DupeItem[] | null } | { type: 'cancel' }
+
+/** files looked at, at most (a whole drive is not what this is for) */
+export const DUPE_FILES_MAX = 300_000
+const HEAD = 64 * 1024
+
+const job = workerData as DupeJob
+const port = parentPort!
+const skip = new Set(job.skip)
+let cancelled = false
+let seq = 0
+const waiting = new Map<number, (items: DupeItem[] | null) => void>()
+
+port.on('message', (m: DupeReply) => {
+  if (m.type === 'cancel') cancelled = true
+  else if (m.type === 'listed') {
+    waiting.get(m.seq)?.(m.items)
+    waiting.delete(m.seq)
+  }
+})
+
+const send = (m: DupeMessage): void => port.postMessage(m)
+
+function list(dir: string): Promise<DupeItem[] | null> {
+  const n = ++seq
+  return new Promise((resolve) => {
+    waiting.set(n, resolve)
+    send({ type: 'list', seq: n, dir })
+  })
+}
+
+/** where a path's reads go: its share (\\server\share) or its drive */
+function serverKey(p: string): string {
+  const unc = /^\\\\[^\\]+\\[^\\]+/.exec(p)
+  return (unc ? unc[0] : p.slice(0, 2)).toLowerCase()
+}
+const stalled = new Set<string>()
+
+/** SHA-256 of the first `max` bytes (Infinity: all); null when it could not be read, was cancelled or stalled */
+function hashOf(p: string, max: number): Promise<string | null> {
+  if (stalled.has(serverKey(p))) return Promise.resolve(null)
+  return new Promise((resolve) => {
+    const h = createHash('sha256')
+    let ok = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const s = createReadStream(p, max === Infinity ? {} : { start: 0, end: max - 1 })
+    const arm = (): void => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        stalled.add(serverKey(p))
+        s.destroy()
+      }, job.stallMs)
+    }
+    s.on('data', (chunk) => {
+      if (cancelled) return void s.destroy()
+      h.update(chunk)
+      arm()
+    })
+    s.on('end', () => (ok = true))
+    s.on('error', () => (ok = false))
+    // (on close: the file is let go of before the answer, so a cancelled job leaves nothing open)
+    s.on('close', () => {
+      clearTimeout(timer)
+      resolve(ok && !cancelled ? h.digest('hex') : null)
+    })
+    arm()
+  })
+}
+
+async function run(): Promise<DupeResult> {
+  let lastSent = 0
+  const progress = (p: Omit<DupeProgress, 'id'>, force = false): void => {
+    const now = Date.now()
+    if (!force && now - lastSent < 200) return
+    lastSent = now
+    send({ type: 'progress', ...p })
+  }
+  // ---- walk ----
+  const files: DupeItem[] = []
+  let cloudSkipped = 0
+  let truncated = false
+  const queue = [job.root]
+  for (let head = 0; head < queue.length && !cancelled && !truncated; head++) {
+    const items = await list(queue[head])
+    if (!items) continue
+    for (const e of items) {
+      if (e.system || (!job.includeHidden && e.hidden) || e.isLink) continue
+      if (e.isDir) {
+        if (job.recursive && !skip.has(e.name.toLowerCase())) queue.push(e.path)
+        continue
+      }
+      if (e.size < Math.max(1, job.minSize)) continue
+      if (e.cloud === 1) {
+        cloudSkipped++
+        continue
+      }
+      files.push(e)
+      if (files.length >= DUPE_FILES_MAX) truncated = true
+    }
+    progress({ phase: 'walk', done: files.length, total: 0 })
+  }
+  // ---- sieves ----
+  const bySize = groupsOf(files, (e) => String(e.size))
+  const candidates = bySize.flat()
+  let bytesTotal = candidates.reduce((s, e) => s + Math.min(e.size, HEAD), 0)
+  let bytesDone = 0
+  const heads = new Map<DupeItem, string>()
+  for (const e of candidates) {
+    if (cancelled) break
+    const h = await hashOf(e.path, HEAD)
+    bytesDone += Math.min(e.size, HEAD)
+    if (h) heads.set(e, h)
+    progress({ phase: 'head', done: bytesDone, total: bytesTotal })
+  }
+  const byHead = bySize.flatMap((g) => groupsOf(g.filter((e) => heads.has(e)), (e) => heads.get(e)!))
+  // a file of 64 KB or less was read whole already
+  const needFull = byHead.flat().filter((e) => e.size > HEAD)
+  bytesTotal = needFull.reduce((s, e) => s + e.size, 0)
+  bytesDone = 0
+  const fulls = new Map<DupeItem, string>()
+  for (const e of needFull) {
+    if (cancelled) break
+    const h = await hashOf(e.path, Infinity)
+    bytesDone += e.size
+    if (h) fulls.set(e, h)
+    progress({ phase: 'full', done: bytesDone, total: bytesTotal })
+  }
+  if (cancelled) return { groups: [], cancelled: true, scanned: files.length, cloudSkipped, truncated }
+  const groups: DupeGroup[] = []
+  for (const g of byHead) {
+    const sure = g[0].size <= HEAD ? [g] : groupsOf(g.filter((e) => fulls.has(e)), (e) => fulls.get(e)!)
+    for (const s of sure) groups.push({ size: s[0].size, paths: s.map((e) => e.path), mtimes: s.map((e) => e.mtime) })
+  }
+  // the most room to win first
+  groups.sort((a, b) => b.size * (b.paths.length - 1) - a.size * (a.paths.length - 1))
+  progress({ phase: 'done', done: 0, total: 0 }, true)
+  return { groups, cancelled: false, scanned: files.length, cloudSkipped, truncated }
+}
+
+void run().then((result) => send({ type: 'done', result }))
