@@ -5,6 +5,17 @@ import type { Phrase } from '../../i18n'
 import { plural } from '../../plural'
 
 export const v014: Record<string, Phrase> = {
+  // ---- 新しい点 ----
+  '設定に「高度な設定」: タブの幅・通知の時間・履歴の日数・ネットワークの待ち時間など約 25 個の値と、設定の書き出し・読み込み':
+    'Advanced in Settings: about 25 numbers to tune (tab width, how long notices stay, days of history, network timeouts…), and export / import of the settings',
+  '背景の画像をウィンドウ全体に敷けます（範囲・ぼかし・枠の濃さは高度な設定で）':
+    'The background picture can lie behind the whole window (where, a blur and the frame\'s strength in Advanced)',
+  '特大アイコンと並べて表示、寸法と長さの列、タブの固定、よく使うフォルダーへ移動（Ctrl+G）':
+    'Extra large icons and tiles, the dimensions and length columns, pinned tabs, and folders you use often (Ctrl+G)',
+  '画像や文章を貼り付けてファイルに、画像の回転と変換、中身が同じファイルを探す、ブロックの解除':
+    'Paste a picture or text as a file, rotate and convert pictures, find duplicate files, and unblock downloaded files',
+  'PDF のプレビューが表示されなかったのを直しました': 'Fixed the PDF preview, which showed nothing',
+
   // ---- main process ----
   クリップボードに画像がありません: 'There is no picture on the clipboard',
   クリップボードにテキストがありません: 'There is no text on the clipboard',
