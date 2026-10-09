@@ -7,14 +7,17 @@ import { G } from './glyphs'
 import { iconEl } from './icons'
 import { alert } from './dialog'
 import type { PaneView } from './pane'
-import { otherLanguage, type PaletteItem, type PaletteSource } from './palette'
-import { COLUMN_ORDER, COLUMNS, feature, GROUP_KEYS, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
+import { openPalette, otherLanguage, type PaletteItem, type PaletteSource } from './palette'
+import { frequentFolders, visitScore } from './frecency'
+import { COLUMN_ORDER, COLUMNS, feature, GROUP_KEYS, settings, VIEW_KEY, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
 import type { FeatureKey } from './prefs'
 import { keyLabel } from './keys'
 import { apps, openInCode, shareFiles } from './apps'
 import { stubEntry } from './format'
 import { LABEL_COLORS, LABEL_NAME, setLabel, type LabelColor } from './labels'
 import { workspaces, workspaceSummary } from './workspaces'
+import { networkDriveDialog } from './eject'
+import { findDuplicates } from './dupes-panel'
 
 /** What the command list needs from the window (main.ts). */
 export interface CommandContext {
@@ -114,6 +117,17 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'selectAll', key: 'すべて選択', icon: G.selectAll, shortcut: 'Ctrl+A', when: folder, run: () => a().selectAll() },
     { id: 'invert', key: '選択の切り替え', icon: G.invert, shortcut: 'Ctrl+I', when: folder, run: () => a().invertSelection() },
     { id: 'deselect', key: '選択の解除', icon: G.clear, shortcut: 'Ctrl+Shift+A', when: sel, run: () => a().deselectAll() },
+    // 0.14: F3, F2, E5
+    { id: 'selectPattern', key: 'パターンで選択…', icon: G.selectAll, when: folder, run: () => void a().selectByPattern() },
+    { id: 'newFolderSel', key: '選択した項目を新しいフォルダーにまとめる', icon: G.newFolder, when: writable(sel), run: () => void a().newFolderWithSelection() },
+    // 0.14: F4, F5, F6
+    { id: 'rotateRight', key: '右に回転', icon: G.rotate, when: writable(sel), run: () => void a().rotateSelected(true) },
+    { id: 'rotateLeft', key: '左に回転', icon: G.rotate, when: writable(sel), run: () => void a().rotateSelected(false) },
+    { id: 'convertImage', key: '画像を変換…', icon: G.rotate, when: writable(sel), run: () => void a().convertSelected() },
+    { id: 'unblock', key: 'ブロックの解除…', icon: G.unblock, when: writable(sel), run: () => void a().unblockSelected() },
+    { id: 'dupes', key: '中身が同じファイルを探す…', icon: G.twins, when: writable(folder), run: () => void findDuplicates(a()) },
+    { id: 'mapDrive', key: 'ネットワーク ドライブの割り当て…', icon: G.drive, run: () => void networkDriveDialog('map') },
+    { id: 'disconnectDrive', key: 'ネットワーク ドライブの切断…', icon: G.drive, run: () => void networkDriveDialog('disconnectDialog') },
     { id: 'undo', key: '元に戻す', icon: G.undo, shortcut: 'Ctrl+Z', run: () => c.undo() },
     { id: 'redo', key: 'やり直す', icon: G.redo, shortcut: 'Ctrl+Y', run: () => c.redo() },
     { id: 'history', key: '操作の履歴', icon: G.history, shortcut: 'Ctrl+Shift+H', feature: 'history', run: () => c.openHistory('steps') },
@@ -158,6 +172,8 @@ export function commandList(c: CommandContext): Cmd[] {
     // (the last tab closes into a home tab, as Ctrl+W does: only a lone home tab has nothing to close — R4 review)
     { id: 'closeTab', key: 'タブを閉じる', shortcut: 'Ctrl+W', when: () => need(a().tabs.length > 1 || !a().isHome, () => t('ホームのタブだけのときは使えません')), run: () => a().closeTab(a().active) },
     { id: 'reopenTab', key: '閉じたタブを開き直す', shortcut: 'Ctrl+Shift+T', run: () => a().reopenClosedTab() },
+    { id: 'pinTab', key: 'タブを固定／固定を外す', icon: G.pin, run: () => a().togglePinTab(a().active) },
+    { id: 'jump', key: 'よく使うフォルダーへ移動…', icon: G.jump, shortcut: 'Ctrl+G', feature: 'palette', run: () => openPalette(jumpSource(c), '', t('よく使うフォルダー・ピン留め・最近のフォルダーから探す')) },
     { id: 'hidden', key: '隠しファイルの表示を切り替え', icon: G.hidden, shortcut: 'Ctrl+H', run: () => c.setShowHidden(!settings.showHidden) },
     { id: 'preview', key: 'プレビュー ウィンドウの表示を切り替え', icon: G.preview, shortcut: 'Alt+P', run: () => c.togglePreview() },
     { id: 'layout', key: '2 画面と 1 画面を切り替え', icon: G.otherPane, shortcut: 'Ctrl+Shift+D', run: () => c.setSingle(c.dual()) },
@@ -199,13 +215,13 @@ export function commandList(c: CommandContext): Cmd[] {
   }
   list.push({ id: 'label-clear', key: 'ラベルを外す', icon: G.clear, feature: 'labels', when: writable(sel), run: () => setLabel(a().selectedPaths, null) })
   // one entry per view mode and per sort column, so "large" / "日付" find them directly
-  for (const [i, m] of VIEW_MODES.entries()) {
+  for (const m of VIEW_MODES) {
     list.push({
       id: 'view-' + m,
       key: '表示',
       label: `${t('表示')}: ${VIEW_LABEL[m]}`,
       icon: G[m],
-      shortcut: `Ctrl+Shift+${[6, 5, 3, 2][i]}`,
+      shortcut: `Ctrl+Shift+${VIEW_KEY[m]}`,
       when: folder,
       run: () => a().setView(m)
     })
@@ -217,7 +233,7 @@ export function commandList(c: CommandContext): Cmd[] {
       label: `${t('並べ替え')}: ${COLUMNS[k].label}`,
       icon: G.sort,
       when: folder,
-      run: () => a().sortBy(k, k !== 'mtime' && k !== 'birthtime' && k !== 'size' && k !== 'taken')
+      run: () => a().sortBy(k, k !== 'mtime' && k !== 'birthtime' && k !== 'size' && k !== 'taken' && k !== 'dims' && k !== 'duration')
     })
   }
   // グループで表示
@@ -245,6 +261,45 @@ export function commandList(c: CommandContext): Cmd[] {
 }
 
 /** Palette contents: commands, the open tabs, and places to go. */
+/** The folders the palette offers: pins, Windows' places, the recent and the most used ones (F8), the drives — each
+ *  once, ranked up by how much it is used */
+function folderItems(c: CommandContext): PaletteItem[] {
+  const out: PaletteItem[] = []
+  const seen = new Set<string>()
+  const go = (path: string, label: string, hint: string, kind: string, own = false): void => {
+    const k = path.toLowerCase()
+    if (seen.has(k)) return
+    seen.add(k)
+    out.push({
+      id: `${kind}:${k}`,
+      label,
+      hint,
+      icon: iconEl(stubEntry(path, true, 0, own), 16),
+      keywords: [path],
+      // (a folder opened every day comes before one opened once: up to the weight of a command used just now)
+      boost: Math.min(60, Math.round(visitScore(path) * 6)),
+      run: () => {
+        void c.active().navigate(path)
+        c.active().focus()
+      }
+    })
+  }
+  for (const f of settings.favorites) go(f.path, f.name, f.path, 'pin')
+  for (const p of c.places()) go(p.path, p.name, p.path, 'place', true)
+  for (const r of settings.recent) go(r, baseName(r) || r, `${t('最近のフォルダー')} · ${parentOf(r) ?? ''}`, 'recent')
+  for (const v of frequentFolders(40)) go(v.path, baseName(v.path) || v.path, `${t('よく使うフォルダー')} · ${parentOf(v.path) ?? ''}`, 'freq')
+  for (const d of c.drives()) go(d.path, `${d.label} (${d.path.slice(0, 2)})`, t('ドライブ'), 'drive', true)
+  return out
+}
+
+/** よく使うフォルダーへ移動 (F8, Ctrl+G): the palette with the folders only, the most used first */
+export function jumpSource(c: CommandContext): PaletteSource {
+  return {
+    items: () => folderItems(c).sort((a, b) => (b.boost ?? 0) - (a.boost ?? 0)),
+    pathItem: (text) => paletteSource(c).pathItem(text)
+  }
+}
+
 export function paletteSource(c: CommandContext): PaletteSource {
   return {
     items: (): PaletteItem[] => {
@@ -297,23 +352,7 @@ export function paletteSource(c: CommandContext): PaletteSource {
           })
         })
       }
-      const go = (path: string, label: string, hint: string, kind: string, own = false): void => {
-        out.push({
-          id: `${kind}:${path.toLowerCase()}`,
-          label,
-          hint,
-          icon: iconEl(stubEntry(path, true, 0, own), 16),
-          keywords: [path],
-          run: () => {
-            void c.active().navigate(path)
-            c.active().focus()
-          }
-        })
-      }
-      for (const f of settings.favorites) go(f.path, f.name, f.path, 'pin')
-      for (const p of c.places()) go(p.path, p.name, p.path, 'place', true)
-      for (const r of settings.recent) go(r, baseName(r) || r, `${t('最近のフォルダー')} · ${parentOf(r) ?? ''}`, 'recent')
-      for (const d of c.drives()) go(d.path, `${d.label} (${d.path.slice(0, 2)})`, t('ドライブ'), 'drive', true)
+      out.push(...folderItems(c))
       return out
     },
     pathItem: (text: string): PaletteItem | null => {

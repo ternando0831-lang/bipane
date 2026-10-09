@@ -585,7 +585,8 @@ export async function copyToClipboard(paths: string[], cut: boolean): Promise<vo
   }
 }
 
-export async function pasteInto(destDir: string, landed?: (paths: string[]) => void): Promise<boolean> {
+/** `noFiles`: what to do when the clipboard holds no files (a picture or text: the list makes a file of it — F1) */
+export async function pasteInto(destDir: string, landed?: (paths: string[]) => void, noFiles?: () => Promise<boolean>): Promise<boolean> {
   if (readOnlyPlace(destDir)) {
     readOnlyNotice()
     return false
@@ -599,6 +600,7 @@ export async function pasteInto(destDir: string, landed?: (paths: string[]) => v
   }
   setClip(clip.paths, clip.cut)
   if (!clip.paths.length) {
+    if (noFiles) return noFiles()
     // (a picture or text copied: nothing happened, and nothing said why — R4)
     infoToast(t('クリップボードに貼り付けられるファイルがありません'), 2500)
     return false

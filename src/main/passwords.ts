@@ -3,7 +3,20 @@
 // archive is not the same file any more (its size or time changed: another archive under that name).
 import { promises as fs } from 'node:fs'
 
-const IDLE_MS = Number(process.env['EXPLOREME_PASSWORD_IDLE_MS']) || 15 * 60_000
+/** 15 minutes, or shorter (高度な設定 → 書庫). A development run may set it in ms with EXPLOREME_PASSWORD_IDLE_MS
+ *  (index.ts reads that only when unpackaged: an installed copy took it from the environment too, which let anything
+ *  that set the user's environment keep their passwords for days — B4, 2026-10-09). */
+let IDLE_MS = 15 * 60_000
+export function setPasswordIdle(ms: number): void {
+  if (!Number.isFinite(ms) || ms <= 0 || ms === IDLE_MS) return
+  IDLE_MS = ms
+  // those kept now go by the new time too, counted from now
+  for (const [k, p] of kept) {
+    clearTimeout(p.timer)
+    p.timer = setTimeout(() => kept.delete(k), IDLE_MS)
+    p.timer.unref?.()
+  }
+}
 
 interface Kept {
   password: string

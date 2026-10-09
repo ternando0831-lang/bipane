@@ -576,3 +576,38 @@ body:not(.ready) .s-main {
   color: var(--ink-2);
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------- 高度な設定 ---------- */
+/* a number box (Windows 11's NumberBox: a text field 32 high), its unit, 「自動」 for 0, and a reset when changed */
+.s-num {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.s-num-input {
+  width: 96px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.s-num-unit {
+  min-width: 36px;
+  color: var(--ink-2);
+}
+.s-num-auto {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.s-num-auto[hidden] {
+  display: none;
+}
+/* (its room kept: the boxes stay in line down the page) */
+.s-num-reset[hidden] {
+  display: grid;
+  visibility: hidden;
+}
+.s-num-reset {
+  color: var(--ink-2);
+}
+.s-skip-input {
+  max-width: 520px;
+}

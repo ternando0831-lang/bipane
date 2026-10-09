@@ -2,12 +2,14 @@ import { G } from './glyphs'
 import { closeMenu, isMenuOpen, showMenu, svgIcon, type MenuItem } from './menu'
 import { canPaste } from './ops'
 import type { PaneView } from './pane'
-import { COLUMNS, feature, GROUP_KEYS, settings, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
+import { COLUMNS, feature, GROUP_KEYS, settings, VIEW_KEY, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
 import { keyLabel, withKey } from './keys'
 import { apps, openInCode } from './apps'
 import { api } from './api'
 import { t } from '@shared/i18n'
 import { newFileTypes } from './newtypes'
+import { networkDriveDialog } from './eject'
+import { findDuplicates } from './dupes-panel'
 
 export interface CommandHost {
   active(): PaneView
@@ -28,8 +30,8 @@ export interface CommandHost {
   setSyncNav(on: boolean): void
 }
 
-const VIEW_ICON = { details: G.details, list: G.list, icons: G.icons, large: G.large } as const
-const SORT_KEYS: ColumnKey[] = ['name', 'mtime', 'ext', 'size', 'birthtime', 'taken']
+const VIEW_ICON = { details: G.details, list: G.list, icons: G.icons, large: G.large, xlarge: G.xlarge, tiles: G.tiles } as const
+const SORT_KEYS: ColumnKey[] = ['name', 'mtime', 'ext', 'size', 'birthtime', 'taken', 'dims', 'duration']
 
 /**
  * The command bar in the title-bar row (Windows 11 Explorer's toolbar): 新規作成 / cut copy paste rename delete /
@@ -81,7 +83,7 @@ export class CommandBar {
           label: VIEW_LABEL[m],
           icon: VIEW_ICON[m],
           checked: tab.view === m ? true : undefined,
-          shortcut: keyLabel('view-' + m, VIEW_SHORTCUT[m]),
+          shortcut: keyLabel('view-' + m, `Ctrl+Shift+${VIEW_KEY[m]}`),
           action: () => p().setView(m)
         })),
         { separator: true },
@@ -108,12 +110,14 @@ export class CommandBar {
         { label: t('すべて選択'), icon: G.selectAll, shortcut: keyLabel('selectAll', 'Ctrl+A'), disabled: home, action: () => pane.selectAll() },
         { label: t('選択の解除'), icon: G.clear, shortcut: keyLabel('deselect', 'Ctrl+Shift+A'), disabled: home, action: () => pane.deselectAll() },
         { label: t('選択の切り替え'), icon: G.invert, shortcut: keyLabel('invert', 'Ctrl+I'), disabled: home, action: () => pane.invertSelection() },
+        { label: t('パターンで選択…'), icon: G.selectAll, shortcut: keyLabel('selectPattern', ''), disabled: home, action: () => void pane.selectByPattern() },
         { separator: true },
         { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), disabled: home, action: () => pane.copyPaths(sel.join('\r\n') || pane.tab.path) },
         ...(ro ? [{ label: t('書庫と同じフォルダーに取り出す'), icon: G.zip, action: () => void pane.unzipSelected(false) }] : []),
         { label: t('圧縮して zip にする'), icon: G.zip, disabled: !sel.length || ro, action: () => void pane.zipSelected() },
         { label: t('その他の形式で圧縮…'), icon: G.zip, disabled: !sel.length || ro, action: () => void pane.packSelected() },
         { label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: keyLabel('size', 'Alt+S'), disabled: !sel.length || ro, action: () => pane.computeSelectedSizes() },
+        { label: t('中身が同じファイルを探す…'), icon: G.twins, shortcut: keyLabel('dupes', ''), disabled: home || ro, action: () => void findDuplicates(pane) },
         { label: t('ターミナルで開く'), icon: G.terminal, shortcut: keyLabel('terminal', 'Ctrl+`'), disabled: home || ro, action: () => void api.shell.openTerminal(pane.tab.path) },
         ...(apps.code ? [{ label: t('{app} で開く', { app: apps.code }), icon: G.code, disabled: home || ro, action: () => openInCode(pane.tab.path) }] : []),
         ...(feature('history')
@@ -121,6 +125,14 @@ export class CommandBar {
               { separator: true },
               { label: t('操作の履歴…'), icon: G.history, shortcut: keyLabel('history', 'Ctrl+Shift+H'), action: () => host.openHistory('steps') },
               { label: t('このフォルダーで削除した項目…'), icon: G.delete, disabled: home || ro, action: () => host.openHistory('deleted') }
+            ]
+          : []),
+        // the home page is this app's この PC: Explorer's …　there has these two (E5)
+        ...(home
+          ? [
+              { separator: true },
+              { label: t('ネットワーク ドライブの割り当て…'), icon: G.drive, action: () => void networkDriveDialog('map') },
+              { label: t('ネットワーク ドライブの切断…'), icon: G.drive, action: () => void networkDriveDialog('disconnectDialog') }
             ]
           : []),
         { separator: true },
@@ -310,4 +322,3 @@ export class CommandBar {
   }
 }
 
-const VIEW_SHORTCUT: Record<string, string> = { large: 'Ctrl+Shift+2', icons: 'Ctrl+Shift+3', list: 'Ctrl+Shift+5', details: 'Ctrl+Shift+6' }

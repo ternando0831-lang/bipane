@@ -1,7 +1,7 @@
 import type { DriveInfo, QuickPlace, RecentFile } from '@shared/types'
 import { t } from '@shared/i18n'
 import { api } from './api'
-import { ejectable, ejectDrive } from './eject'
+import { driveMenu } from './eject'
 import { existsCached } from './exists'
 import { baseName, formatDate, formatSize, parentOf, stubEntry } from './format'
 import { iconEl } from './icons'
@@ -90,7 +90,7 @@ export class HomeView {
     const text = el('div', 'hcard-text')
     text.append(el('div', 'hcard-name', opts.label))
     if (opts.fill !== undefined) {
-      const bar = el('div', 'hbar' + (opts.fill > 0.9 ? ' warn' : ''))
+      const bar = el('div', 'hbar' + (opts.fill > settings.tuning.driveWarn / 100 ? ' warn' : ''))
       const inner = document.createElement('div')
       inner.style.width = Math.round(opts.fill * 100) + '%'
       bar.append(inner)
@@ -251,7 +251,7 @@ export class HomeView {
         isDir: true,
         icon: iconEl(stubEntry(d.path, true, 0, true), 32),
         fill: d.total ? (d.total - d.free) / d.total : undefined,
-        ...(ejectable(d) ? { menu: [{ label: t('取り出す'), action: () => void ejectDrive(d.path) }] } : {})
+        ...(driveMenu(d) ? { menu: driveMenu(d) } : {})
       })
     )
     const fileCards = files.map((f) => {

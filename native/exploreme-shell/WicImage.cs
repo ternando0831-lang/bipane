@@ -42,7 +42,7 @@ namespace ShellHost {
     }
 
     /// <summary>What a preview decodes at most (a gigapixel scan still opens; a crafted header's claim does not).</summary>
-    const long MaxPixels = 1L << 30;
+    internal const long MaxPixels = 1L << 30;
 
     static string Encode(BitmapSource frame, int w, int h, int orient, int frames, int px) {
       int ow, oh;
@@ -169,7 +169,7 @@ namespace ShellHost {
       }
     }
 
-    static int Orientation(BitmapFrame f) {
+    internal static int Orientation(BitmapFrame f) {
       try {
         var md = f.Metadata as BitmapMetadata;
         if (md == null) return 1;
@@ -182,7 +182,7 @@ namespace ShellHost {
     }
 
     /// <summary>EXIF orientation (1–8) as the transform that shows the picture upright.</summary>
-    static Transform OrientTransform(int o) {
+    internal static Transform OrientTransform(int o) {
       var g = new TransformGroup();
       switch (o) {
         case 2: g.Children.Add(new ScaleTransform(-1, 1)); break;
@@ -198,7 +198,7 @@ namespace ShellHost {
     }
 
     /// <summary>Whether any pixel is not fully opaque (decoders hand out BGRA even for opaque photos).</summary>
-    static bool HasAlpha(ref BitmapSource src) {
+    internal static bool HasAlpha(ref BitmapSource src) {
       var f = src.Format;
       if (f != PixelFormats.Bgra32 && f != PixelFormats.Pbgra32 && f != PixelFormats.Rgba64 && f != PixelFormats.Prgba64 &&
           f != PixelFormats.Rgba128Float && f != PixelFormats.Prgba128Float) return false;

@@ -4,6 +4,7 @@ import type { Entry, EverythingStatus, SearchRequest } from '@shared/types'
 import { nameMatcher } from '@shared/textmatch'
 import { describeError, entryFromRow, listDir, typeNamesFor } from './listing'
 import * as host from './shellhost'
+import { DEFAULT_SKIP_DIRS, FORCED_SKIP_DIRS } from '@shared/tuning'
 
 const active = new Map<string, { cancelled: boolean }>()
 
@@ -12,7 +13,13 @@ export function cancelSearch(id: string): void {
   if (s) s.cancelled = true
 }
 
-const SKIP_DIRS = new Set(['node_modules', '.git', '$recycle.bin', 'system volume information', 'windows.old'])
+/** Folders the walk never enters (lower case): Windows' own always, and the user's list (高度な設定 → 検索) */
+let SKIP_DIRS = new Set([...DEFAULT_SKIP_DIRS, ...FORCED_SKIP_DIRS])
+export function setSkipDirs(names: string[]): void {
+  SKIP_DIRS = new Set([...names.map((n) => n.toLowerCase()), ...FORCED_SKIP_DIRS])
+}
+/** a folder a walk does not go into (the search's, and 中身が同じファイルを探す's) */
+export const skipsDir = (name: string): boolean => SKIP_DIRS.has(name.toLowerCase())
 
 /** The walk's test of a name: textmatch.ts's (the filter box's rules). It used to turn `*` into `.*` in a RegExp run
  *  on the main process's thread — `*a*a*a*a*a*b` against a long name of a's backtracked for minutes and froze the whole

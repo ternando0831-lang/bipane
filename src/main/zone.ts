@@ -39,6 +39,39 @@ export async function zoneOf(file: string): Promise<string | null> {
 }
 
 /**
+ * ブロックの解除 (F5, 0.14): the mark taken off these files, as the checkbox in Explorer's properties does — the
+ * stream deleted, the file's modified time and read-only attribute as they were. How many had one (and lost it).
+ */
+export async function unblockFiles(files: string[]): Promise<{ unblocked: number; failed: number }> {
+  let unblocked = 0
+  let failed = 0
+  for (const f of files) {
+    let st
+    try {
+      st = await fs.stat(f)
+      if (!st.isFile()) continue
+      await fs.access(f + ':Zone.Identifier')
+    } catch {
+      continue // gone, a folder, or no mark
+    }
+    const readOnly = !(st.mode & 0o200)
+    try {
+      if (readOnly) await fs.chmod(f, 0o666)
+      try {
+        await fs.unlink(f + ':Zone.Identifier')
+        await fs.utimes(f, st.atime, st.mtime)
+        unblocked++
+      } finally {
+        if (readOnly) await fs.chmod(f, 0o444).catch(() => undefined)
+      }
+    } catch {
+      failed++
+    }
+  }
+  return { unblocked, failed }
+}
+
+/**
  * Give each existing file (not folder) the mark. Writing a stream of a missing path would create the file: check.
  * Writing it also moves the file's modified time to now: put back the one the archive gave it.
  * A read-only file refuses a new stream (EPERM), and an archive can mark any entry read-only (7-Zip applies a tar's

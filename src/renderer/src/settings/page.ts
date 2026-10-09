@@ -18,7 +18,8 @@ import licenseEn from '../../../../build/license_en.txt?raw'
 import thirdParty from '../../../../build/THIRD_PARTY_NOTICES.txt?raw'
 import { assignable, comboOf, sameCombo } from '../keys'
 import { fold } from '@shared/textmatch'
-import { FEATURE_KEYS, sanitizePrefs, type FeatureKey, type Prefs } from '../prefs'
+import { DEFAULT_PREFS, FEATURE_KEYS, sanitizePatch, sanitizePrefs, type FeatureKey, type Prefs } from '../prefs'
+import { clampTuning, sanitizeSkipDirs, TUNING, TUNING_KEYS, type TuningGroup, type TuningKey, type TuningSpec, type TuningUnit } from '@shared/tuning'
 
 applyStaticText()
 document.title = `${t('設定')} - Bipane`
@@ -174,6 +175,7 @@ const ICONS = {
   behavior: 'M4 1.5v10l2.8-2.6 1.9 4.6 1.8-.8-1.9-4.5h3.9z',
   features: 'M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z',
   keys: 'M1.5 4h13v8.5h-13zM4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 10h6',
+  advanced: 'M2 4h12M2 8h12M2 12h12M10.5 2.5v3M5 6.5v3M9 10.5v3',
   about: 'M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM8 7.5V11M8 5h.01',
   feedback: 'M2 2.5h12v8.5H7.5L4.5 14v-3H2zM5 6h6M5 8.5h4'
 }
@@ -549,8 +551,8 @@ const sections: Section[] = [
       }
       const historyDesc = (p: Prefs | null): string =>
         t(
-          'コピー・移動・削除などの操作を 60 日分記録し、アプリを閉じた後でも一覧から元に戻せます{key}。フォルダーごとに、削除してごみ箱にある項目も一覧できます。オフにすると以後は記録しません（記録した分は残り、オンに戻すと使えます。消すときはオフにする前に履歴の「履歴を消去」で）',
-          { key: keyNote(p, 'history', 'Ctrl+Shift+H') }
+          'コピー・移動・削除などの操作を {days} 日分記録し、アプリを閉じた後でも一覧から元に戻せます{key}。フォルダーごとに、削除してごみ箱にある項目も一覧できます。オフにすると以後は記録しません（記録した分は残り、オンに戻すと使えます。消すときはオフにする前に履歴の「履歴を消去」で）',
+          { key: keyNote(p, 'history', 'Ctrl+Shift+H'), days: p?.tuning.historyDays ?? TUNING.historyDays.def }
         )
       const compareDesc = (p: Prefs | null): string =>
         t('2 画面で、左右のフォルダーの違い（片側だけ・新しい・古い・大きさ違い）に印を付け、違う項目だけを反対側へコピーできます{key}', {
@@ -596,6 +598,12 @@ const sections: Section[] = [
     build: buildShortcuts
   },
   {
+    id: 'advanced',
+    title: t('高度な設定'),
+    icon: ICONS.advanced,
+    build: buildAdvanced
+  },
+  {
     id: 'about',
     title: t('バージョン情報'),
     icon: ICONS.about,
@@ -608,6 +616,314 @@ const sections: Section[] = [
     build: buildFeedback
   }
 ]
+
+// ---------------------------------------------------------------- 高度な設定
+/** The unit after a number box */
+function unitLabel(u: TuningUnit): string {
+  return {
+    ms: t('ミリ秒'),
+    s: t('秒'),
+    px: 'px',
+    '%': '%',
+    items: t('件'),
+    days: t('日'),
+    times: t('回'),
+    KB: 'KB',
+    min: t('分'),
+    jobs: t('本')
+  }[u]
+}
+
+/** What each number is, in words (@shared/tuning has the numbers) */
+function tuningText(k: TuningKey): [string, string] {
+  switch (k) {
+    case 'tabMax':
+      return [t('タブの幅'), t('ゆとりがあるときのタブの幅です。エクスプローラーと同じ 240 px が既定です')]
+    case 'tabMin':
+      return [t('タブの最小の幅'), t('タブが増えたとき、ここまで縮みます。その先は帯がスクロールします')]
+    case 'driveWarn':
+      return [t('ドライブの残りが少ない印'), t('使用量がこの割合を超えたドライブの棒を赤くします')]
+    case 'typeAheadMs':
+      return [t('名前ジャンプの入力の区切り'), t('文字を打って項目へ移動するとき、この時間を空けると新しい名前の入力になります')]
+    case 'renameClickMs':
+      return [t('クリックで名前の変更に入るまで'), t('選んである項目の名前をもう一度クリックしてから、名前の変更になるまでの時間')]
+    case 'dragHoverMs':
+      return [t('ドラッグ中に開くまでの時間'), t('項目をドラッグしたまま、タブ・フォルダー・ナビゲーションの上でこの時間待つと開きます')]
+    case 'undoToastS':
+      return [t('「元に戻す」の通知を出しておく時間'), t('削除・移動・コピーの直後に出る［元に戻す］の通知')]
+    case 'doneToastS':
+      return [t('完了の通知を出しておく時間'), t('コピーの完了や「パスをコピーしました」などの短い通知')]
+    case 'recentMax':
+      return [t('最近のフォルダーの数'), t('ホームと移動先の候補に出す、最近開いたフォルダー')]
+    case 'historyDays':
+      return [t('操作の履歴を残す日数'), t('これより古い操作は履歴から消えます（1,000 件を超えた分も古い順に消えます）')]
+    case 'undoMax':
+      return [t('Ctrl+Z で戻せる回数'), t('このセッションの中で、続けて元に戻せる操作の数')]
+    case 'closedTabsMax':
+      return [t('閉じたタブを覚える数'), t('Ctrl+Shift+T で開き直せるタブの数（ペインごと）')]
+    case 'searchMax':
+      return [t('検索結果の上限'), t('サブフォルダーの検索で、これ以上は見つけても出しません')]
+    case 'liveSearchMs':
+      return [t('入力しながら検索の待ち'), t('打ち終えてから検索を始めるまでの時間（Everything かインデックスが使える場所）')]
+    case 'textPreviewKB':
+      return [t('テキストのプレビューで読む量'), t('ファイルの先頭からこの大きさまでを表示します')]
+    case 'qlPrefetch':
+      return [t('クイックルックの先読み'), t('前後この数の写真をあらかじめ読み込んでおきます（0 で読みません）')]
+    case 'thumbWorkers':
+      return [t('サムネイルを作る作業の数'), t('写真のサムネイルを同時に作る数。自動は CPU の半分（3〜6）。次の起動から反映します')]
+    case 'dirSizeJobs':
+      return [t('フォルダーの大きさを同時に数える数'), t('容量の内訳などで、同時に大きさを数えるフォルダーの数')]
+    case 'netListS':
+      return [t('一覧の応答を待つ時間'), t('ネットワーク上のフォルダーの一覧を待つ時間。過ぎると「応答がありません」になります')]
+    case 'netItemS':
+      return [t('小さな問い合わせの応答を待つ時間'), t('ネットワーク上の項目 1 つについての問い合わせ（あるかどうか・大きさなど）')]
+    case 'netDownS':
+      return [t('応答しないサーバーを休ませる時間'), t('応答しなかったサーバーへは、この時間だけ問い合わせを止めます')]
+    case 'pollS':
+      return [t('裏にある間に変更を見に行く間隔'), t('ウィンドウが前面にない間、開いているフォルダーの変更をこの間隔で確かめます')]
+    case 'mtimeSlackS':
+      return [
+        t('同じ時刻とみなす差'),
+        t('フォルダーの比較と「新しい方だけ上書き」で、更新日時の差がこれ以内なら同じとみなします（FAT・USB メモリは 2 秒単位）')
+      ]
+    case 'passwordMin':
+      return [t('書庫のパスワードを覚えておく時間'), t('入力したパスワードは、使わないままこの時間が過ぎるとメモリから消えます（最大 15 分）')]
+  }
+}
+
+const TUNING_GROUPS: Array<[TuningGroup, () => string]> = [
+  ['look', () => t('見た目')],
+  ['timing', () => t('操作のタイミング')],
+  ['memory', () => t('記録と上限')],
+  ['search', () => t('検索')],
+  ['preview', () => t('プレビュー')],
+  ['speed', () => t('速さ')],
+  ['network', () => t('ネットワーク')],
+  ['compare', () => t('フォルダーの比較')],
+  ['archive', () => t('書庫')]
+]
+
+/** A number with its unit, a reset to its default, and the range in the tooltip */
+function numberBox(k: TuningKey): HTMLElement {
+  const spec: TuningSpec = TUNING[k]
+  const wrap = el('div', 's-num')
+  const input = el('input', 's-input s-num-input')
+  input.type = 'number'
+  input.min = String(spec.min)
+  input.max = String(spec.max)
+  input.step = String(spec.step)
+  const unit = el('span', 's-num-unit', unitLabel(spec.unit))
+  const auto = el('span', 's-num-auto', t('自動'))
+  const reset = el('button', 's-icon-button s-num-reset')
+  reset.append(icon('M3 8a5 5 0 1 0 1.5-3.5M3 2.5v2.5h2.5'))
+  reset.title = t('既定に戻す')
+  reset.setAttribute('aria-label', t('既定に戻す'))
+  wrap.append(input, unit, auto, reset)
+  wrap.title = t('{min}〜{max} {unit}（既定 {def}）', {
+    min: spec.auto && spec.min === 0 ? t('自動') : spec.min,
+    max: spec.max,
+    unit: unitLabel(spec.unit),
+    def: spec.auto && spec.def === 0 ? t('自動') : spec.def
+  })
+  const commit = (): void => {
+    if (!prefs) return
+    const v = clampTuning(k, input.value === '' ? spec.def : Number(input.value))
+    input.value = String(v)
+    if (v !== prefs.tuning[k]) update({ tuning: { ...prefs.tuning, [k]: v } })
+  }
+  input.addEventListener('change', commit)
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') commit()
+  })
+  reset.addEventListener('click', () => {
+    if (prefs) update({ tuning: { ...prefs.tuning, [k]: spec.def } })
+  })
+  syncers.push((p) => {
+    if (document.activeElement !== input) input.value = String(p.tuning[k])
+    auto.hidden = !(spec.auto && p.tuning[k] === 0)
+    reset.hidden = p.tuning[k] === spec.def
+  })
+  return wrap
+}
+
+/** 背景の画像's finer points: where it shows, a blur, the frame's own strength */
+function backgroundAdvanced(): HTMLElement[] {
+  const scope = card({
+    title: t('背景の画像の範囲'),
+    desc: t('「窓全体」はタブ・アドレス・ナビゲーション・プレビューの後ろにも敷きます'),
+    keywords: 'background wallpaper scope 背景 壁紙',
+    control: select<Prefs['bgScope']>(
+      [
+        ['window', t('窓全体')],
+        ['list', t('一覧とホームだけ')]
+      ],
+      (p) => p.bgScope,
+      (v) => update({ bgScope: v })
+    ),
+    when: (p) => !!p.bgImage
+  })
+  const slider = (min: number, max: number, step: number, get: (p: Prefs) => number, set: (v: number) => void, show: (v: number) => string, label: string): HTMLElement => {
+    const row = el('label', 's-bg-row')
+    const range = el('input', 's-range')
+    range.type = 'range'
+    range.min = String(min)
+    range.max = String(max)
+    range.step = String(step)
+    range.setAttribute('aria-label', label)
+    const value = el('span', 's-range-value')
+    range.addEventListener('input', () => {
+      value.textContent = show(Number(range.value))
+      set(Number(range.value))
+    })
+    syncers.push((p) => {
+      range.value = String(get(p))
+      value.textContent = show(get(p))
+    })
+    row.append(range, value)
+    return row
+  }
+  const blur = card({
+    title: t('背景の画像のぼかし'),
+    desc: t('画像をぼかして、上の文字を読みやすくします'),
+    keywords: 'background blur 背景 ぼかし',
+    control: slider(0, 40, 2, (p) => p.bgBlur, (v) => update({ bgBlur: v }), (v) => (v ? `${v} px` : t('なし')), t('ぼかし')),
+    when: (p) => !!p.bgImage
+  })
+  const frame = card({
+    title: t('枠の画像の濃さ'),
+    desc: t('タイトル・タブ・アドレスの行での濃さ。左端は一覧と同じです'),
+    keywords: 'background frame tabs 背景 枠 タブ',
+    control: slider(
+      0,
+      100,
+      5,
+      (p) => Math.round(p.bgFrameOpacity * 100),
+      (v) => update({ bgFrameOpacity: v ? Math.max(5, v) / 100 : 0 }),
+      (v) => (v ? `${Math.max(5, v)}%` : t('一覧と同じ')),
+      t('枠の画像の濃さ')
+    ),
+    when: (p) => !!p.bgImage && p.bgScope === 'window'
+  })
+  const motion = card({
+    title: t('このアプリだけ動きを減らす'),
+    desc: t('タブ・プレビュー・ホームの出入りの動きを止めます（Windows のアニメーション効果をオフにしたときと同じ）'),
+    keywords: 'animation motion アニメーション',
+    control: toggle(
+      (p) => p.reduceMotion,
+      (on) => update({ reduceMotion: on })
+    )
+  })
+  return [scope, blur, frame, motion]
+}
+
+/** たどる検索で入らないフォルダー: names, one list (Windows' own are always left out) */
+function skipDirsCard(): HTMLElement {
+  const input = el('input', 's-input s-skip-input')
+  input.type = 'text'
+  input.spellcheck = false
+  input.placeholder = 'node_modules, .git'
+  const commit = (): void => {
+    if (!prefs) return
+    const names = sanitizeSkipDirs(input.value.split(/[,、\n]/))
+    input.value = names.join(', ')
+    if (JSON.stringify(names) !== JSON.stringify(prefs.searchSkip)) update({ searchSkip: names })
+  }
+  input.addEventListener('change', commit)
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') commit()
+  })
+  syncers.push((p) => {
+    if (document.activeElement !== input) input.value = p.searchSkip.join(', ')
+  })
+  const body = el('div', 's-card-body')
+  body.append(input)
+  return card({
+    title: t('検索で入らないフォルダー'),
+    desc: t('フォルダーをたどる検索で、この名前のフォルダーの中は探しません（カンマで区切る）。ごみ箱など Windows のフォルダーには常に入りません'),
+    keywords: 'search skip exclude node_modules 除外',
+    body
+  })
+}
+
+/** 設定の管理: to a file and back, and everything back to the defaults */
+function manageCard(): HTMLElement {
+  const note = el('div', 's-card-note', '')
+  const exportBtn = el('button', 's-button', t('書き出す…'))
+  const importBtn = el('button', 's-button', t('読み込む…'))
+  const resetBtn = el('button', 's-button', t('すべて既定に戻す'))
+  const actions = el('div', 's-actions')
+  actions.append(exportBtn, importBtn, resetBtn)
+  exportBtn.addEventListener('click', () => {
+    if (!prefs) return
+    note.textContent = ''
+    // (the background picture is this PC's copy in the profile: not carried to another)
+    const { bgImage: _bg, ...rest } = prefs
+    const json = JSON.stringify({ app: 'Bipane', kind: 'settings', version: 1, prefs: rest }, null, 2)
+    void api.prefs.exportFile(json).then(
+      (p) => {
+        if (p) note.textContent = t('書き出しました: {path}', { path: p })
+      },
+      (err: unknown) => (note.textContent = t('書き出せませんでした: {message}', { message: (err as Error).message }))
+    )
+  })
+  importBtn.addEventListener('click', () => {
+    note.textContent = ''
+    void api.prefs.importFile().then(
+      (text) => {
+        if (text === null) return
+        let raw: unknown
+        try {
+          raw = JSON.parse(text)
+        } catch {
+          note.textContent = t('設定ファイルとして読めませんでした')
+          return
+        }
+        const body = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+        if (body['app'] !== 'Bipane' || body['kind'] !== 'settings' || !body['prefs'] || typeof body['prefs'] !== 'object') {
+          note.textContent = t('Bipane の設定ファイルではありません')
+          return
+        }
+        // only what this version knows, each value checked; the background picture stays as it is here
+        const patch = sanitizePatch(body['prefs'])
+        delete patch.bgImage
+        update(patch)
+        note.textContent = t('読み込みました')
+      },
+      (err: unknown) => (note.textContent = t('読み込めませんでした: {message}', { message: (err as Error).message }))
+    )
+  })
+  resetBtn.addEventListener('click', () => {
+    void confirm(t('すべて既定に戻す'), t('すべての設定（ショートカットと高度な設定を含む）を既定に戻しますか？ タブ・ピン留め・ラベルはそのままです。'), t('戻す')).then((ok) => {
+      if (!ok || !prefs) return
+      const { bgImage: _bg, ...defaults } = DEFAULT_PREFS
+      update(JSON.parse(JSON.stringify(defaults)) as Partial<Prefs>)
+      note.textContent = t('既定に戻しました')
+    })
+  })
+  const c = card({
+    title: t('設定の管理'),
+    desc: t('設定をファイルに書き出して、別の PC やあとで読み込めます（背景の画像は含みません）'),
+    keywords: 'export import backup reset 書き出し 読み込み バックアップ 初期化',
+    control: actions
+  })
+  c.append(note)
+  return c
+}
+
+function buildAdvanced(into: HTMLElement): void {
+  into.append(el('p', 's-lead', t('ふだんは変える必要のない細かな値です。変えた値には既定に戻すボタンが出ます。')))
+  for (const [g, title] of TUNING_GROUPS) {
+    into.append(group(title()))
+    if (g === 'look') into.append(...backgroundAdvanced())
+    for (const k of TUNING_KEYS) {
+      if (TUNING[k].group !== g) continue
+      const [title, desc] = tuningText(k)
+      into.append(card({ title, desc, keywords: k, control: numberBox(k) }))
+    }
+    if (g === 'search') into.append(skipDirsCard())
+  }
+  into.append(group(t('設定の管理')), manageCard())
+}
 
 // ---------------------------------------------------------------- フィードバック
 /** A draft in the mail app to FEEDBACK_EMAIL (no server behind the app: nothing is sent from here). */
@@ -840,7 +1156,7 @@ const BUILTIN_KEYS: Array<[string, () => string]> = [
   ['Alt+O', () => t('反対側のペインで同じフォルダーを開く')],
   ['Ctrl+R', () => t('更新')],
   ['Ctrl+D', () => t('ごみ箱へ')],
-  ...[1, 4, 7, 8].map((n): [string, () => string] => [`Ctrl+Shift+${n}`, () => t('表示方法の切り替え')])
+  ...[4, 8].map((n): [string, () => string] => [`Ctrl+Shift+${n}`, () => t('表示方法の切り替え')])
 ]
 
 /** クイック アクセスと共有: its switch, and — when switching it on did not go through (Quick Access could not be read) —
@@ -909,7 +1225,7 @@ function backgroundCard(): HTMLElement {
   })
   const c = card({
     title: t('背景の画像'),
-    desc: t('一覧とホームの後ろに、好きな画像を薄く敷きます。選んだ画像はアプリの中に写して使います（元の画像を動かしても消えません）'),
+    desc: t('ウィンドウの後ろに、好きな画像を薄く敷きます。選んだ画像はアプリの中に写して使います（元の画像を動かしても消えません）。範囲・ぼかしは「高度な設定」で変えられます'),
     keywords: 'background image wallpaper picture theme skin 着せ替え 壁紙 背景',
     control: actions,
     body

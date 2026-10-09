@@ -56,6 +56,10 @@ import {
 } from './state'
 import { FEATURE_KEYS, sanitizePatch, sanitizePrefs, type Prefs } from './prefs'
 import { setFormatPrefs } from './format'
+import { mainTuning } from '@shared/tuning'
+import { setTimeSlack } from '@shared/compare'
+import { setTune } from './tune'
+import { noteVisit } from './frecency'
 import { EASE, motionOk } from './motion'
 import { actionToast, alert, confirm, dismissUndoToast, infoToast, prompt, undoToast } from './dialog'
 import { allLabeledPaths, batchLabelChanges, exportLabels, importLabels, onLabelsChanged, setLabel } from './labels'
@@ -78,7 +82,7 @@ import { TrayPanel } from './tray'
 import { CommandBar } from './commandbar'
 import { QuickLook } from './quicklook'
 import { isPaletteOpen, openPalette } from './palette'
-import { commandList, commandReady, paletteSource, type CommandContext } from './commands'
+import { commandList, commandReady, jumpSource, paletteSource, type CommandContext } from './commands'
 import { comboOf, keyLabel, keyNote, sameCombo, withKey } from './keys'
 import { isMenuOpen } from './menu'
 import { followSharedMoves, initSharing, pinShared, setSharing, startSharing, toggleShared } from './sharing'
@@ -180,6 +184,7 @@ const host: PaneHost = {
     // (a folder inside an archive is not one Windows or the home page can open again as such)
     if (inArchive(p)) return
     noteRecent(p)
+    noteVisit(p) // (よく使うフォルダー: the palette ranks by it — F8)
     listsChanged()
     void pruneRecent()
   },
@@ -236,7 +241,7 @@ async function sendTo(p: PaneView, kind: 'copy' | 'move'): Promise<void> {
   if (!single && !other.isHome) add(other.tab.path, t('反対側のペイン'))
   for (const x of panes) for (const tab of x.tabs) add(tab.path, t('開いているタブ'))
   for (const f of settings.favorites) add(f.path, settings.shareQuickAccess ? t('クイックアクセス') : t('お気に入り'), f.name)
-  for (const r of settings.recent.slice(0, 12)) add(r, t('最近のフォルダー'))
+  for (const r of settings.recent.slice(0, Math.max(12, settings.tuning.recentMax))) add(r, t('最近のフォルダー'))
   for (const d of sidebar.driveList) add(d.path, t('ドライブ'), `${d.label} (${d.path.slice(0, 2)})`)
   const dest = await pickDestination(kind, choices, p.tab.path)
   if (!dest) return
@@ -673,22 +678,90 @@ function applyListPrefs(): void {
   root.classList.toggle('density-compact', settings.density === 'compact')
   root.classList.toggle('row-checks', settings.checkboxes)
   root.classList.toggle('single-click', settings.singleClick)
+  applyTuning()
   applyBackground()
 }
 
-/** 背景の画像 (設定 → 一覧の見た目): behind the lists and the home pages, under a veil of their own color (styles.css
- *  `html.has-bg`) — the stronger the setting, the thinner the veil. */
+/** 高度な設定: the numbers to the modules that read them (tune.ts), the tabs' widths to the stylesheet, this app's own
+ *  "fewer moves", and the main process's share (it checks them again). */
+let sentTuning = ''
+function applyTuning(): void {
+  const k = settings.tuning
+  setTune(k)
+  setTimeSlack(k.mtimeSlackS * 1000)
+  const root = document.documentElement
+  root.style.setProperty('--tab-max', `${k.tabMax}px`)
+  root.style.setProperty('--tab-min', `${Math.min(k.tabMin, k.tabMax)}px`)
+  root.classList.toggle('reduce-motion', settings.reduceMotion)
+  const forMain = JSON.stringify(mainTuning(k, settings.searchSkip))
+  if (forMain !== sentTuning) {
+    sentTuning = forMain
+    api.app.setTuning(JSON.parse(forMain))
+  }
+  // fewer 最近のフォルダー than kept: the oldest go now (more: they come as folders are visited)
+  if (settings.recent.length > k.recentMax) settings.recent = settings.recent.slice(0, k.recentMax)
+}
+
+/** 背景の画像 (設定 → 一覧の見た目): behind the whole window — or, as before 0.14 (高度な設定 → 背景の範囲), the lists and
+ *  the home pages only — under a veil of each part's own color (styles.css `html.has-bg`): the stronger the setting,
+ *  the thinner the veil. The frame (title bar, tabs, address rows) can have a strength of its own; a blurred picture
+ *  is made once here (blurPicture) rather than blurred by the page on every frame. */
+let bgSeq = 0
 function applyBackground(): void {
   const root = document.documentElement
   const on = !!settings.bgImage
   root.classList.toggle('has-bg', on)
+  root.classList.toggle('bg-window', on && settings.bgScope === 'window')
   if (!on) return void root.style.removeProperty('--bg-image')
   const fit = settings.bgFit
-  root.style.setProperty('--bg-image', `url("${fileUrl(settings.bgImage)}")`)
-  root.style.setProperty('--bg-veil', `${Math.round((1 - settings.bgOpacity) * 100)}%`)
+  const veil = (opacity: number): string => `${Math.round((1 - opacity) * 100)}%`
+  root.style.setProperty('--bg-veil', veil(settings.bgOpacity))
+  root.style.setProperty('--bg-veil-frame', veil(settings.bgFrameOpacity || settings.bgOpacity))
   root.style.setProperty('--bg-size', fit === 'cover' || fit === 'contain' ? fit : 'auto')
   root.style.setProperty('--bg-repeat', fit === 'tile' ? 'repeat' : 'no-repeat')
   root.style.setProperty('--bg-position', fit === 'tile' ? 'left top' : 'center')
+  const src = fileUrl(settings.bgImage)
+  const seq = ++bgSeq
+  if (!settings.bgBlur) return void root.style.setProperty('--bg-image', `url("${src}")`)
+  // the sharp one meanwhile is not shown: the blurred one replaces it within a frame or two
+  void blurPicture(src, settings.bgBlur, fit).then(
+    (url) => {
+      if (seq === bgSeq) root.style.setProperty('--bg-image', `url("${url}")`)
+    },
+    () => {
+      if (seq === bgSeq) root.style.setProperty('--bg-image', `url("${src}")`)
+    }
+  )
+}
+
+/** The picture blurred by about `px` CSS pixels as the window shows it (its scale for `fit` at the window's size now),
+ *  drawn once on a canvas of at most 2048 px — its edges stretched past the blur so they do not fade to nothing. */
+const blurred = new Map<string, string>()
+async function blurPicture(src: string, px: number, fit: Prefs['bgFit']): Promise<string> {
+  const img = new Image()
+  img.src = src
+  await img.decode()
+  const iw = img.naturalWidth
+  const ih = img.naturalHeight
+  const W = window.innerWidth
+  const H = window.innerHeight
+  const shown = fit === 'cover' ? Math.max(W / iw, H / ih) : fit === 'contain' ? Math.min(W / iw, H / ih) : 1
+  const c = Math.min(1, 2048 / Math.max(iw, ih))
+  const radius = Math.max(0.5, (px / shown) * c)
+  const key = `${src}|${radius.toFixed(1)}|${c}`
+  const hit = blurred.get(key)
+  if (hit) return hit
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(iw * c))
+  canvas.height = Math.max(1, Math.round(ih * c))
+  const g = canvas.getContext('2d')!
+  const m = Math.ceil(radius * 2)
+  g.filter = `blur(${radius}px)`
+  g.drawImage(img, -m, -m, canvas.width + 2 * m, canvas.height + 2 * m)
+  const url = canvas.toDataURL('image/webp', 0.9)
+  blurred.clear() // (one picture at a time: a data URL of a few hundred KB each)
+  blurred.set(key, url)
+  return url
 }
 
 /** 設定 → 機能: what is switched off leaves the page (sidebar sections, buttons) through `feat-off-*` classes;
@@ -839,8 +912,12 @@ setEjectHooks({
   before: () => preview.releaseMedia(),
   after: (root, gone) => {
     forgetExists()
-    if (gone) for (const p of panes) if (!p.isHome && isInsideOf(p.tab.path, root)) void p.navigate(HOME_PATH)
+    if (gone && root) for (const p of panes) if (!p.isHome && isInsideOf(p.tab.path, root)) void p.navigate(HOME_PATH)
     void preview.resumeIfPresent()
+    // (a network drive mapped or let go: Windows does not always tell the windows)
+    sidebar.reloadDrives()
+    forgetHomeDrives()
+    for (const p of panes) p.refreshHome()
   }
 })
 api.fs.onDrivesChanged(() => {
@@ -870,7 +947,7 @@ function persist(): void {
   const prefs = prefsSnapshot()
   const state = {
     ...prefs,
-    panes: panes.map((p) => ({ tabs: p.tabs.map((t) => ({ path: t.path, view: t.view })), active: p.active })),
+    panes: panes.map((p) => ({ tabs: p.tabs.map((t) => ({ path: t.path, view: t.view, ...(t.pinned ? { pinned: true } : {}) })), active: p.active })),
     activePane: activeIndex,
     splitRatio,
     sideWidth,
@@ -913,6 +990,20 @@ function persist(): void {
     }
   }
   publishPrefs(prefs)
+  sendJumpList()
+}
+
+/** The taskbar button's jump list (E3): the pins and the recent folders, sent when they changed */
+let sentJump = ''
+function sendJumpList(): void {
+  const places = {
+    pinned: settings.favorites.filter((f) => !isHomePath(f.path)).map((f) => ({ name: f.name, path: f.path })),
+    recent: settings.recent.filter((p) => !isHomePath(p))
+  }
+  const json = JSON.stringify(places)
+  if (json === sentJump) return
+  sentJump = json
+  api.app.setJumpList(places)
 }
 
 // ---- 設定 window: it shows a snapshot of the preferences and sends changes here (through the main process) ----
@@ -1045,8 +1136,10 @@ async function boot(): Promise<void> {
   for (const i of [0, 1] as const) {
     // default: every launch starts on one home tab per pane. 設定 → 起動時 can bring last session's tabs back
     // (as they were — adding a home tab on top of them made the tab row grow by one per launch).
-    let valid: Array<{ path: string; view?: ViewMode }> = [{ path: HOME_PATH }]
+    let valid: Array<{ path: string; view?: ViewMode; pinned?: boolean }> = [{ path: HOME_PATH }]
     let activeTab = 0
+    // タブの固定 (F7): pinned tabs come back at every start, whatever 起動時に開くもの says, before the tab it opens
+    const pinned = relaunch || settings.startup === 'restore' ? [] : (saved?.panes[i]?.tabs.filter((t) => t.pinned) ?? [])
     // 設定 → 起動時 → a folder: it opens on the left (the right pane keeps the home page)
     // resolved like the address bar: `C:/x`, %USERPROFILE%, ~ and trailing slashes all end up as one canonical path
     if (settings.startup === 'folder' && !relaunch && i === 0 && settings.startupFolder) {
@@ -1069,7 +1162,11 @@ async function boot(): Promise<void> {
         activeTab = was >= 0 ? was : Math.min(Math.max(0, s?.active ?? 0), kept.length - 1)
       }
     }
-    panes[i].tabs = valid.map((t) => newTab(t.path, t.view ?? 'details'))
+    if (pinned.length) {
+      valid = [...pinned, ...valid]
+      activeTab = pinned.length
+    }
+    panes[i].tabs = valid.map((t) => Object.assign(newTab(t.path, t.view ?? 'details'), t.pinned ? { pinned: true } : {}))
     panes[i].switchTab(activeTab)
     for (const t of panes[i].tabs) void panes[i].load(t, t !== panes[i].tab)
   }
@@ -1506,6 +1603,12 @@ window.addEventListener('keydown', (e) => {
   if (e.ctrlKey && !e.altKey && ((k === 'k' && !e.shiftKey) || (k === 'p' && e.shiftKey))) {
     e.preventDefault()
     if (feature('palette')) showPalette()
+    return
+  }
+  // よく使うフォルダーへ移動 (F8): the palette on the folders, the most used first
+  if (e.ctrlKey && !e.altKey && !e.shiftKey && k === 'g') {
+    e.preventDefault()
+    if (feature('palette')) openPalette(jumpSource(commandContext()), '', t('よく使うフォルダー・ピン留め・最近のフォルダーから探す'))
     return
   }
   if (e.key === 'Tab' && !inInput && !e.ctrlKey && !e.shiftKey) {

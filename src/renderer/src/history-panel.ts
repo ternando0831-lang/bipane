@@ -10,7 +10,7 @@ import { baseName, formatDate, formatSize, isInsideOf, isSamePath, parentOf, stu
 import { G } from './glyphs'
 import { dateSlot } from './groups'
 import { iconEl } from './icons'
-import { clearJournal, conflictsAfter, forgetRestored, JOURNAL_DAYS, journalRecords, onJournalChanged, touchedPaths, type JournalRecord } from './journal'
+import { clearJournal, conflictsAfter, forgetRestored, journalDays, journalRecords, onJournalChanged, touchedPaths, type JournalRecord } from './journal'
 import { batchLabelChanges, setLabel, type LabelColor } from './labels'
 import { svgIcon } from './menu'
 import { shownPath } from './opreport'
@@ -53,7 +53,7 @@ function fromTo(a: string, b: string): string {
 function describe(e: UndoEntry): Described {
   const dir = (p: string): string => parentOf(p) ?? p
   // (a record with no items left — none are kept so, but one must not stop the whole panel from opening)
-  if ((e.kind === 'trash' ? e.paths : 'items' in e ? e.items : [null]).length === 0) return { title: e.label, detail: '', icon: G.delete }
+  if ((e.kind === 'trash' || e.kind === 'rotate' ? e.paths : 'items' in e ? e.items : [null]).length === 0) return { title: e.label, detail: '', icon: G.delete }
   switch (e.kind) {
     case 'move':
     case 'copy': {
@@ -90,6 +90,11 @@ function describe(e: UndoEntry): Described {
       const n = e.paths.length
       return { title: n === 1 ? t('削除: {name}', { name: baseName(e.paths[0]) }) : t('削除 {n} 件', { n }), detail: dir(e.paths[0]), icon: G.delete }
     }
+    case 'rotate': {
+      const n = e.paths.length
+      const turn = e.cw ? t('右に回転') : t('左に回転')
+      return { title: n === 1 ? `${turn}: ${baseName(e.paths[0])}` : t('{turn} {n} 件', { turn, n }), detail: dir(e.paths[0]), icon: G.rotate }
+    }
   }
 }
 
@@ -105,7 +110,7 @@ function placeOf(r: JournalRecord): { dir: string; name?: string } | null {
     const d = parentOf(p)
     return d ? { dir: d } : null
   }
-  if ((e.kind === 'trash' ? e.paths : 'items' in e ? e.items : [null]).length === 0) return null
+  if ((e.kind === 'trash' || e.kind === 'rotate' ? e.paths : 'items' in e ? e.items : [null]).length === 0) return null
   switch (e.kind) {
     case 'move':
     case 'rename':
@@ -117,6 +122,8 @@ function placeOf(r: JournalRecord): { dir: string; name?: string } | null {
       return stands ? item(e.path) : folder(e.path)
     case 'trash':
       return stands ? folder(e.paths[0]) : item(e.paths[0])
+    case 'rotate':
+      return item(e.paths[0])
   }
 }
 
@@ -361,7 +368,7 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
       rows.push(stepRow(r))
     }
     keepFocus(() => list.replaceChildren(...(rows.length ? rows : [empty(q ? t('一致する操作はありません') : t('まだ記録された操作はありません'))])))
-    count.textContent = recs.length ? t('{n} 件（{days} 日分まで記録します）', { n: recs.length, days: JOURNAL_DAYS }) : ''
+    count.textContent = recs.length ? t('{n} 件（{days} 日分まで記録します）', { n: recs.length, days: journalDays() }) : ''
     // (it is going: the keyboard on it goes to the list's box first, not to <body>)
     if (!recs.length && document.activeElement === clear) filter.focus()
     clear.hidden = !recs.length

@@ -9,6 +9,7 @@ import { listFolder } from './listfolder'
 import { compressPaths, onOpCompleted, renameAll, runRequest, trashSilently, unzipInto } from './ops'
 import { askNewPassword, PACK_EXT, type PackFormat, type PackLevel } from './pack-dialog'
 import { settings } from './state'
+import { tune } from './tune'
 
 /**
  * Undo journal (Ctrl+Z / Ctrl+Y). Entries describe what happened so it can be reversed:
@@ -51,11 +52,12 @@ export type UndoEntry = Common &
     | { kind: 'archive'; path: string; isDir: boolean; redo: ArchiveRedo }
     /** sent to the recycle bin between `since` and `until`; `labels`: the カラーラベル they (and what is inside them) had */
     | { kind: 'trash'; paths: string[]; since: number; until?: number; labels: Array<[string, LabelColor]> }
+    /** pictures given a quarter turn (F4, 0.14): undone by the turn back */
+    | { kind: 'rotate'; paths: string[]; cw: boolean }
   )
 /** An entry as a step makes it: the id and the time are given when it goes on. */
 export type NewUndo = UndoEntry extends infer E ? (E extends unknown ? Omit<E, 'id' | 'at'> : never) : never
 
-const LIMIT = 50
 const undoStack: UndoEntry[] = []
 const redoStack: UndoEntry[] = []
 let busy = false
@@ -79,7 +81,8 @@ function stepped(e: UndoEntry, state: StepState): void {
 export function pushUndo(fresh: NewUndo): UndoEntry {
   const e = { ...fresh, id: uid(), at: Date.now() } as UndoEntry
   undoStack.push(e)
-  if (undoStack.length > LIMIT) undoStack.shift()
+  // (高度な設定 → Ctrl+Z で戻せる回数)
+  while (undoStack.length > tune.undoMax) undoStack.shift()
   redoStack.length = 0
   pushed++
   for (const cb of pushListeners) cb(e)
@@ -384,6 +387,8 @@ async function reverse(e: UndoEntry): Promise<Outcome> {
       return binCreated(e.path, e.isDir, true)
     case 'trash':
       return restoreTrashed(e)
+    case 'rotate':
+      return turnPictures(e.paths, !e.cw, t('元に戻せませんでした'))
     case 'rename': {
       const back = e.items.map((i) => ({ from: i.to, to: i.from }))
       const stale = await renameStale(back)
@@ -530,7 +535,23 @@ async function forward(e: UndoEntry): Promise<Outcome> {
     }
     case 'rename':
       return renameSteps(e.items, t('やり直せませんでした'))
+    case 'rotate':
+      return turnPictures(e.paths, e.cw, t('やり直せませんでした'))
   }
+}
+
+/** A quarter turn of each picture (the helper: a JPEG's orientation tag, else its pixels). Gone when none is there */
+async function turnPictures(paths: string[], cw: boolean, failTitle: string): Promise<Outcome> {
+  const missing = await missingOf(paths)
+  const live = paths.filter((p) => !missing.has(p))
+  if (!live.length) {
+    await alert(failTitle, t('画像が見つかりません'))
+    return 'gone'
+  }
+  const failed: string[] = []
+  for (const p of live) await api.shell.rotateImage(p, cw).catch((err: Error) => failed.push(`${baseName(p)}: ${err.message}`))
+  if (failed.length) await alert(failTitle, failed.join('\n'))
+  return failed.length === live.length ? 'cancelled' : 'done'
 }
 
 async function renameSteps(pairs: Array<{ from: string; to: string }>, failTitle: string): Promise<Outcome> {

@@ -13,6 +13,7 @@ import { infoToast } from './dialog'
 import { G } from './glyphs'
 import { isHeld } from './held'
 import { withKey } from './keys'
+import { tune } from './tune'
 
 /**
  * クイックルック: Space shows the item under the cursor full-window; the arrow keys walk the list (the pane's cursor
@@ -202,9 +203,12 @@ export class QuickLook {
     // a folder: its icon and details, not its items (the user's choice: Space is for looking at files)
     this.preview.folderContents = false
     // what → / ← shows next
+    // (高度な設定 → クイックルックの先読み: this many on each side, the next one first; 0 reads none ahead)
     this.preview.neighbors = () => {
       const list = this.list()
-      return [list[this.index + 1], list[this.index - 1]].filter((x) => !!x)
+      const out: Entry[] = []
+      for (let d = 1; d <= tune.qlPrefetch; d++) out.push(list[this.index + d], list[this.index - d])
+      return out.filter((x) => !!x)
     }
   }
 

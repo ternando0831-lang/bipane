@@ -8,6 +8,7 @@ import { folderSize, onSizeUpdate, requestSize } from './dirsize'
 import { renderMarkdown } from './markdown'
 import { localTarget } from './mdlinks'
 import { settings } from './state'
+import { tune } from './tune'
 import { EASE, motionOk } from './motion'
 import { button, el, type ViewCtx } from './viewers/ctx'
 import { font, playable, unplayable, wicImage } from './viewers/media'
@@ -420,7 +421,7 @@ export class Preview {
   /** Whatever it is called, text shows as text; anything else gets Windows' thumbnail and details. */
   private async text(ctx: ViewCtx): Promise<void> {
     try {
-      const r = await api.fs.readHead(ctx.e.path, 64 * 1024)
+      const r = await api.fs.readHead(ctx.e.path, tune.textPreviewKB * 1024)
       if (!ctx.alive()) return
       if (r.binary) return ctx.fallback(t('プレビューに対応していない形式です'))
       this.stage.append(el('pre', 'pv-text', r.text))

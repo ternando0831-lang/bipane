@@ -1,3 +1,5 @@
+import type { MainTuning } from './tuning'
+
 export interface Entry {
   name: string
   path: string
@@ -19,6 +21,11 @@ export interface Entry {
   cloud: CloudState
   /** 撮影日時 (ms) of a picture / video; 0 none; absent until asked for (the column shown, or sorted by it) */
   taken?: number
+  /** read with `taken`, in the same pass (0.14): 寸法 — a picture's or a video's width and height in pixels — and 長さ
+   *  (ms) of a video or a sound; 0 none */
+  w?: number
+  h?: number
+  dur?: number
   /** an item inside an archive (書庫をフォルダーのように): no file of its own on the disk — read-only, opened by being
    *  taken out first */
   virt?: true
@@ -29,6 +36,47 @@ export interface Entry {
 }
 
 export type CloudState = 0 | 1 | 2 | 3
+
+/** 中身が同じファイルを探す (F6): where to look */
+export interface DupeRequest {
+  id: string
+  root: string
+  recursive: boolean
+  includeHidden: boolean
+  /** smaller files are left out (bytes; at least 1: empty files are all "the same") */
+  minSize: number
+}
+export interface DupeGroup {
+  size: number
+  paths: string[]
+  /** each one's modified time, in the order of `paths` */
+  mtimes: number[]
+}
+export interface DupeResult {
+  groups: DupeGroup[]
+  cancelled: boolean
+  /** files looked at */
+  scanned: number
+  /** online-only cloud files not read (it would download them) */
+  cloudSkipped: number
+  /** stopped at the most files it looks at */
+  truncated: boolean
+}
+/** how far it is: walking (files found), reading the starts / the whole of the candidates (bytes) */
+export interface DupeProgress {
+  id: string
+  phase: 'walk' | 'head' | 'full' | 'done'
+  done: number
+  total: number
+}
+
+/** What Windows' property system says of a picture, a video or a sound (0 = none): 撮影日時 (ms), 寸法 (px), 長さ (ms) */
+export interface MediaProps {
+  taken: number
+  w: number
+  h: number
+  dur: number
+}
 
 /** Result of `fs.stat` for a single path (null when missing). */
 export interface StatInfo {
@@ -500,10 +548,16 @@ export interface ExploreApi {
     newFileTypes(): Promise<NewFileType[]>
     /** Create a new file of that kind at `path` (Windows' template for it); rejects when `path` exists */
     createFromTemplate(ext: string, path: string): Promise<void>
-    /** 撮影日時 (System.Photo.DateTaken, ms) per path, 0 when there is none; online-only files are not read. null:
-     *  withdrawn with photoDatesCancel(key); rejects when it could not be read (not the same as "no date") */
-    photoDates(paths: string[], key?: string): Promise<number[] | null>
+    /** 撮影日時 (System.Photo.DateTaken, ms), 寸法 and 長さ per path, 0 for what there is none of; online-only files are
+     *  not read. null: withdrawn with photoDatesCancel(key); rejects when it could not be read (not the same as "none") */
+    photoDates(paths: string[], key?: string): Promise<MediaProps[] | null>
     photoDatesCancel(keys: string[]): Promise<void>
+    /** ブロックの解除 (F5): the Mark of the Web (Zone.Identifier) taken off these files; how many had it, how many could
+     *  not be changed */
+    unblock(paths: string[]): Promise<{ unblocked: number; failed: number }>
+    /** 中身が同じファイルを探す (F6); cancel with fs.cancel(id) */
+    findDuplicates(req: DupeRequest): Promise<DupeResult>
+    onDupesProgress(cb: (p: DupeProgress) => void): () => void
     run(req: OpRequest): Promise<void>
     cancel(id: string): Promise<void>
     /** a change of several steps is under way in the page (the renames of a rotation, through temporary names): closing
@@ -570,6 +624,10 @@ export interface ExploreApi {
     copyFiles(paths: string[], cut: boolean): Promise<void>
     readFiles(): Promise<ClipboardFiles>
     clearClipboard(): Promise<void>
+    /** What a paste without files could make a file of: a picture, text, or nothing (F1) */
+    clipKind(): Promise<'image' | 'text' | null>
+    /** That picture (as PNG) or text (UTF-8) written to `path`, a new file (rejects with EEXIST when it is there) */
+    clipToFile(path: string, kind: 'image' | 'text'): Promise<void>
     copyText(text: string): Promise<void>
     /** Resolve a `.lnk`; null when it is not a shortcut or cannot be read. */
     readShortcut(path: string): Promise<{ target: string; isDir: boolean } | null>
@@ -581,6 +639,15 @@ export interface ExploreApi {
     /** Windows' own eject for the drive (it tells the user when the device can be unplugged, or what is using it);
      *  rejects with a message when it could not */
     eject(root: string): Promise<void>
+    /** 画像を回転 (F4): a quarter turn — a JPEG's orientation tag in place when it has one (`how: 'tag'`), else the
+     *  pixels written again in the picture's own format (`'pixels'`) */
+    rotateImage(path: string, cw: boolean): Promise<{ how: 'tag' | 'pixels' }>
+    /** 画像を変換 (F4): a new file `dest` (rejects with EEXIST when it is there): upright, JPEG or PNG, at most `max` px
+     *  on its long side (0: as it is) */
+    convertImage(req: { path: string; dest: string; format: 'jpeg' | 'png'; max: number; quality: number }): Promise<{ w: number; h: number }>
+    /** ネットワーク ドライブの割り当て / 切断: Windows' dialogs ('map', 'disconnectDialog'), or one mapped drive let go
+     *  ('disconnect', drive "Z:\"); true when something was done; rejects with a message */
+    networkDrive(req: { action: 'map' | 'disconnectDialog' | 'disconnect'; drive?: string }): Promise<boolean>
   }
   win: {
     minimize(): void
@@ -682,6 +749,12 @@ export interface ExploreApi {
      * app / Windows versions). Nothing is sent from here; rejects when no mail app took it.
      */
     composeFeedback(req: { kind: 'bug' | 'idea' | 'other'; text: string; includeInfo: boolean }): Promise<void>
+    /** 高度な設定: the main process's share of the numbers (checked again there; the helper's worker count is kept for
+     *  the next start) */
+    setTuning(t: MainTuning): void
+    /** The taskbar button's jump list: the pinned folders and the recent ones (an installed copy's; a test instance with
+     *  a profile of its own leaves it alone) */
+    setJumpList(places: { pinned: Array<{ name: string; path: string }>; recent: string[] }): void
   }
   /**
    * 設定 window. The preferences live in the main window; the main process relays: the main window publishes
@@ -707,6 +780,10 @@ export interface ExploreApi {
     pickFolder(): Promise<string | null>
     /** 背景の画像: Windows' file picker; the picture copied into the profile (where the copy is), null when cancelled */
     pickBackground(): Promise<string | null>
+    /** 設定の書き出し: Windows' save dialog, then `json` written there; the file's path, null when cancelled */
+    exportFile(json: string): Promise<string | null>
+    /** 設定の読み込み: Windows' open dialog; the file's text (at most 1 MB), null when cancelled. The caller checks it */
+    importFile(): Promise<string | null>
   }
   pathsFromFiles(files: File[]): string[]
 }

@@ -92,3 +92,8 @@ export function formatKind(ext: string): FormatKind | null {
 export function isPictureOrVideo(ext: string): boolean {
   return IMAGE_EXTS.has(ext) || wic.has(ext) || VIDEO_EXTS.has(ext) || MEDIA_VIDEO_EXTS.has(ext)
 }
+
+/** …and sounds: what Windows' property system may know a 撮影日時, a 寸法 or a 長さ of (the list reads those for these) */
+export function isMediaFile(ext: string): boolean {
+  return isPictureOrVideo(ext) || AUDIO_EXTS.has(ext) || MEDIA_AUDIO_EXTS.has(ext)
+}

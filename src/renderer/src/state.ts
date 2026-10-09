@@ -6,17 +6,35 @@ import type { GroupBy } from './groups'
 import { uid } from './format'
 import { langSetting } from './lang'
 import { DEFAULT_PREFS, PREF_KEYS, sanitizePrefs, type FeatureKey, type Prefs } from './prefs'
+import { TUNING } from '@shared/tuning'
 import { remapLabels } from './labels'
 import { remapWorkspaces } from './workspaces'
+import { remapVisits } from './frecency'
 
-/** How a folder is laid out: detail rows, compact multi-column list, or a thumbnail grid (medium / large). */
-export type ViewMode = 'details' | 'list' | 'icons' | 'large'
-/** order of the view menus and Ctrl+wheel steps (smallest → largest) */
-export const VIEW_MODES: ViewMode[] = ['details', 'list', 'icons', 'large']
-export const VIEW_LABEL: Record<ViewMode, string> = { details: t('詳細'), list: t('一覧'), icons: t('中アイコン'), large: t('大アイコン') }
-/** grid views that show thumbnails */
+/** How a folder is laid out: detail rows, compact multi-column list, a thumbnail grid (medium / large / extra large), or
+ *  tiles (Explorer's 並べて表示: the icon with the name, the type and the size beside it — 0.14) */
+export type ViewMode = 'details' | 'list' | 'icons' | 'large' | 'xlarge' | 'tiles'
+/** order of the view menus, read backwards there as Explorer lists them (特大アイコン … 詳細, 並べて表示) */
+export const VIEW_MODES: ViewMode[] = ['tiles', 'details', 'list', 'icons', 'large', 'xlarge']
+/** Ctrl+wheel's steps, smallest → largest (Explorer leaves 並べて表示 out of them too) */
+export const WHEEL_MODES: ViewMode[] = ['details', 'list', 'icons', 'large', 'xlarge']
+export const VIEW_LABEL: Record<ViewMode, string> = {
+  details: t('詳細'),
+  list: t('一覧'),
+  icons: t('中アイコン'),
+  large: t('大アイコン'),
+  xlarge: t('特大アイコン'),
+  tiles: t('並べて表示')
+}
+/** Explorer's layout keys: Ctrl+Shift+ this digit */
+export const VIEW_KEY: Record<ViewMode, number> = { xlarge: 1, large: 2, icons: 3, list: 5, details: 6, tiles: 7 }
+/** grid views of a picture over its name (icons / large / extra large) */
+export function isGridView(v: ViewMode): v is 'icons' | 'large' | 'xlarge' {
+  return v === 'icons' || v === 'large' || v === 'xlarge'
+}
+/** views that show thumbnails */
 export function isIconView(v: ViewMode): boolean {
-  return v === 'icons' || v === 'large'
+  return isGridView(v) || v === 'tiles'
 }
 
 /** How the list stood when its folder was left: scrolled this far, cursor on this item, these selected (by path, so a
@@ -31,6 +49,8 @@ export interface Tab {
   id: string
   path: string
   view: ViewMode
+  /** タブの固定 (F7, 0.14): at the left, its icon only, not closed by Ctrl+W / the middle button, and back at every start */
+  pinned?: boolean
   history: string[]
   historyIndex: number
   /** where the list stood at each step of `history` when it was left (戻る / 進む come back to it, as in Explorer) */
@@ -142,7 +162,7 @@ export interface FolderSort {
   asc: boolean
   group?: GroupKey | null
 }
-const SORT_KEYS_ALL: SortKey[] = ['name', 'ext', 'size', 'mtime', 'birthtime', 'attrs', 'taken']
+const SORT_KEYS_ALL: SortKey[] = ['name', 'ext', 'size', 'mtime', 'birthtime', 'attrs', 'taken', 'dims', 'duration']
 /** the Downloads folder (lower-cased; main.ts sets it at startup from Windows' known folders) */
 let downloadsDir = ''
 export function setDownloadsFolder(path: string | undefined): void {
@@ -192,9 +212,14 @@ export const COLUMNS: Record<ColumnKey, { label: string; width: number; optional
   birthtime: { label: t('作成日時'), width: 144, optional: true },
   attrs: { label: t('属性'), width: 60, optional: true },
   // pictures and videos: when the camera took them (read from the files only while shown or sorted by)
-  taken: { label: t('撮影日時'), width: 144, optional: true }
+  taken: { label: t('撮影日時'), width: 144, optional: true },
+  // (read in the same pass as 撮影日時: a picture's / video's pixels, a video's / sound's length — 0.14)
+  dims: { label: t('寸法'), width: 110, optional: true },
+  duration: { label: t('長さ'), width: 84, optional: true }
 }
-export const COLUMN_ORDER: ColumnKey[] = ['name', 'mtime', 'ext', 'size', 'birthtime', 'taken', 'attrs']
+export const COLUMN_ORDER: ColumnKey[] = ['name', 'mtime', 'ext', 'size', 'birthtime', 'taken', 'dims', 'duration', 'attrs']
+/** the columns read from the files' properties (撮影日時, 寸法, 長さ): one read fills all three */
+export const MEDIA_KEYS: ReadonlySet<ColumnKey> = new Set<ColumnKey>(['taken', 'dims', 'duration'])
 export const DEFAULT_COLUMNS: ColumnKey[] = ['name', 'mtime', 'ext', 'size']
 /** width limits for column dragging */
 export const COLUMN_MIN = { name: 120, other: 40 }
@@ -279,12 +304,15 @@ export function displayName(e: Entry): string {
   return base || e.name
 }
 
-export const RECENT_MAX = 10
+/** the most 最近のフォルダー a profile keeps (高度な設定 → 最近のフォルダーの数 chooses up to this; 10 by default) */
+export const RECENT_MAX = TUNING.recentMax.max
 export const TRAY_MAX = 200
 
 export const settings: Settings = {
   ...DEFAULT_PREFS,
   features: { ...DEFAULT_PREFS.features },
+  tuning: { ...DEFAULT_PREFS.tuning },
+  searchSkip: [...DEFAULT_PREFS.searchSkip],
   lang: langSetting,
   columns: { visible: [...DEFAULT_COLUMNS], widths: {} },
   favorites: [],
@@ -300,7 +328,7 @@ const sameKey = (a: string, b: string): boolean => a.toLowerCase() === b.toLower
 
 /** Record a visit (dedupe case-insensitively, newest first, capped). */
 export function noteRecent(path: string): void {
-  settings.recent = [path, ...settings.recent.filter((p) => !sameKey(p, path))].slice(0, RECENT_MAX)
+  settings.recent = [path, ...settings.recent.filter((p) => !sameKey(p, path))].slice(0, settings.tuning.recentMax)
 }
 export function isFavorite(path: string): boolean {
   return settings.favorites.some((f) => sameKey(f.path, path))
@@ -373,11 +401,13 @@ export function remapPaths(map: PathMap): void {
   rekey(settings.folderSorts)
   remapLabels(map)
   remapWorkspaces(map)
+  remapVisits(map)
 }
 
 export interface PersistedTab {
   path: string
   view?: ViewMode
+  pinned?: boolean
 }
 /** Saved as one object: the preferences sit at its top level (older versions kept theme / startup / lang there too). */
 export interface PersistedState extends Partial<Prefs> {
@@ -449,7 +479,7 @@ export function loadPersisted(): PersistedState | null {
           tabs: Array.isArray(p?.tabs)
             ? p.tabs
                 .filter((t) => t && typeof t.path === 'string' && t.path)
-                .map((t) => ({ path: t.path, view: VIEW_MODES.includes(t.view as ViewMode) ? t.view : undefined }))
+                .map((t) => ({ path: t.path, view: VIEW_MODES.includes(t.view as ViewMode) ? t.view : undefined, ...(t.pinned === true ? { pinned: true } : {}) }))
             : [],
           active: Number.isInteger(p?.active) ? (p.active as number) : 0
         }))

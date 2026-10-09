@@ -25,6 +25,16 @@ export const HUNG_MS = 4_000
 export const LIST_DEADLINE_MS = 60_000
 export const ITEM_DEADLINE_MS = 15_000
 
+/** 高度な設定 → ネットワーク (a VPN user may want longer, a LAN user shorter): the three above as in force */
+const limits = { list: LIST_DEADLINE_MS, item: ITEM_DEADLINE_MS, down: DOWN_MS }
+export function setNetLimits(l: { listMs: number; itemMs: number; downMs: number }): void {
+  limits.list = l.listMs
+  limits.item = l.itemMs
+  limits.down = l.downMs
+}
+/** the deadline of a listing (and of the other calls that may take long: an archive's password check, its parts) */
+export const listDeadline = (): number => limits.list
+
 /** Error codes that say the server cannot be reached at all. */
 const UNREACHABLE = new Set(['ENETUNREACH', 'EHOSTUNREACH', 'EHOSTDOWN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'])
 
@@ -69,7 +79,8 @@ export function serverOf(p: string, isNetworkDrive: (drive: string) => boolean =
 export class Breaker {
   private downUntil = 0
   private probing = false
-  constructor(private readonly downMs = DOWN_MS) {}
+  /** (`downMs` given: the tests' own; otherwise the setting's at the time it is needed) */
+  constructor(private readonly downMs?: number) {}
   /** 'go': it answers (as far as is known); 'probe': it gave no answer, and this call is the one that tries it
    *  again; 'no': it is being left alone. */
   allow(now: number): 'go' | 'probe' | 'no' {
@@ -86,7 +97,7 @@ export class Breaker {
     this.probing = false
   }
   noAnswer(now: number): void {
-    this.downUntil = now + this.downMs
+    this.downUntil = now + (this.downMs ?? limits.down)
     this.probing = false
   }
 }
@@ -154,7 +165,7 @@ function gateFor(server: string): Gate {
  * NetDownError at once while the server is left alone, and when `deadlineMs` passes without an answer. `failed`: for
  * calls that report a failure in their result instead of throwing (a listing's `error`).
  */
-export async function netCall<T>(p: string, fn: () => Promise<T>, deadlineMs = ITEM_DEADLINE_MS, failed?: (r: T) => boolean): Promise<T> {
+export async function netCall<T>(p: string, fn: () => Promise<T>, deadlineMs = limits.item, failed?: (r: T) => boolean): Promise<T> {
   const server = serverOf(p)
   if (!server) return fn()
   const b = breakerFor(server)

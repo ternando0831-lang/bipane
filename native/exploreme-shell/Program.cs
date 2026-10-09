@@ -291,6 +291,11 @@ namespace ShellHost {
         case "clipWrite": OnUi(id, delegate { return ShellOps.ClipWrite(a.Strs("paths"), a.Bool("cut")); }); break;
         case "clipRead": OnUi(id, delegate { return ShellOps.ClipRead(); }); break;
         case "openWith": OnOwnSta(id, delegate { return ShellOps.OpenWith(a.Str("path"), Hwnd(a)); }); break;
+        case "imageRotate": OnOwnSta(id, delegate { return ImageOps.Rotate(a.Str("path"), a.Bool("cw")); }); break;
+        case "imageConvert": OnOwnSta(id, delegate { return ImageOps.Convert(a.Str("path"), a.Str("dest"), a.StrOr("format", "jpeg"), a.Int("max", 0), a.Int("quality", 90)); }); break;
+        case "netMap": OnOwnSta(id, delegate { return NetDrives.MapDialog(Hwnd(a)); }); break;
+        case "netDisconnectDialog": OnOwnSta(id, delegate { return NetDrives.DisconnectDialog(Hwnd(a)); }); break;
+        case "netDisconnect": OnOwnSta(id, delegate { return NetDrives.Disconnect(a.Str("drive")); }); break;
         case "trash": OnOwnSta(id, delegate { return ShellOps.Trash(a.Strs("paths"), Hwnd(a), a.Bool("silent")); }); break;
         case "theme": OnUi(id, delegate { ShellMenu.SetDark(a.Bool("dark")); return "null"; }); break;
         case "mica": OnPool(id, delegate { return ShellOps.ExtendFrame(new IntPtr(Convert.ToInt64(a.StrOr("hwnd", "0")))); }); break;

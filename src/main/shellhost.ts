@@ -22,7 +22,7 @@ interface Pending {
 }
 
 /** Ops that show a modal dialog owned by the app's window: Windows disables the window while it is up. */
-const MODAL_OPS = new Set(['openWith', 'trash', 'menu', 'share', 'driveEject'])
+const MODAL_OPS = new Set(['openWith', 'trash', 'menu', 'share', 'driveEject', 'netMap', 'netDisconnectDialog'])
 const exitListeners = new Set<(hadModal: boolean) => void>()
 /** The helper went away (crashed, or killed); `hadModal`: a dialog of it that disabled the app's window was up. */
 export function onExit(fn: (hadModal: boolean) => void): void {
@@ -46,6 +46,13 @@ const pending = new Map<number, Pending>()
 /** crash timestamps: three within a minute and the helper stays off for this session */
 const crashes: number[] = []
 let disabled = false
+
+/** 高度な設定 → サムネイルを作る作業の数 (0: the helper chooses, half the processors, 3–6). The helper reads it when it
+ *  starts: index.ts gives the saved value before the first start, and a change shows at the next one. */
+let thumbWorkers = 0
+export function setThumbWorkers(n: number): void {
+  thumbWorkers = n
+}
 
 function exePath(): string {
   if (app.isPackaged) return path.join(process.resourcesPath, 'exploreme-shell.exe')
@@ -96,7 +103,9 @@ function start(): Promise<boolean> {
         resolve(ok)
       }
     }
-    const c = spawn(exe, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    // (a count set for measuring in the environment wins over the setting)
+    const env = thumbWorkers > 0 && !process.env['EXPLOREME_THUMB_WORKERS'] ? { ...process.env, EXPLOREME_THUMB_WORKERS: String(thumbWorkers) } : process.env
+    const c = spawn(exe, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env })
     child = c
     /** the start of a line still coming in — this process's own: a line cut off by its end must not be glued in
      *  front of the next process's "ready" */

@@ -1,5 +1,6 @@
 import { api } from './api'
 import { uid } from './format'
+import { tune } from './tune'
 
 /** Renderer-side view of folder totals: one shared cache, listeners re-render whatever shows the folder. */
 export interface FolderSize {
@@ -52,7 +53,8 @@ export function requestSize(path: string, fresh = false, owner?: object): void {
 
 // At most a few walks at once: 容量の内訳 asks for every subfolder of a folder at the same time, and each walk runs
 // its own workers in the main process — dozens in parallel fought over the disk and flooded the progress channel.
-const MAX_RUNNING = 3
+// (高度な設定 → フォルダーの大きさを同時に数える数: 3 by default)
+const maxRunning = (): number => tune.dirSizeJobs
 /** who still wants it: views that asked (dropWaiting takes theirs out), and whether someone asked outright (Alt+S, the
  *  preview's 計算する — taken back only by cancelSize) */
 interface Waiting {
@@ -71,7 +73,7 @@ function takeIncoming(): void {
   pump()
 }
 function pump(): void {
-  while (jobs.size < MAX_RUNNING && waiting.length) {
+  while (jobs.size < maxRunning() && waiting.length) {
     const w = waiting.shift()!
     const id = uid()
     jobs.set(id, w)

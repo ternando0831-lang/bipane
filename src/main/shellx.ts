@@ -9,7 +9,8 @@ import { describeError, forgetDrives, runPowerShell } from './listing'
 import { releaseWatches } from './fsops'
 import * as host from './shellhost'
 import { exe as inspectExe } from './inspect'
-import { CMD, EXPLORER, POWERSHELL, system32, WT } from './winpaths'
+import { CMD, EXPLORER, isWinPath, POWERSHELL, shellMisreads, system32, WT } from './winpaths'
+import { netCall } from './netguard'
 
 /** PowerShell single-quoted literal. PowerShell also treats the typographic quotes ‘ ’ ‚ ‛ as single quotes, so
  *  they are doubled too (a name like a’;calc;’ would otherwise break out of the string). */
@@ -101,6 +102,67 @@ export async function eject(root: string): Promise<void> {
   } finally {
     forgetDrives()
   }
+}
+
+/**
+ * ネットワーク ドライブの割り当て / 切断 (E5): Windows' own dialogs (they wait for the user: no timeout), or one mapped
+ * drive let go (its watches first, as for 取り出す). true: something was done (the drive list is read again).
+ */
+export async function networkDrive(req: { action: 'map' | 'disconnectDialog' | 'disconnect'; drive?: string }): Promise<boolean> {
+  if (!host.available()) throw new Error(t('補助プロセスが動いていないため実行できません'))
+  try {
+    if (req.action === 'disconnect') {
+      const d = typeof req.drive === 'string' ? req.drive : ''
+      if (!/^[A-Za-z]:\\?$/.test(d)) throw Object.assign(new Error('not a drive'), { code: 'EINVAL' })
+      const drive = d.slice(0, 2).toUpperCase()
+      await releaseWatches([drive + '\\'], () => host.call('netDisconnect', { drive }, 30_000))
+      return true
+    }
+    const op = req.action === 'map' ? 'netMap' : 'netDisconnectDialog'
+    const r = await host.call<{ done?: boolean }>(op, { owner: host.ownerWindow() }, null)
+    return !!r?.done
+  } catch (err) {
+    const code = (err as { code?: string }).code
+    if (code === 'EBUSY') throw new Error(t('このドライブのファイルが開かれているため切断できません。開いているファイルを閉じてから、もう一度お試しください'))
+    if (code === 'ENOTCONN') throw new Error(t('ネットワーク ドライブではありません'))
+    throw new Error(describeError(err))
+  } finally {
+    forgetDrives()
+  }
+}
+
+/** 画像を回転 / 画像を変換 (F4): the helper's WIC (no fallback: Node has no codecs) */
+export async function rotateImage(p: string, cw: boolean): Promise<{ how: 'tag' | 'pixels' }> {
+  if (!isWinPath(p) || shellMisreads(p)) throw new Error(t('名前または引数が正しくありません'))
+  if (!host.available()) throw new Error(t('補助プロセスが動いていないため実行できません'))
+  try {
+    return await netCall(p, () => host.call<{ how: 'tag' | 'pixels' }>('imageRotate', { path: p, cw: cw === true }, 120_000), 120_000)
+  } catch (err) {
+    throw new Error(imageError(err))
+  }
+}
+
+export async function convertImage(req: { path?: unknown; dest?: unknown; format?: unknown; max?: unknown; quality?: unknown }): Promise<{ w: number; h: number }> {
+  const { path: p, dest } = req
+  if (!isWinPath(p) || !isWinPath(dest) || shellMisreads(dest)) throw new Error(t('名前または引数が正しくありません'))
+  if (!host.available()) throw new Error(t('補助プロセスが動いていないため実行できません'))
+  const format = req.format === 'png' ? 'png' : 'jpeg'
+  const max = typeof req.max === 'number' && Number.isFinite(req.max) ? Math.max(0, Math.min(16384, Math.round(req.max))) : 0
+  const quality = typeof req.quality === 'number' && Number.isFinite(req.quality) ? Math.max(30, Math.min(100, Math.round(req.quality))) : 90
+  try {
+    return await netCall(p, () => host.call<{ w: number; h: number }>('imageConvert', { path: p, dest, format, max, quality }, 180_000), 180_000)
+  } catch (err) {
+    throw new Error(imageError(err))
+  }
+}
+
+function imageError(err: unknown): string {
+  const code = (err as { code?: string }).code
+  if (code === 'ENOTSUP') return t('この形式の画像は回転できません（HEIC・RAW・WebP・アニメーション GIF・複数ページの TIFF など）')
+  if (code === 'ENOCODEC') return t('この PC にこの形式を読むコーデックがありません')
+  if (code === 'EBADIMAGE') return t('画像として読めませんでした')
+  if (code === 'ETOOBIG') return t('画像が大きすぎます')
+  return describeError(err)
 }
 
 /** Visual Studio Code's exe (the stable one first, then Insiders), or null. */

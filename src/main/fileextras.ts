@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, promises as fs } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
-import type { NewFileType, RestoreResult, TrashItem } from '@shared/types'
+import type { MediaProps, NewFileType, RestoreResult, TrashItem } from '@shared/types'
 import { t } from '@shared/i18n'
 import * as host from './shellhost'
 import { registerJob } from './fsops'
@@ -83,22 +83,23 @@ export async function createFromTemplate(ext: string, p: string): Promise<void> 
 }
 
 /**
- * 撮影日時 (ms) per path, 0 when there is none; online-only files are answered from what Windows has cached. null when
- * the request was withdrawn (photoDatesCancel with its `key`: the folder was left). Rejects when it could not be read
- * at all (no helper, a timeout) — the caller must not remember "no date" for those.
+ * 撮影日時 (ms), 寸法 (px) and 長さ (ms) per path, 0 for what there is none of; online-only files are answered from
+ * what Windows has cached. null when the request was withdrawn (photoDatesCancel with its `key`: the folder was left).
+ * Rejects when it could not be read at all (no helper, a timeout) — the caller must not remember "none" for those.
  */
-export async function photoDates(paths: string[], key?: string): Promise<number[] | null> {
+export async function photoDates(paths: string[], key?: string): Promise<MediaProps[] | null> {
   const list = (Array.isArray(paths) ? paths : []).filter((p) => typeof p === 'string').slice(0, 2000)
   if (!list.length) return []
   if (!host.available()) throw new Error('photoDates: helper unavailable')
-  const r = await host.call<Array<{ path: string; taken: number }> | { cancelled: true }>(
+  const r = await host.call<Array<{ path: string } & Partial<MediaProps>> | { cancelled: true }>(
     'photoDates',
     { paths: list, ...(typeof key === 'string' && key ? { key } : {}) },
     120_000
   )
   if (!Array.isArray(r)) return null
-  const by = new Map(r.map((x) => [x.path.toLowerCase(), x.taken]))
-  return list.map((p) => by.get(p.toLowerCase()) ?? 0)
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
+  const by = new Map(r.map((x) => [x.path.toLowerCase(), { taken: num(x.taken), w: num(x.w), h: num(x.h), dur: num(x.dur) }]))
+  return list.map((p) => by.get(p.toLowerCase()) ?? { taken: 0, w: 0, h: 0, dur: 0 })
 }
 
 /** Withdraw the photoDates requests made with these keys (still queued, or the rest of the one being read). */

@@ -1,12 +1,14 @@
 import './userdata' // first: picks the profile folder before anything reads it (the rename from Explore Me)
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, session, shell, systemPreferences } from 'electron'
-import { existsSync, promises as fs } from 'node:fs'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, session, shell, systemPreferences } from 'electron'
+import { existsSync, readFileSync, promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFile } from 'node:child_process'
 import { resolveLang, setLang, t } from '@shared/i18n'
 import { FEEDBACK_EMAIL, type FeedbackKind } from '@shared/app-info'
+import { DEFAULT_SKIP_DIRS, DEFAULT_TUNING, mainTuning, sanitizeMainTuning, type MainTuning } from '@shared/tuning'
+import { setTimeSlack } from '@shared/compare'
 import type {
   ArchiveCreateRequest,
   DirListing,
@@ -45,6 +47,7 @@ import {
   renameBlocked,
   runOp,
   setArchiveStager,
+  setPollInterval,
   setWatchForeground,
   setWatchHidden,
   trashPaths,
@@ -68,11 +71,11 @@ import {
   sweepTemp,
   takeOutToOpen
 } from './archivefs'
-import { forgetAllPasswords, keepPassword, stampOf } from './passwords'
+import { forgetAllPasswords, keepPassword, setPasswordIdle, stampOf } from './passwords'
 import { ansiCodePage, codePageName, decoderLabel, loadCodePages } from './codepages'
 import { createFromTemplate, hashFile, newFileTypes, photoDates, photoDatesCancel, restoreTrash, trashList } from './fileextras'
-import { cancelSearch, everythingStatus, startSearch } from './search'
-import { LIST_DEADLINE_MS, NetDownError, netCall, noteDrives, serverDown, serverOf } from './netguard'
+import { cancelSearch, everythingStatus, setSkipDirs, startSearch } from './search'
+import { listDeadline, NetDownError, netCall, noteDrives, serverDown, serverOf, setNetLimits } from './netguard'
 import { cancelThumbs, getIconDataUrl, getThumb } from './icons'
 import * as shellhost from './shellhost'
 import * as shellx from './shellx'
@@ -82,7 +85,10 @@ import { dirSize } from './dirsize'
 import { checkZipPassword, createArchive, listZip, readZipParts, unzip, zipEntries, zipNeeds7z } from './archive'
 import { archiveOptions, check7zPassword, entries7z, extract7z, list7z } from './sevenzip'
 import { extractDestProblem, SEVEN_ZIP_EXTS } from '@shared/archives'
-import { isShellFolder, isWinPath, shellMisreads } from './winpaths'
+import { isShellFolder, isWinPath, shellMisreads, system32 } from './winpaths'
+import { jumpCategories, sanitizeJumpPlaces } from './jumpitems'
+import { unblockFiles } from './zone'
+import { findDuplicates } from './dupes'
 import { isDefaultFileManager, isWinE, repairDefaultFileManager, setDefaultFileManager, setWinE } from './defaultfm'
 import { checkForUpdates, initUpdates, installUpdate, onUpdateStateChange, updateState } from './updater'
 import { qaList, qaPin, qaUnpin, renameThroughShell, shellRename, watchQuickAccess } from './quickaccess'
@@ -267,6 +273,10 @@ function createWindow(): void {
     if (details.isMainFrame) return
     const main = win?.webContents.mainFrame
     const by = details.initiator
+    // Chromium's own PDF viewer moves a frame of its own to its own stream (chrome-extension://<the viewer>/<id>): stopped
+    // here, the preview of every PDF stayed blank — since this guard came in 0.4.0 (B2, found 2026-10-07, the cause
+    // 2026-10-09). The viewer within itself only: a link in the PDF still goes nowhere
+    if (by && details.url.startsWith(PDF_VIEWER) && by.url.startsWith(PDF_VIEWER)) return
     if (!by || !main || by.processId !== main.processId || by.routingId !== main.routingId) details.preventDefault()
   })
   // nothing the app shows is a download (a link in a previewed document could offer one): no save dialogs
@@ -571,7 +581,7 @@ function wrap<T extends unknown[], R>(fn: (...args: T) => Promise<R> | R) {
 async function listAny(p: string, forPage = false): Promise<DirListing> {
   let r: DirListing
   try {
-    r = await netCall(p, () => (forPage ? listDirForPage(p) : listDir(p)), LIST_DEADLINE_MS, (x) => !!x.error && !x.denied)
+    r = await netCall(p, () => (forPage ? listDirForPage(p) : listDir(p)), listDeadline(), (x) => !!x.error && !x.denied)
   } catch (err) {
     if (err instanceof NetDownError) return { path: p, entries: [], error: err.message }
     throw err
@@ -593,7 +603,7 @@ function registerIpc(): void {
     wrap(async (p: string, max: number, showHidden: boolean): Promise<FolderPeek> => {
       const n = Math.max(0, Math.min(1000, Math.floor(Number(max) || 0)))
       try {
-        return await netCall(p, () => peekDir(p, n, showHidden === true), LIST_DEADLINE_MS, (x) => !!x.error && !x.denied)
+        return await netCall(p, () => peekDir(p, n, showHidden === true), listDeadline(), (x) => !!x.error && !x.denied)
       } catch (err) {
         if (err instanceof NetDownError) return { path: p, entries: [], total: 0, error: err.message }
         throw err
@@ -615,7 +625,7 @@ function registerIpc(): void {
     wrap(async (d: string, showHidden?: boolean) => {
       let names: string[]
       try {
-        names = await netCall(d, () => listSubdirs(d, showHidden === true), LIST_DEADLINE_MS)
+        names = await netCall(d, () => listSubdirs(d, showHidden === true), listDeadline())
       } catch (err) {
         // a server that did not answer: looking for an archive up the path would ask it again, unguarded
         if (err instanceof NetDownError || serverDown(d)) throw err
@@ -767,6 +777,34 @@ function registerIpc(): void {
   ipc.handle('fs:createFromTemplate', wrap((ext: string, p: string) => createFromTemplate(ext, p)))
   ipc.handle('fs:photoDates', wrap((ps: string[], key?: string) => photoDates(ps, key)))
   ipc.handle('fs:photoDatesCancel', wrap((keys: string[]) => photoDatesCancel(keys)))
+  // 中身が同じファイルを探す (F6)
+  ipc.handle('fs:findDuplicates', async (e, req: Record<string, unknown>) => {
+    if (!req || !isWinPath(req['root']) || typeof req['id'] !== 'string') throw new Error(t('名前または引数が正しくありません'))
+    const minSize = typeof req['minSize'] === 'number' && Number.isFinite(req['minSize']) ? Math.max(1, req['minSize']) : 1
+    try {
+      return await findDuplicates(
+        { id: req['id'].slice(0, 80), root: req['root'], recursive: req['recursive'] !== false, includeHidden: req['includeHidden'] === true, minSize },
+        e.sender
+      )
+    } catch (err) {
+      throw new Error(describeError(err))
+    }
+  })
+  // ブロックの解除 (F5): full paths only, each on its own server's turn
+  ipc.handle(
+    'fs:unblock',
+    wrap(async (paths: unknown) => {
+      const list = (Array.isArray(paths) ? paths : []).filter((p): p is string => isWinPath(p)).slice(0, 20_000)
+      let unblocked = 0
+      let failed = 0
+      for (const p of list) {
+        const r = await netCall(p, () => unblockFiles([p])).catch(() => ({ unblocked: 0, failed: 1 }))
+        unblocked += r.unblocked
+        failed += r.failed
+      }
+      return { unblocked, failed }
+    })
+  )
   ipc.handle('fs:run', (e, req: OpRequest) => runOp(req, e.sender))
   ipc.handle('fs:cancel', wrap((id: string) => cancelOp(id)))
   // a change the page makes in several steps (renames through temporary names): counted as writing, so closing asks
@@ -819,12 +857,50 @@ function registerIpc(): void {
   ipc.handle('shell:openWith', wrap((p: string) => shellx.openWith(fullPath(p))))
   ipc.handle('shell:canEject', wrap((root: string) => shellx.canEject(root)))
   ipc.handle('shell:eject', wrap((root: string) => shellx.eject(root)))
+  ipc.handle('shell:rotateImage', wrap((p: unknown, cw: unknown) => shellx.rotateImage(p as string, cw === true)))
+  ipc.handle('shell:convertImage', wrap((req: Record<string, unknown>) => shellx.convertImage(req ?? {})))
+  ipc.handle(
+    'shell:networkDrive',
+    wrap((req: { action?: unknown; drive?: unknown }) => {
+      const action = req?.action === 'map' || req?.action === 'disconnectDialog' || req?.action === 'disconnect' ? req.action : null
+      if (!action) throw new Error('bad request')
+      return shellx.networkDrive({ action, drive: typeof req.drive === 'string' ? req.drive : undefined })
+    })
+  )
   ipc.handle('shell:showInExplorer', wrap((p: string) => shellx.showInExplorer(fullPath(p))))
   ipc.handle('shell:properties', wrap((ps: string[]) => shellx.showProperties(Array.isArray(ps) ? ps.map(fullPath) : [])))
   ipc.handle('shell:openTerminal', wrap((d: string) => shellx.openTerminal(fullPath(d))))
   ipc.handle('shell:copyFiles', wrap((paths: string[], cut: boolean) => shellx.copyFilesToClipboard(paths, cut)))
   ipc.handle('shell:readFiles', wrap(() => shellx.readFilesFromClipboard()))
   ipc.handle('shell:clearClipboard', wrap(() => shellx.clearClipboard()))
+  // F1: a picture or text on the clipboard pasted as a file (the page names it; the file is new: 'wx')
+  // (Electron 44's clipboard is the W3C one, asynchronous: Windows' bitmap formats come as image/png)
+  ipc.handle('shell:clipKind', async () => {
+    if (await clipboard.has('image/png').catch(() => false)) return 'image'
+    return (await clipboard.readText().catch(() => '')) ? 'text' : null
+  })
+  ipc.handle(
+    'shell:clipToFile',
+    wrap(async (p: unknown, kind: unknown) => {
+      if (!isWinPath(p) || shellMisreads(p)) throw new Error(t('名前または引数が正しくありません'))
+      let data: Buffer | null = null
+      if (kind === 'image') {
+        for (const item of await clipboard.read()) {
+          if (!item.types.includes('image/png')) continue
+          data = Buffer.from(await (await item.getType('image/png')).arrayBuffer())
+          break
+        }
+        if (!data?.length) throw new Error(t('クリップボードに画像がありません'))
+      } else {
+        const text = await clipboard.readText()
+        if (!text) throw new Error(t('クリップボードにテキストがありません'))
+        // Windows' line ends, as Notepad writes them; UTF-8 (Notepad reads it as such without a BOM)
+        data = Buffer.from(text.replace(/\r?\n/g, '\r\n'), 'utf8')
+      }
+      const out = data
+      await netCall(p, () => fs.writeFile(p, out, { flag: 'wx' }))
+    })
+  )
   ipc.handle('shell:copyText', wrap((t: string) => shellx.copyText(t)))
   ipc.handle('shell:readShortcut', wrap((p: string) => shellx.readShortcut(p)))
   ipc.handle('shell:nativeMenu', async (e, req: NativeMenuRequest): Promise<NativeMenuResult> => {
@@ -943,7 +1019,7 @@ function registerIpc(): void {
       if (typeof file !== 'string' || typeof password !== 'string' || !password) return { ok: false, wrong: true }
       // (an archive on a server: in turn with the other calls there — one that does not answer must not take the file
       // threads the whole app shares, R4)
-      return netCall(file, () => unlockArchive(file, password), LIST_DEADLINE_MS)
+      return netCall(file, () => unlockArchive(file, password), listDeadline())
     })
   )
   async function unlockArchive(file: string, password: string): Promise<UnlockResult> {
@@ -970,7 +1046,7 @@ function registerIpc(): void {
     'archive:passwordNeeded',
     wrap((paths: string[]) => {
       const list = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string') : []
-      return list.length ? netCall(list[0], () => archivePasswordNeeded(list), LIST_DEADLINE_MS) : null
+      return list.length ? netCall(list[0], () => archivePasswordNeeded(list), listDeadline()) : null
     })
   )
   ipc.on('archive:setOptions', (_e, opts: { macCleanup?: unknown }) => {
@@ -1006,14 +1082,14 @@ function registerIpc(): void {
         return await netCall(
           req.path,
           () => (SEVEN_ZIP_EXTS.has(path.extname(req.path).toLowerCase()) ? entries7z(req.path, max, (r) => (run = r)) : zipEntries(req.path, max, state)),
-          LIST_DEADLINE_MS
+          listDeadline()
         )
       } finally {
         off()
       }
     })
   )
-  ipc.handle('archive:readParts', wrap((p: string, names: string[], n: number) => netCall(p, () => readZipParts(p, names, n), LIST_DEADLINE_MS)))
+  ipc.handle('archive:readParts', wrap((p: string, names: string[], n: number) => netCall(p, () => readZipParts(p, names, n), listDeadline())))
   // 書庫をフォルダーのように: an item taken out to be opened (its real path comes back), a folder for Ctrl+C's
   ipc.handle('archive:openItem', wrap((p: string) => takeOutToOpen(p)))
   ipc.handle('archive:clipFolder', wrap(() => clipFolder()))
@@ -1086,6 +1162,71 @@ function registerIpc(): void {
   const fromMain = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean => !!win && !win.isDestroyed() && e.sender === win.webContents
   const fromSettings = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean =>
     !!settingsWin && !settingsWin.isDestroyed() && e.sender === settingsWin.webContents
+  // 高度な設定: the main window's numbers for this process (checked again), kept for the next start (the helper's worker
+  // count is read when it starts)
+  ipc.on('app:setTuning', (e, raw: unknown) => {
+    if (!fromMain(e)) return
+    const tuning = sanitizeMainTuning(raw)
+    applyMainTuning(tuning)
+    void saveTuning(tuning)
+  })
+  // the taskbar's jump list (E3): the pinned and the recent folders. Windows keeps one list per AppUserModelId, which
+  // a test instance shares with the user's copy: one with a profile of its own leaves the list alone
+  let jumpJson = ''
+  ipc.on('app:setJumpList', (e, raw: unknown) => {
+    if (!fromMain(e) || app.commandLine.hasSwitch('user-data-dir')) return
+    const places = sanitizeJumpPlaces(raw)
+    const json = JSON.stringify(places)
+    if (json === jumpJson) return
+    jumpJson = json
+    const cats = jumpCategories(
+      places,
+      { program: process.execPath, baseArgs: app.isPackaged ? [] : [`"${app.getAppPath()}"`], iconPath: system32('shell32.dll'), iconIndex: 3 },
+      { pinned: t('ピン留め'), recent: t('最近のフォルダー') }
+    )
+    try {
+      const r = app.setJumpList(cats.length ? cats : null)
+      // (Windows' 「最近開いた項目を…ジャンプ リストに表示する」 off refuses custom lists: nothing to do about it)
+      if (r !== 'ok') console.log('[jumplist]', r)
+    } catch (err) {
+      console.error('[jumplist]', describeError(err))
+    }
+  })
+  // 設定の書き出し / 読み込み (the settings window): the file dialogs here, the contents checked by the page
+  ipc.handle(
+    'prefs:exportFile',
+    wrap(async (json: unknown) => {
+      if (typeof json !== 'string' || json.length > 1024 * 1024) throw new Error(t('設定を書き出せませんでした'))
+      const owner = settingsWin && !settingsWin.isDestroyed() ? settingsWin : win
+      const opts: Electron.SaveDialogOptions = {
+        defaultPath: path.join(app.getPath('documents'), 'Bipane-settings.json'),
+        filters: [{ name: t('設定ファイル'), extensions: ['json'] }]
+      }
+      const r = owner ? await dialog.showSaveDialog(owner, opts) : await dialog.showSaveDialog(opts)
+      if (r.canceled || !r.filePath) return null
+      await netCall(r.filePath, () => fs.writeFile(r.filePath!, json, 'utf8'))
+      return r.filePath
+    })
+  )
+  ipc.handle(
+    'prefs:importFile',
+    wrap(async () => {
+      const owner = settingsWin && !settingsWin.isDestroyed() ? settingsWin : win
+      const opts: Electron.OpenDialogOptions = {
+        properties: ['openFile'],
+        defaultPath: app.getPath('documents'),
+        filters: [{ name: t('設定ファイル'), extensions: ['json'] }]
+      }
+      const r = owner ? await dialog.showOpenDialog(owner, opts) : await dialog.showOpenDialog(opts)
+      const p = r.canceled ? null : (r.filePaths[0] ?? null)
+      if (!p) return null
+      return netCall(p, async () => {
+        const st = await fs.stat(p)
+        if (st.size > 1024 * 1024) throw new Error(t('設定ファイルが大きすぎます'))
+        return fs.readFile(p, 'utf8')
+      })
+    })
+  )
   /** Changes passed on to the main window and not yet seen in what it publishes: a page that was reloading when one
    *  came (a language switch) never got it, and its first publish put the old value back in the settings window. */
   let unconfirmed: Record<string, unknown> = {}
@@ -1148,6 +1289,38 @@ function registerIpc(): void {
     paintChrome() // caption-button glyphs follow a system theme switch
     for (const w of allWindows()) w.webContents.send('win:systemTheme', nativeTheme.shouldUseDarkColors)
   })
+}
+
+/** Chromium's built-in PDF viewer (its extension's origin) */
+const PDF_VIEWER = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/'
+
+// ---- 高度な設定: this process's share ----
+const tuningFile = (): string => path.join(app.getPath('userData'), 'tuning.json')
+/** A development run may keep archive passwords for a few seconds to test their expiry (never an installed copy: B4) */
+const devPasswordIdle = !app.isPackaged ? Number(process.env['EXPLOREME_PASSWORD_IDLE_MS']) || 0 : 0
+
+function applyMainTuning(k: MainTuning): void {
+  setSkipDirs(k.skipDirs)
+  setNetLimits({ listMs: k.netListMs, itemMs: k.netItemMs, downMs: k.netDownMs })
+  setPollInterval(k.pollMs)
+  setTimeSlack(k.mtimeSlackMs)
+  setPasswordIdle(devPasswordIdle || k.passwordIdleMs)
+  shellhost.setThumbWorkers(k.thumbWorkers)
+}
+/** What was saved last time (the defaults on a first run, or a file that does not read) */
+function loadTuning(): MainTuning {
+  try {
+    return sanitizeMainTuning(JSON.parse(readFileSync(tuningFile(), 'utf8')))
+  } catch {
+    return mainTuning(DEFAULT_TUNING, [...DEFAULT_SKIP_DIRS])
+  }
+}
+let savedTuning = ''
+async function saveTuning(k: MainTuning): Promise<void> {
+  const json = JSON.stringify(k)
+  if (json === savedTuning) return
+  savedTuning = json
+  await fs.writeFile(tuningFile(), json, 'utf8').catch(() => undefined)
 }
 
 /** Windows' ANSI code page for the system locale (what Notepad reads a file without UTF-8 in as): codepages.ts reads it
@@ -1271,6 +1444,8 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(null)
   // the system locale's code pages (a zip's names, a text file without UTF-8): read before the first listing needs them
   void loadCodePages()
+  // 高度な設定 as last saved (the helper's worker count must be known before it starts; the page sends the rest again)
+  applyMainTuning(loadTuning())
   shellhost.warmUp() // the first listing should not pay for starting the helper
   // a dialog of the helper (Open with, the recycle bin's warning) disables the window while it is up; if the helper
   // dies meanwhile nothing would enable it again

@@ -33,8 +33,9 @@ export const page: Record<string, Phrase> = {
   '検索欄（このフォルダーを絞り込み。Esc で解除）': 'Search box (filters this folder; Esc to clear)',
   'サブフォルダーも含めて検索（Enter で実行、* ? 使用可）': 'Search subfolders (Enter to run; * and ? wildcards supported)',
   // help dialog: view
-  '大アイコン / 中アイコン / 一覧 / 詳細（フォルダーごとに記憶。未設定なら画像・動画の多いフォルダーはアイコン）':
-    'Large icons / Medium icons / List / Details (remembered per folder; folders that are mostly pictures or videos default to icons unless set)',
+  '特大アイコン / 大アイコン / 中アイコン / 一覧 / 詳細 / 並べて表示（フォルダーごとに記憶。未設定なら画像・動画の多いフォルダーはアイコン）':
+    'Extra large icons / Large icons / Medium icons / List / Details / Tiles (remembered per folder; folders that are mostly pictures or videos default to icons unless set)',
+  'よく使うフォルダーへ移動（使う回数の多い順。数文字で絞り込み）': 'Go to a folder you use often (most used first; type a few letters to narrow)',
   マウスホイール: 'mouse wheel',
   表示の大きさを切り替え: 'Change the size of items',
   列見出し: 'Column headers',

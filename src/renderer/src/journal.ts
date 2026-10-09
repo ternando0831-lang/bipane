@@ -6,6 +6,7 @@ import type { LabelColor } from './labels'
 import type { PackFormat, PackLevel } from './pack-dialog'
 import type { ArchiveRedo, UndoEntry } from './undo'
 import { normalizePath } from './format'
+import { tune } from './tune'
 
 export type StepState = 'done' | 'undone' | 'gone'
 export interface JournalRecord {
@@ -22,7 +23,9 @@ export interface JournalRecord {
 }
 
 export const JOURNAL_MAX = 1000
+/** the default of 高度な設定 → 操作の履歴を残す日数 (journalDays() is what is in force) */
 export const JOURNAL_DAYS = 60
+export const journalDays = (): number => tune.historyDays
 /** characters of the stored JSON (localStorage counts UTF-16 units: about 1.5 MB) */
 export const JOURNAL_CHARS = 750_000
 /** one step's share at most (a move of 50,000 files): the rest of its list is left out and it is kept in part */
@@ -55,14 +58,16 @@ export function fitEntry(e: UndoEntry, max = ENTRY_CHARS): { entry: UndoEntry; p
     }
     case 'trash':
       return { entry: { ...e, labels: [], paths: cut(e.paths, size({ ...e, paths: [], labels: [] })) }, partial: true }
+    case 'rotate':
+      return { entry: { ...e, paths: cut(e.paths, size({ ...e, paths: [] })) }, partial: true }
     default:
       return { entry: e, partial: true }
   }
 }
 
-/** Oldest first: nothing older than JOURNAL_DAYS, at most JOURNAL_MAX, and all of it within `maxChars`. */
+/** Oldest first: nothing older than journalDays(), at most JOURNAL_MAX, and all of it within `maxChars`. */
 export function trimJournal(records: JournalRecord[], now: number, maxChars = JOURNAL_CHARS): JournalRecord[] {
-  let out = records.filter((r) => r.at >= now - JOURNAL_DAYS * DAY && r.at <= now + DAY).sort((a, b) => a.at - b.at)
+  let out = records.filter((r) => r.at >= now - journalDays() * DAY && r.at <= now + DAY).sort((a, b) => a.at - b.at)
   if (out.length > JOURNAL_MAX) out = out.slice(out.length - JOURNAL_MAX)
   const sizes = out.map((r) => JSON.stringify(r).length + 1)
   let total = sizes.reduce((a, b) => a + b, 20)
@@ -160,6 +165,10 @@ export function readEntry(v: unknown): UndoEntry | null {
       )
       return { ...base, kind: 'trash', paths, since: e['since'], ...(isNum(e['until']) ? { until: e['until'] } : {}), labels: labels.map(([p, c]) => [p, c]) }
     }
+    case 'rotate': {
+      const paths = strs(e['paths'])
+      return paths.length && typeof e['cw'] === 'boolean' ? { ...base, kind: 'rotate', paths, cw: e['cw'] } : null
+    }
     default:
       return null
   }
@@ -199,6 +208,7 @@ export function touchedPaths(e: UndoEntry): string[] {
     case 'archive':
       return [e.path]
     case 'trash':
+    case 'rotate':
       return e.paths
   }
 }

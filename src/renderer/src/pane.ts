@@ -1,4 +1,4 @@
-import type { Entry, NewFileType, QuickPlace, StatInfo } from '@shared/types'
+import type { Entry, MediaProps, NewFileType, QuickPlace, StatInfo } from '@shared/types'
 import { newFileTypes } from './newtypes'
 import { groupEntries, type Group } from './groups'
 import { compileFilter, foldedName, unreadableConditions } from './filter'
@@ -19,6 +19,7 @@ import {
   extOf,
   fileUrl,
   formatDate,
+  formatDuration,
   formatFileSize,
   formatSize,
   HOME_PATH,
@@ -62,6 +63,7 @@ import {
   zipPaths
 } from './ops'
 import { packDialog } from './pack-dialog'
+import { convertDialog } from './image-dialog'
 import {
   clampColumn,
   COLUMN_ORDER,
@@ -81,6 +83,9 @@ import {
   sortForFolder,
   VIEW_LABEL,
   VIEW_MODES,
+  WHEEL_MODES,
+  isGridView,
+  MEDIA_KEYS,
   viewForFolder,
   confirmsTrash,
   displayName,
@@ -92,7 +97,7 @@ import {
   type Tab,
   type ViewMode
 } from './state'
-import { isPictureOrVideo, MEDIA_VIDEO_EXTS } from '@shared/formats'
+import { isMediaFile, isPictureOrVideo, MEDIA_VIDEO_EXTS } from '@shared/formats'
 import { pushUndo, redoLabel, undoLabel } from './undo'
 import { isHeld } from './held'
 import { keyLabel, keyNote, withKey } from './keys'
@@ -114,8 +119,16 @@ let draggingTab: { from: PaneView; id: string } | null = null
 
 /** グループで表示: the height of a group's header band */
 const GROUP_HEAD_H = 34
-/** 撮影日時 already read, by lower-cased path and modified time */
-const takenCache = new Map<string, number>()
+/** 撮影日時 / 寸法 / 長さ already read, by lower-cased path and modified time */
+const takenCache = new Map<string, MediaProps>()
+const NO_MEDIA: MediaProps = { taken: 0, w: 0, h: 0, dur: 0 }
+/** what was read into an entry (all three at once: `taken` set says it was read) */
+function putMedia(e: Entry, m: MediaProps): void {
+  e.taken = m.taken
+  e.w = m.w
+  e.h = m.h
+  e.dur = m.dur
+}
 /** tabs whose 撮影日時 are being read */
 const photoDatesBusy = new WeakSet<Tab>()
 /** The list's layout: cells in `cols` columns, in bands (a group each; one band without a header when not grouped). */
@@ -194,14 +207,19 @@ const CELL: Record<ViewMode, { h: number; minW: number }> = {
   details: { h: 30, minW: 0 },
   list: { h: 26, minW: 220 },
   icons: { h: 112, minW: 112 },
-  large: { h: 172, minW: 156 }
+  large: { h: 172, minW: 156 },
+  // Explorer at 125 %: 特大アイコン 256 px pictures; 並べて表示 a 48 px icon and three lines beside it
+  xlarge: { h: 312, minW: 280 },
+  tiles: { h: 64, minW: 260 }
 }
 /** 設定 → 一覧の見た目 → 行の間隔: 詰める (styles.css `.density-compact`: details 24 / 22, list 22 / 20) */
 const CELL_COMPACT: Partial<Record<ViewMode, number>> = { details: 24, list: 22 }
-/** icon / thumbnail CSS sizes for the grid views */
-const GRID_ICON: Record<'icons' | 'large', { icon: number; thumb: number }> = {
+/** icon / thumbnail CSS sizes for the views with pictures */
+const GRID_ICON: Record<'icons' | 'large' | 'xlarge' | 'tiles', { icon: number; thumb: number }> = {
   icons: { icon: 48, thumb: 96 },
-  large: { icon: 96, thumb: 160 }
+  large: { icon: 96, thumb: 160 },
+  xlarge: { icon: 256, thumb: 256 },
+  tiles: { icon: 48, thumb: 48 }
 }
 const OVERSCAN_ROWS = 4
 /** `.list-rows` sits 6px below the scroller's content top (styles.css) */
@@ -241,6 +259,10 @@ const COMPARE_TITLE: Record<Exclude<CompareMark, 'same'>, string> = {
  * TypeScript file gets no thumbnail and never gets here).
  */
 const FILM_EXTS = new Set([...VIDEO_EXT, ...MEDIA_VIDEO_EXTS, '.ts', '.mts'])
+/** 画像を回転 (F4): the formats Windows can write again (a JPEG's turn is its orientation tag, when it has one) */
+const ROTATABLE = new Set(['.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.bmp', '.gif', '.tif', '.tiff', '.jxr', '.wdp'])
+/** 画像を変換 (F4): a picture Windows' codecs read (not a video, not SVG: drawn by Chromium, no codec) */
+const isPicture = (ext: string): boolean => isPictureOrVideo(ext) && !FILM_EXTS.has(ext) && ext !== '.svg'
 /** Shortcuts and links (junctions, symbolic links): Explorer puts an arrow on their icon — a junction looks like any
  *  folder otherwise, and emptying it empties what it points at */
 const isLinkLike = (e: Entry): boolean => e.isLink || (!e.isDir && (e.ext === '.lnk' || e.ext === '.url'))
@@ -815,6 +837,11 @@ export class PaneView {
         return formatDate(e.birthtime)
       case 'taken':
         return e.taken ? formatDate(e.taken) : ''
+      // (Explorer's way: 1920 x 1080, 00:03:25)
+      case 'dims':
+        return e.w && e.h ? `${e.w} x ${e.h}` : ''
+      case 'duration':
+        return e.dur ? formatDuration(e.dur) : ''
       case 'attrs':
         return e.attrs
       default:
@@ -898,7 +925,7 @@ export class PaneView {
         if (document.activeElement !== this.scroller || !document.hasFocus()) return
         if (!this.editing && !this.inArchive && this.tab.selected.size === 1 && this.tab.selected.has(ent.path))
           this.beginInlineRename(this.view.findIndex((x) => x.path === ent.path))
-      }, 550)
+      }, settings.tuning.renameClickMs)
     })
     this.scroller.addEventListener('scroll', () => this.cancelSlowRename())
     this.scroller.addEventListener('keydown', () => this.cancelSlowRename(), true)
@@ -922,7 +949,8 @@ export class PaneView {
         else this.forward()
       }
     })
-    // Ctrl + wheel: step through the layouts (details → list → medium → large icons), like Explorer's icon sizes
+    // Ctrl + wheel: step through the layouts (details → list → medium → large → extra large icons), like Explorer's
+    // icon sizes (from 並べて表示 the steps start at 詳細)
     this.scroller.addEventListener(
       'wheel',
       (e) => {
@@ -931,8 +959,8 @@ export class PaneView {
         const now = performance.now()
         if (now - this.wheelAt < 180) return // one step per notch, not per wheel event
         this.wheelAt = now
-        const i = VIEW_MODES.indexOf(this.tab.view)
-        const next = VIEW_MODES[Math.max(0, Math.min(VIEW_MODES.length - 1, i + (e.deltaY < 0 ? 1 : -1)))]
+        const i = Math.max(0, WHEEL_MODES.indexOf(this.tab.view))
+        const next = WHEEL_MODES[Math.max(0, Math.min(WHEEL_MODES.length - 1, i + (e.deltaY < 0 ? 1 : -1)))]
         if (next !== this.tab.view) this.setView(next)
       },
       { passive: false }
@@ -991,12 +1019,19 @@ export class PaneView {
       this.rows.querySelectorAll('.drop-target').forEach((r) => r.classList.remove('drop-target'))
       if (row && ent?.isDir) row.classList.add('drop-target')
       this.scroller.classList.toggle('drop-here', !ent?.isDir)
+      // held over a folder: it opens, and the drag goes on inside it (E2)
+      const dir = ent?.isDir ? ent.path : null
+      this.springOver(dir && 'row:' + dir.toLowerCase(), () => dir && void this.navigate(dir))
     })
     this.scroller.addEventListener('dragleave', (e) => {
-      if (!this.scroller.contains(e.relatedTarget as Node)) this.clearDropHints()
+      if (!this.scroller.contains(e.relatedTarget as Node)) {
+        this.clearDropHints()
+        this.springOver(null)
+      }
     })
     this.scroller.addEventListener('drop', (e) => {
       e.preventDefault()
+      this.springOver(null)
       const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
       const ent = row ? this.entryOf(row) : undefined
       const dest = ent?.isDir ? ent.path : this.tab.path
@@ -1030,12 +1065,17 @@ export class PaneView {
       e.preventDefault()
       e.dataTransfer.dropEffect = dropEffectFor(e)
       c.classList.add('drop-target')
+      // held there: that folder opens (a way up while dragging)
+      const to = c.dataset['path']!
+      this.springOver(isSamePath(to, this.tab.path) ? null : 'crumb:' + to.toLowerCase(), () => void this.navigate(to))
     })
     this.crumbs.addEventListener('dragleave', (e) => {
       if (e.relatedTarget instanceof Node && this.crumbs.contains(e.relatedTarget)) return
       this.crumbs.querySelectorAll('.drop-target').forEach((x) => x.classList.remove('drop-target'))
+      this.springOver(null)
     })
     this.crumbs.addEventListener('drop', (e) => {
+      this.springOver(null)
       const c = (e.target as HTMLElement).closest<HTMLElement>('.crumb[data-path]')
       this.crumbs.querySelectorAll('.drop-target').forEach((x) => x.classList.remove('drop-target'))
       if (!c || isHomePath(c.dataset['path']!)) return
@@ -1188,7 +1228,7 @@ export class PaneView {
           timer: setTimeout(() => {
             const at = this.tabs.findIndex((x) => x.id === tab.id)
             if (at >= 0 && at !== this.active) this.switchTab(at)
-          }, 700)
+          }, settings.tuning.dragHoverMs)
         }
       }
     })
@@ -1218,11 +1258,13 @@ export class PaneView {
       if (!tabEl) return
       e.preventDefault()
       const i = Number(tabEl.dataset['i'])
+      const pinned = !!this.tabs[i]?.pinned
       showMenu(e.clientX, e.clientY, [
         { label: t('タブを複製'), action: () => this.openTab(this.tabs[i].path) },
         { label: t('反対側のペインで開く'), action: () => this.host.other(this).openTab(this.tabs[i].path) },
+        { label: pinned ? t('タブの固定を外す') : t('タブを固定'), icon: G.pin, shortcut: keyLabel('pinTab', ''), action: () => this.togglePinTab(i) },
         { separator: true },
-        { label: t('タブを閉じる'), shortcut: keyLabel('closeTab', 'Ctrl+W'), action: () => this.closeTab(i) },
+        { label: t('タブを閉じる'), shortcut: keyLabel('closeTab', 'Ctrl+W'), action: () => this.closeTab(i, true) },
         { label: t('他のタブを閉じる'), disabled: this.tabs.length < 2, action: () => this.closeOthers(i) },
         { label: t('右側のタブを閉じる'), disabled: i >= this.tabs.length - 1, action: () => this.closeRight(i) }
       ])
@@ -1294,6 +1336,23 @@ export class PaneView {
     this.scroller.classList.remove('drop-here')
   }
 
+  /** Files held over one place (`key`) while dragging: `open` it after 高度な設定's time, as the tabs already did — a
+   *  folder in the list, a part of the path (E2). Moving to another place starts over; null: off any. */
+  private spring: { key: string; timer: number } | null = null
+  private springOver(key: string | null, open?: () => void): void {
+    if (this.spring?.key === key) return
+    if (this.spring) clearTimeout(this.spring.timer)
+    this.spring = null
+    if (!key || !open) return
+    this.spring = {
+      key,
+      timer: window.setTimeout(() => {
+        this.spring = null
+        open()
+      }, settings.tuning.dragHoverMs)
+    }
+  }
+
   // ---------- tabs ----------
   /** Open `path` in a new tab next to the current one (or after the last, 設定 → 起動とウィンドウ). Resolves once
    *  its listing is loaded. */
@@ -1343,7 +1402,14 @@ export class PaneView {
     if (!this.tab.search && this.tab.loadSeq > 0) void this.refresh()
   }
   private closedPaths: string[] = []
-  closeTab(i: number): void {
+  /** Ctrl+Shift+T remembers this many (高度な設定) */
+  private trimClosed(): void {
+    const over = this.closedPaths.length - settings.tuning.closedTabsMax
+    if (over > 0) this.closedPaths.splice(0, over)
+  }
+  /** `force`: the tab's own menu's 閉じる — a pinned one closes then too (Ctrl+W, the middle button and the × do not) */
+  closeTab(i: number, force = false): void {
+    if (this.tabs[i]?.pinned && !force) return void infoToast(t('固定したタブは閉じません（タブの右クリック →「タブの固定を外す」）'), 3000)
     if (this.tabs.length <= 1) {
       // the last one: a home tab takes its place, as when the last is dragged to the other pane (Ctrl+W did nothing:
       // R4). Ctrl+Shift+T brings it back. The home page itself stays
@@ -1351,20 +1417,20 @@ export class PaneView {
       if (!only || isHomePath(only.path)) return
       if (only.search?.running) void api.search.cancel(only.search.id)
       this.closedPaths.push(only.path)
-      if (this.closedPaths.length > 20) this.closedPaths.shift()
+      this.trimClosed()
       const home = newTab(HOME_PATH)
       this.tabs.splice(0, 1, home)
       void this.load(home)
       this.switchTab(0, null)
       return
     }
-    const t = this.tabs[i]
+    const tb = this.tabs[i]
     const prev = this.tab
-    if (t.search?.running) void api.search.cancel(t.search.id)
-    this.closedPaths.push(t.path)
-    if (this.closedPaths.length > 20) this.closedPaths.shift()
+    if (tb.search?.running) void api.search.cancel(tb.search.id)
+    this.closedPaths.push(tb.path)
+    this.trimClosed()
     this.tabs.splice(i, 1)
-    this.switchTab(Math.min(this.active > i ? this.active - 1 : this.active, this.tabs.length - 1), prev === t ? null : prev)
+    this.switchTab(Math.min(this.active > i ? this.active - 1 : this.active, this.tabs.length - 1), prev === tb ? null : prev)
   }
   /** Folders were renamed / moved (format.ts `pathMapper`): tabs showing them (or something inside them) follow,
    *  like Explorer's windows do. */
@@ -1405,22 +1471,43 @@ export class PaneView {
   closeOthers(i: number): void {
     const keep = this.tabs[i]
     const prev = this.tab
+    // (pinned tabs stay: closing them is asked for one by one)
     for (const t of this.tabs) {
-      if (t !== keep && t.search?.running) void api.search.cancel(t.search.id)
+      if (t !== keep && !t.pinned && t.search?.running) void api.search.cancel(t.search.id)
     }
-    this.tabs = [keep]
-    this.switchTab(0, prev === keep ? prev : null)
+    this.tabs = this.tabs.filter((t) => t === keep || t.pinned)
+    const at = this.tabs.indexOf(prev)
+    this.switchTab(at >= 0 ? at : this.tabs.indexOf(keep), at >= 0 ? prev : null)
+  }
+  /** タブを固定 / タブの固定を外す (F7): a pinned tab goes to the left, after the others pinned before it */
+  togglePinTab(i: number): void {
+    const tab = this.tabs[i]
+    if (!tab) return
+    tab.pinned = !tab.pinned
+    this.orderPinned()
+    this.renderTabs()
+    this.host.persist()
+  }
+  /** pinned tabs first, the rest after, each in their order; the current tab stays current */
+  private orderPinned(): void {
+    const cur = this.tabs[this.active]
+    const pinned = this.tabs.filter((x) => x.pinned)
+    if (!pinned.length || this.tabs.slice(0, pinned.length).every((x) => x.pinned)) return
+    this.tabs = [...pinned, ...this.tabs.filter((x) => !x.pinned)]
+    this.active = Math.max(0, this.tabs.indexOf(cur))
   }
   /** 右側のタブを閉じる: every tab after `i` (each can come back with Ctrl+Shift+T, as when closed one by one). */
   closeRight(i: number): void {
     if (i < 0 || i >= this.tabs.length - 1) return
     const prev = this.tab
-    for (const t of this.tabs.slice(i + 1)) {
-      if (t.search?.running) void api.search.cancel(t.search.id)
-      this.closedPaths.push(t.path)
+    // (a pinned one stays, as with 他のタブを閉じる)
+    for (const x of this.tabs.slice(i + 1)) {
+      if (x.pinned) continue
+      if (x.search?.running) void api.search.cancel(x.search.id)
+      this.closedPaths.push(x.path)
     }
-    while (this.closedPaths.length > 20) this.closedPaths.shift()
-    this.tabs = this.tabs.slice(0, i + 1)
+    this.trimClosed()
+    this.tabs = this.tabs.filter((x, k) => k <= i || x.pinned)
     const stays = this.tabs.indexOf(prev)
     this.switchTab(stays >= 0 ? stays : i, stays >= 0 ? prev : null)
   }
@@ -1926,7 +2013,7 @@ export class PaneView {
     this.liveTimer = window.setTimeout(() => {
       if (this.tab !== tab || !tab.searchMode || this.filterInput.value !== q) return
       void this.startSearch(q, false, true)
-    }, 350)
+    }, settings.tuning.liveSearchMs)
   }
 
   /** Search the folder and its subfolders: from Windows' index where it covers the folder (instant, and the file
@@ -1949,7 +2036,7 @@ export class PaneView {
       id: tab.search.id,
       root: tab.path,
       query,
-      maxResults: 5000,
+      maxResults: settings.tuning.searchMax,
       includeHidden: settings.showHidden,
       content: this.searchContent,
       // 設定 → 機能: Everything and Windows' index can each be left out (with both off, every search walks)
@@ -2229,31 +2316,34 @@ export class PaneView {
     const need: Entry[] = []
     for (const e of entries) {
       if (e.taken !== undefined) continue
-      if (e.isDir || e.virt || !isPictureOrVideo(e.ext)) {
-        e.taken = 0
+      if (e.isDir || e.virt || !isMediaFile(e.ext)) {
+        putMedia(e, NO_MEDIA)
         continue
       }
       const known = takenCache.get(`${e.path.toLowerCase()}|${e.mtime}`)
-      if (known !== undefined) e.taken = known
+      if (known !== undefined) putMedia(e, known)
       else need.push(e)
     }
     for (let i = 0; i < need.length; i += 500) {
       const part = need.slice(i, i + 500)
-      let dates: number[] | null = null
+      let got: MediaProps[] | null = null
       try {
-        dates = await api.fs.photoDates(part.map((e) => e.path))
+        got = await api.fs.photoDates(part.map((e) => e.path))
       } catch {
-        // (not read: no date for now, nothing remembered)
+        // (not read: none for now, nothing remembered)
       }
       part.forEach((e, k) => {
-        const d = dates?.[k] ?? 0
-        e.taken = d
-        if (dates) takenCache.set(`${e.path.toLowerCase()}|${e.mtime}`, d)
+        const m = got?.[k] ?? NO_MEDIA
+        putMedia(e, m)
+        if (got) takenCache.set(`${e.path.toLowerCase()}|${e.mtime}`, m)
       })
     }
   }
+  /** 撮影日時, 寸法 and 長さ of what `t` lists, read (one pass for all three) when something shows them: one of their
+   *  columns, sorting or grouping by them */
   async ensurePhotoDates(t: Tab): Promise<void> {
-    const wanted = t.sortKey === 'taken' || t.group === 'taken' || (t.view === 'details' && settings.columns.visible.includes('taken'))
+    const wanted =
+      MEDIA_KEYS.has(t.sortKey) || t.group === 'taken' || (t.view === 'details' && settings.columns.visible.some((k) => MEDIA_KEYS.has(k)))
     if (!wanted) return
     const listOf = (): Entry[] => (t.search ? t.search.hits : t.entries)
     // what is known already goes in at once — also while a read is under way: a re-list meanwhile brings new Entry
@@ -2263,13 +2353,13 @@ export class PaneView {
     for (const e of listOf()) {
       if (e.taken !== undefined) continue
       // (an item inside an archive has no file for Windows to read the date from)
-      if (e.isDir || e.virt || !isPictureOrVideo(e.ext)) {
-        e.taken = 0
+      if (e.isDir || e.virt || !isMediaFile(e.ext)) {
+        putMedia(e, NO_MEDIA)
         continue
       }
       const known = takenCache.get(`${e.path.toLowerCase()}|${e.mtime}`)
       if (known !== undefined) {
-        e.taken = known
+        putMedia(e, known)
         filled = true
       } else need.push(e)
     }
@@ -2284,30 +2374,30 @@ export class PaneView {
     try {
       for (let i = 0; i < need.length && current(); i += 500) {
         const part = need.slice(i, i + 500)
-        let dates: number[] | null
+        let read: MediaProps[] | null
         try {
-          dates = await api.fs.photoDates(
+          read = await api.fs.photoDates(
             part.map((e) => e.path),
             key
           )
         } catch {
-          // not read (no helper, a timeout): no date for now, and nothing remembered — the next listing asks again
-          for (const e of part) e.taken ??= 0
+          // not read (no helper, a timeout): none for now, and nothing remembered — the next listing asks again
+          for (const e of part) if (e.taken === undefined) putMedia(e, NO_MEDIA)
           continue
         }
-        if (!dates || !current()) break
-        const got = new Map<string, number>()
+        if (!read || !current()) break
+        const got = new Map<string, MediaProps>()
         part.forEach((e, k) => {
-          const d = dates[k] ?? 0
-          got.set(e.path.toLowerCase(), d)
-          takenCache.set(`${e.path.toLowerCase()}|${e.mtime}`, d)
+          const m = read[k] ?? NO_MEDIA
+          got.set(e.path.toLowerCase(), m)
+          takenCache.set(`${e.path.toLowerCase()}|${e.mtime}`, m)
           if (takenCache.size > 20_000) takenCache.delete(takenCache.keys().next().value as string)
         })
         // into the entries listed now, by path (a re-list meanwhile replaced the ones asked about)
         for (const e of listOf()) {
           if (e.taken !== undefined) continue
-          const d = got.get(e.path.toLowerCase())
-          if (d !== undefined) e.taken = d
+          const m = got.get(e.path.toLowerCase())
+          if (m !== undefined) putMedia(e, m)
         }
         this.showTaken(t)
       }
@@ -2328,16 +2418,20 @@ export class PaneView {
   private showTaken(t: Tab): void {
     const shown = t === this.tab ? this : this.host.other(this).tab === t ? this.host.other(this) : null
     if (!shown) return
-    if (t.sortKey === 'taken' || t.group === 'taken') {
+    if (MEDIA_KEYS.has(t.sortKey) || t.group === 'taken') {
       shown.invalidateView()
       shown.renderList()
       return
     }
     for (const e of t.search ? t.search.hits : t.entries) {
-      const cell = shown.rowEls.get(e.path)?.querySelector<HTMLElement>('.col-taken')
-      if (!cell) continue
-      const text = shown.cellText('taken', e)
-      if (cell.textContent !== text) cell.textContent = text
+      const row = shown.rowEls.get(e.path)
+      if (!row) continue
+      for (const k of MEDIA_KEYS) {
+        const cell = row.querySelector<HTMLElement>('.col-' + k)
+        if (!cell) continue
+        const text = shown.cellText(k, e)
+        if (cell.textContent !== text) cell.textContent = text
+      }
     }
   }
 
@@ -2499,6 +2593,137 @@ export class PaneView {
     pushUndo({ kind: 'create', path: joinPath(dir, name), isDir: true, label: t('新しいフォルダー: {name}', { name }) })
     await this.editNew(dir, name)
   }
+  /**
+   * F2 (0.14): 選択した項目から新しいフォルダー — a new folder made here and what is selected moved into it (conflicts
+   * cannot happen: it is empty), then its name edited in its row. Undone in two steps: the move, then the folder.
+   */
+  async newFolderWithSelection(): Promise<void> {
+    if (this.isHome || this.readOnly()) return
+    const paths = this.selectedPaths
+    if (!paths.length) return void infoToast(t('フォルダーにまとめる項目を選んでください'), 2500)
+    const tab = this.tab
+    const dir = tab.path
+    const name = await this.makeFree(dir, t('新しいフォルダー'), '', (p) => api.fs.mkdir(p))
+    if (!name) return
+    const into = joinPath(dir, name)
+    pushUndo({ kind: 'create', path: into, isDir: true, label: t('新しいフォルダー: {name}', { name }) })
+    await copyOrMove('move', paths, into)
+    if (this.tab === tab && isSamePath(tab.path, dir)) await this.editNew(dir, name)
+  }
+  /**
+   * F3 (0.14): パターンで選択 — the items whose names match (the filter box's rules: `*.jpg`, `ext:raw`, `size:>10MB`,
+   * words), added to what is selected or in its place.
+   */
+  async selectByPattern(): Promise<void> {
+    if (this.isHome) return
+    const q = await prompt(t('パターンで選択（絞り込み欄と同じ書き方。例: *.jpg、ext:raw、size:>10MB）'), this.lastPattern)
+    if (q === null || !q.trim()) return
+    this.lastPattern = q
+    const match = compileFilter(q, Date.now(), labelOf)
+    if (!match) return
+    const t0 = this.tab
+    let n = 0
+    t0.selected.clear()
+    let first = -1
+    this.view.forEach((e, i) => {
+      if (!match(e)) return
+      t0.selected.add(e.path)
+      if (first < 0) first = i
+      n++
+    })
+    if (first >= 0) {
+      t0.cursor = first
+      t0.anchor = first
+      this.scrollIntoView(first)
+    }
+    this.renderList()
+    infoToast(n ? t('{n} 個の項目を選びました', { n }) : t('一致する項目はありません'), 2000)
+  }
+  private lastPattern = ''
+
+  /** F4 (0.14): the selected pictures a quarter turn (a JPEG's orientation tag where it has one: nothing lost);
+   *  Ctrl+Z turns them back */
+  async rotateSelected(cw: boolean): Promise<void> {
+    if (this.readOnly()) return
+    const pics = this.selectedEntries.filter((e) => !e.isDir && ROTATABLE.has(e.ext))
+    if (!pics.length) return void infoToast(t('回転できる画像（JPEG・PNG・BMP・GIF・TIFF）を選んでください'), 3000)
+    const tab = this.tab
+    const dir = tab.path
+    const done: string[] = []
+    const failed: string[] = []
+    for (const e of pics) {
+      try {
+        await api.shell.rotateImage(e.path, cw)
+        done.push(e.path)
+      } catch (err) {
+        failed.push(`${e.name}: ${(err as Error).message}`)
+      }
+    }
+    if (done.length) pushUndo({ kind: 'rotate', paths: done, cw, label: cw ? t('右に回転') : t('左に回転') })
+    if (failed.length) void alert(t('回転できなかった画像があります'), failed.join('\n'))
+    // (the same names: the rows show the new pictures once the list is read again)
+    await this.afterOp(tab, dir, () => this.selectPaths(done))
+  }
+
+  /** F5 (0.14): ブロックの解除 — the internet's mark taken off the selected files (asked first: it is what makes
+   *  Windows warn before a downloaded program runs) */
+  async unblockSelected(): Promise<void> {
+    if (this.readOnly()) return
+    const files = this.selectedEntries.filter((e) => !e.isDir)
+    if (!files.length) return void infoToast(t('ファイルを選んでください'), 2500)
+    const ok = await confirm(
+      t('ブロックの解除'),
+      t('{n} 個のファイルから「インターネットから入手した」印を外しますか？ 外すと、プログラムを開くときの Windows の警告や Office の保護ビューが出なくなります。入手元を信頼できるファイルだけにしてください。', { n: files.length }),
+      t('解除する')
+    )
+    if (!ok) return
+    const r = await api.fs.unblock(files.map((e) => e.path)).catch((err: Error) => {
+      void alert(t('ブロックを解除できませんでした'), err.message)
+      return null
+    })
+    if (!r) return
+    if (r.failed) void alert(t('ブロックを解除できませんでした'), t('{n} 個のファイルは変更できませんでした（使用中か、アクセスが拒否されました）', { n: r.failed }))
+    infoToast(r.unblocked ? t('{n} 個のファイルのブロックを解除しました', { n: r.unblocked }) : t('ブロックされたファイルはありませんでした'), 2500)
+  }
+
+  /** F4 (0.14): 画像を変換 — new JPEG / PNG copies, upright, smaller if asked, beside the originals */
+  async convertSelected(): Promise<void> {
+    if (this.readOnly()) return
+    const pics = this.selectedEntries.filter((e) => !e.isDir && e.cloud !== 1 && isPicture(e.ext))
+    if (!pics.length) return void infoToast(t('変換する画像を選んでください'), 2500)
+    const choice = await convertDialog(pics.length)
+    if (!choice) return
+    const tab = this.tab
+    const dir = tab.path
+    const ext = choice.format === 'png' ? '.png' : '.jpg'
+    const made: string[] = []
+    const failed: string[] = []
+    for (const e of pics) {
+      const folder = parentOf(e.path) ?? dir
+      const base = e.ext ? e.name.slice(0, e.name.length - e.ext.length) : e.name
+      let out: string | null = null
+      for (let n = 1; n < 100 && !out; n++) {
+        const name = n === 1 ? `${base}${ext}` : `${base} (${n})${ext}`
+        const dest = joinPath(folder, name)
+        try {
+          await api.shell.convertImage({ path: e.path, dest, format: choice.format, max: choice.max, quality: choice.quality })
+          out = dest
+        } catch (err) {
+          if (/EEXIST|already exists|既に存在/i.test((err as Error).message)) continue
+          failed.push(`${e.name}: ${(err as Error).message}`)
+          break
+        }
+      }
+      if (out) {
+        made.push(out)
+        const st = await api.fs.stat(out)
+        pushUndo({ kind: 'create', path: out, isDir: false, label: t('変換: {name}', { name: baseName(out) }), made: Date.now(), size: st?.size ?? 0 })
+      }
+    }
+    if (failed.length) void alert(t('変換できなかった画像があります'), failed.join('\n'))
+    if (made.length) infoToast(t('{n} 個の画像を作りました', { n: made.length }))
+    await this.afterOp(tab, dir, () => this.selectPaths(made))
+  }
   /** A new file: a text document, or one of the kinds Windows' 「新規作成」 offers (Word, Excel…, from its template) —
    *  made at once under a free name, then named in its row, as a new folder is. */
   async createFile(type?: NewFileType): Promise<void> {
@@ -2571,7 +2796,7 @@ export class PaneView {
     row.classList.add('editing')
     row.draggable = false
     const nameEl = row.querySelector('.name')
-    if (this.tab.view === 'icons' || this.tab.view === 'large') row.append(input)
+    if (isGridView(this.tab.view)) row.append(input)
     else (nameEl?.parentElement ?? row).append(input)
     const ed = { path: e.path, row, input, done: false }
     this.editing = ed
@@ -2851,9 +3076,32 @@ export class PaneView {
     const tab = this.tab
     const dir = tab.path
     let landed: string[] = []
-    if (!(await pasteInto(dir, (p) => (landed = p)))) return
+    if (!(await pasteInto(dir, (p) => (landed = p), () => this.pasteClipAsFile(dir)))) return
     // what came in is selected, the cursor on the first of it — Explorer's way (it was left where it was: R4)
     await this.afterOp(tab, dir, () => this.selectPaths(landed))
+  }
+  /**
+   * F1 (0.14): a picture or text on the clipboard (a screenshot, a copied passage) pasted as a file of its own — a PNG or
+   * a text file under a free name with the time in it, its name then being edited in its row as a new file's is.
+   * false when there was nothing to make one of (said so).
+   */
+  private async pasteClipAsFile(dir: string): Promise<boolean> {
+    const kind = await api.shell.clipKind().catch(() => null)
+    if (!kind) {
+      infoToast(t('クリップボードに貼り付けられるファイル・画像・テキストがありません'), 2500)
+      return false
+    }
+    const d = new Date()
+    const two = (n: number): string => String(n).padStart(2, '0')
+    const stamp = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`
+    const base = kind === 'image' ? t('貼り付けた画像 {time}', { time: stamp }) : t('貼り付けたテキスト {time}', { time: stamp })
+    const name = await this.makeFree(dir, base, kind === 'image' ? '.png' : '.txt', (p) => api.shell.clipToFile(p, kind))
+    if (!name) return false
+    const path = joinPath(dir, name)
+    const st = await api.fs.stat(path)
+    pushUndo({ kind: 'create', path, isDir: false, label: t('貼り付け: {name}', { name }), made: Date.now(), size: st?.size ?? 0 })
+    await this.editNew(dir, name)
+    return false // (selected and being named already: nothing more for paste() to do)
   }
   /** These items selected (the ones in the list), the cursor on the first and in sight. */
   selectPaths(paths: string[]): void {
@@ -3047,7 +3295,7 @@ export class PaneView {
       // (held down: once — the viewer opened and closed over and over, a toggle flipped back and forth)
       const held = isHeld(e)
       if (ctrl) return held || t.cursor < 0 ? undefined : this.toggle(t.cursor)
-      if (this.typeBuf && performance.now() - this.typeAt < 1000) return this.typeAhead(' ')
+      if (this.typeBuf && performance.now() - this.typeAt < settings.tuning.typeAheadMs) return this.typeAhead(' ')
       if (held) return
       if (t.cursor < 0 && n) this.selectOnly(0)
       // クイックルック switched off (設定 → 機能) or moved to another key (設定 → ショートカット): Space selects the
@@ -3121,9 +3369,10 @@ export class PaneView {
     if (ctrl && !altGr) {
       const lk = k.toLowerCase()
       if (e.shiftKey && /^Digit[1-8]$/.test(e.code)) {
-        // Explorer's layout keys (by physical key, so JIS / US layouts agree): 1-2 large, 3 medium, 4-5 list, 6 details
+        // Explorer's layout keys (by physical key, so JIS / US layouts agree): 1 extra large, 2 large, 3 medium, 4-5
+        // list (Explorer's 小アイコン is a list too), 6 details, 7-8 tiles (8 is Explorer's コンテンツ: the nearest here)
         const n = Number(e.code.slice(5))
-        const mode: ViewMode = n <= 2 ? 'large' : n === 3 ? 'icons' : n <= 5 ? 'list' : 'details'
+        const mode: ViewMode = n === 1 ? 'xlarge' : n === 2 ? 'large' : n === 3 ? 'icons' : n <= 5 ? 'list' : n === 6 ? 'details' : 'tiles'
         return handled(), this.setView(mode)
       }
       // Ctrl+D: to the recycle bin, as Delete — Explorer's own key (it was ピン留め here: the user's choice to follow
@@ -3188,7 +3437,7 @@ export class PaneView {
     const v = this.view
     if (!v.length) return
     const now = performance.now()
-    if (now - this.typeAt > 1000) this.typeBuf = ''
+    if (now - this.typeAt > settings.tuning.typeAheadMs) this.typeBuf = ''
     this.typeAt = now
     const buf = this.typeBuf + ch.toLowerCase()
     this.typeBuf = buf
@@ -3470,6 +3719,8 @@ export class PaneView {
         : []),
       { label: t('コピー先…'), icon: G.copy, shortcut: keyLabel('copyTo', ''), action: () => this.host.sendTo(this, 'copy') },
       { label: t('移動先…'), icon: G.cut, shortcut: keyLabel('moveTo', ''), action: () => this.host.sendTo(this, 'move') },
+      // F2: what is selected into a new folder of its own, named there and then
+      { label: t('新しいフォルダーにまとめる'), icon: G.newFolder, shortcut: keyLabel('newFolderSel', ''), action: () => void this.newFolderWithSelection() },
       ...(feature('tray')
         ? [
             {
@@ -3525,6 +3776,16 @@ export class PaneView {
       ...(sel.some((e) => e.isDir) ? [{ label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: keyLabel('size', 'Alt+S'), action: () => this.computeSelectedSizes() }] : []),
       { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), action: () => this.copyPaths(this.selectedPaths.join('\r\n')) },
       ...(one && !one.isDir ? [{ label: t('ハッシュ (SHA-256) を計算'), icon: G.properties, action: () => void this.computeHash(one) }] : []),
+      // F4: pictures turned (a JPEG losslessly, by its orientation tag) or copied as JPEG / PNG
+      ...(sel.length && sel.every((e) => !e.isDir && ROTATABLE.has(e.ext))
+        ? [
+            { label: t('右に回転'), icon: G.rotate, shortcut: keyLabel('rotateRight', ''), action: () => void this.rotateSelected(true) },
+            { label: t('左に回転'), icon: G.rotate, shortcut: keyLabel('rotateLeft', ''), action: () => void this.rotateSelected(false) }
+          ]
+        : []),
+      ...(sel.length && sel.every((e) => !e.isDir && isPicture(e.ext)) ? [{ label: t('画像を変換…'), icon: G.rotate, action: () => void this.convertSelected() }] : []),
+      // F5: the internet's mark off (Explorer has it as a box in the properties)
+      ...(sel.length && sel.every((e) => !e.isDir) ? [{ label: t('ブロックの解除…'), icon: G.unblock, action: () => void this.unblockSelected() }] : []),
       ...(one && one.isDir ? [{ label: t('ターミナルで開く'), icon: G.terminal, action: () => void api.shell.openTerminal(one.path) }] : []),
       ...(one && apps.code ? [{ label: t('{app} で開く', { app: apps.code }), icon: G.code, action: () => openInCode(one.path) }] : []),
       // Windows' share sheet takes files only
@@ -3554,7 +3815,7 @@ export class PaneView {
           shortcut: '›',
           action: () =>
             showMenu(x, y, [
-              ...(['name', 'mtime', 'ext', 'size', 'birthtime', 'taken'] as const).map((k) => ({
+              ...(['name', 'mtime', 'ext', 'size', 'birthtime', 'taken', 'dims', 'duration'] as const).map((k) => ({
                 label: COLUMNS[k].label,
                 checked: tab.sortKey === k,
                 action: () => this.sortBy(k, tab.sortAsc)
@@ -3732,6 +3993,8 @@ export class PaneView {
   private tabEls = new Map<string, HTMLElement>()
   private tabAdd: HTMLElement | null = null
   renderTabs(): void {
+    // (a tab opened next to a pinned one, or dragged in among them, joins the unpinned ones: F7)
+    this.orderPinned()
     const els: HTMLElement[] = []
     const live = new Set<string>()
     this.tabs.forEach((tb, i) => {
@@ -3781,6 +4044,7 @@ export class PaneView {
         this.tabEls.set(tb.id, el)
       }
       tab.classList.toggle('current', i === this.active)
+      tab.classList.toggle('pinned', !!tb.pinned)
       tab.setAttribute('role', 'tab')
       tab.setAttribute('aria-selected', String(i === this.active))
       tab.dataset['i'] = String(i)
@@ -3792,6 +4056,8 @@ export class PaneView {
       const label = found ? found.query : tb.path.length <= 3 ? tb.path.slice(0, 2) : baseName(tb.path)
       const [ico, lbl] = [tab.children[0] as HTMLElement, tab.children[1] as HTMLElement]
       if (lbl.textContent !== label) lbl.textContent = label
+      // (a pinned tab shows its icon only: its name is said, and shown in its tooltip)
+      tab.setAttribute('aria-label', tb.pinned ? t('{name}（固定）', { name: label }) : label)
       // the folder's own icon, as in Explorer (a drive, Downloads' arrow…); the home page has a house
       const key = found ? 'search:' : tb.path.toLowerCase()
       if (ico.dataset['for'] !== key) {
@@ -4156,8 +4422,8 @@ export class PaneView {
     // tooltips where the name may be clipped or the folder matters (grid modes, search hits)
     if (t.search) row.title = e.path
     else if (t.view !== 'details') row.title = e.name
-    if (t.view === 'icons' || t.view === 'large') {
-      // thumbnail grid: the shell icon first; Windows' thumbnail replaces it when there is one
+    if (isGridView(t.view) || t.view === 'tiles') {
+      // thumbnail grid (and tiles): the shell icon first; Windows' thumbnail replaces it when there is one
       const size = GRID_ICON[t.view]
       const thumb = h('div', 'thumb')
       thumb.append(iconEl(e, size.icon))
@@ -4201,7 +4467,12 @@ export class PaneView {
       // OneDrive's state on the picture's corner, as Explorer draws it: after the name it fell on the third line of a
       // long name, which the two-line name cuts off
       this.cloudBadge(thumb, e)
-      row.append(thumb, nm)
+      if (t.view === 'tiles') {
+        // 並べて表示: the name, then the kind and the size beside the picture, as Explorer's tiles (a folder: its kind)
+        const text = h('div', 'tile-text', {}, nm, h('div', 'tile-sub', {}, this.cellText('ext', e)))
+        if (!e.isDir) text.append(h('div', 'tile-sub', {}, this.cellText('size', e)))
+        row.append(thumb, text)
+      } else row.append(thumb, nm)
       return row
     }
     const ic = iconEl(e)

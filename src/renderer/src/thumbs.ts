@@ -1,6 +1,7 @@
 import type { Entry, ThumbResult } from '@shared/types'
 import { api } from './api'
 import { fileUrl } from './format'
+import { tune } from './tune'
 
 // ---------- shell thumbnails (Windows thumbnail cache, via the helper) ----------
 /** key → data URL, '' = no thumbnail for this file (keep the icon), 'fallback' = helper unavailable */
@@ -30,6 +31,8 @@ const wants = new Map<string, Want>()
 /** with the helper at once, per lane: a couple more than it has workers (3–6 for files, 2–4 for folders), so a worker
  *  that finishes finds the next one there rather than waiting for the page to send it */
 const IN_FLIGHT: Record<Lane, number> = { file: 8, folder: 6 }
+/** (高度な設定 → サムネイルを作る作業の数: more workers than 6 get as many more in flight) */
+const inFlight = (lane: Lane): number => (lane === 'file' ? Math.max(IN_FLIGHT.file, tune.thumbWorkers + 2) : IN_FLIGHT.folder)
 const flying: Record<Lane, number> = { file: 0, folder: 0 }
 /** a row built but not ranked yet (its pane ranks its rows once they are all built) */
 const UNRANKED = Number.MAX_SAFE_INTEGER
@@ -93,7 +96,7 @@ let shellPumpQueued = false
 function pumpShell(): void {
   shellPumpQueued = false
   for (const lane of ['file', 'folder'] as const) {
-    while (flying[lane] < IN_FLIGHT[lane]) {
+    while (flying[lane] < inFlight(lane)) {
       let best: Want | null = null
       let bestAt = Infinity
       for (const w of wants.values()) {

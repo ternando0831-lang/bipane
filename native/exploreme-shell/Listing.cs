@@ -28,7 +28,11 @@ namespace ShellHost {
 
     public static HostError ErrorFor(int code, string path) {
       switch (code) {
-        case 2: case 3: case 53: case 67: case 161: case 1203: return new HostError("ENOENT", "not found: " + path);
+        case 2: case 3: case 161: return new HostError("ENOENT", "not found: " + path);
+        // the network path / share was not reached: said as such, not as a path that is not there (B3, 2026-10-09).
+        // 53 also comes at once, from Windows' memory of a server that did not answer a moment ago
+        case 53: case 1203: return new HostError("ENETPATH", "network path not found: " + path);
+        case 67: return new HostError("ENETNAME", "network name not found: " + path);
         case 5: case 1244: case 1326: return new HostError("EACCES", "access denied: " + path);
         case 21: return new HostError("ENOTREADY", "device not ready: " + path);
         case 32: case 33: return new HostError("EBUSY", "in use: " + path); // sharing / lock violation

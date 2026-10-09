@@ -43,6 +43,9 @@
   --row-sel-inactive-tint: rgba(0, 0, 0, 0.09);
   --row-focus: #99d1ff;
   --nav-sel: rgba(0, 0, 0, 0.06);
+  /* (over a background picture: the same colors as see-through tints — over the plain surface they come out the same) */
+  --nav-sel-tint: rgba(0, 0, 0, 0.06);
+  --surface-2-tint: rgba(0, 0, 0, 0.024);
   --flyout: #f9f9f9;
   --menu-line: rgba(0, 0, 0, 0.08);
   --flyout-border: rgba(0, 0, 0, 0.1);
@@ -120,6 +123,9 @@
   --row-sel-inactive-tint: rgba(255, 255, 255, 0.074);
   --row-focus: #6b6b6b;
   --nav-sel: #333333;
+  /* (white over #191919 makes #333333 and #1f1f1f) */
+  --nav-sel-tint: rgba(255, 255, 255, 0.113);
+  --surface-2-tint: rgba(255, 255, 255, 0.024);
   --flyout: #2c2c2c;
   --menu-line: rgba(255, 255, 255, 0.09);
   --flyout-border: rgba(0, 0, 0, 0.4);
@@ -218,6 +224,13 @@ svg {
     transition-duration: 0ms !important;
     animation-duration: 0ms !important;
   }
+}
+/* 高度な設定 → このアプリだけ動きを減らす: the same, whatever Windows says (motion.ts asks for the class too) */
+html.reduce-motion *,
+html.reduce-motion *::before,
+html.reduce-motion *::after {
+  transition-duration: 0ms !important;
+  animation-duration: 0ms !important;
 }
 
 /* ---------- window ---------- */
@@ -720,13 +733,14 @@ body.resizing * {
   /* Explorer's tab: 240 wide whatever the name (measured 300px at 125%), the folder's icon first, the close button
      at the far end. When the strip runs out of room they shrink together, down to 100 (Explorer, measured with 21
      tabs: 125px at 125%) — then the strip scrolls */
-  flex: 0 1 240px;
+  /* (高度な設定 → タブの幅: --tab-max / --tab-min, set by main.ts applyTuning) */
+  flex: 0 1 var(--tab-max, 240px);
   /* the strip sizes itself by its tabs' own widths (it is a scroll box that grows with them): without a width, that
      was the width of their names, so three tabs stayed about 120 px with the room for 240 each, and a new tab jumped
      to its size in one frame instead of widening */
-  width: 240px;
-  min-width: 100px;
-  max-width: 240px;
+  width: var(--tab-max, 240px);
+  min-width: var(--tab-min, 100px);
+  max-width: var(--tab-max, 240px);
   height: 32px;
   padding: 0 6px 0 12px;
   overflow: hidden;
@@ -737,6 +751,18 @@ body.resizing * {
 .tab .tab-icon {
   position: relative;
   flex-shrink: 0;
+}
+/* タブの固定 (F7): the icon alone, at the left, not shrinking with the others; no × (it is not closed by accident) */
+.tab.pinned {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  padding: 0 12px;
+}
+.tab.pinned .tab-label,
+.tab.pinned .tab-close {
+  display: none;
 }
 /* a tab being dragged: where it would land (a line at the edge), and a tab files are held over */
 .tab.drop-before::before,
@@ -1199,7 +1225,12 @@ body.resizing * {
    16px for the header alone (measured in Electron 44; the filter on the inactive pane and the panes' container
    query keep it fixed). Now both panes and the home page show one picture that only a window resize changes */
 html.has-bg .list,
-html.has-bg .home {
+html.has-bg .home,
+html.bg-window #sidebar,
+html.bg-window #preview,
+html.bg-window #splitter,
+html.bg-window .list-header,
+html.bg-window .statusbar {
   background-color: var(--surface);
   background-image:
     linear-gradient(color-mix(in srgb, var(--surface) var(--bg-veil), transparent), color-mix(in srgb, var(--surface) var(--bg-veil), transparent)),
@@ -1213,6 +1244,36 @@ html.has-bg .home {
   --row-sel: var(--row-sel-tint);
   --row-sel-hover: var(--row-sel-hover-tint);
   --row-sel-inactive: var(--row-sel-inactive-tint);
+}
+/* 背景の範囲「窓全体」(the default since 0.14, the user's request 2026-10-09): the frame — title bar, command bar, tab
+   strips, address rows — shows the same picture through a veil of the frame's color (Mica's fallback), so it still
+   reads as the frame against the lists' white (dark: #202020 against #191919). Dark's Mica gives way to the picture.
+   The lists, the navigation, the preview and the status bars paint it under their own veil (above): one picture, fixed
+   to the window, that only a resize moves */
+/* (:root as well: light's own `:root[data-theme='light'] body` painted the frame plain over it — found by the e2e check) */
+html:root.bg-window body {
+  background-color: var(--mica-solid);
+  background-image:
+    linear-gradient(
+      color-mix(in srgb, var(--mica-solid) var(--bg-veil-frame, var(--bg-veil)), transparent),
+      color-mix(in srgb, var(--mica-solid) var(--bg-veil-frame, var(--bg-veil)), transparent)
+    ),
+    var(--bg-image);
+  background-size: auto, var(--bg-size);
+  background-repeat: no-repeat, var(--bg-repeat);
+  background-position: center, var(--bg-position);
+  background-attachment: scroll, fixed;
+}
+html.bg-window #splitter:hover,
+html.bg-window body.resizing #splitter {
+  background: var(--accent-soft);
+}
+/* the navigation's current place and the preview's boxes as tints too (dark's were plates: #333333, #1f1f1f) */
+html.bg-window #sidebar {
+  --nav-sel: var(--nav-sel-tint);
+}
+html.bg-window #preview {
+  --surface-2: var(--surface-2-tint);
 }
 .list.drop-here {
   box-shadow: inset 0 0 0 2px var(--accent-soft);
@@ -1681,6 +1742,18 @@ html.has-bg .home {
   width: 26px;
   height: 26px;
 }
+.list.mode-xlarge .thumb.link::after {
+  left: calc(50% - 129px);
+  bottom: calc(50% - 129px);
+  width: 56px;
+  height: 56px;
+}
+.list.mode-tiles .thumb.link::after {
+  left: calc(50% - 25px);
+  bottom: calc(50% - 25px);
+  width: 17px;
+  height: 17px;
+}
 /* 仮置き: the tray's mark, after the name (on the picture's corner in the icon views) */
 .parked {
   display: inline-grid;
@@ -1749,10 +1822,13 @@ html.has-bg .home {
 }
 
 /* view modes. Cell sizes must match CELL in pane.ts:
-   details 30 pitch / 26 row, list 26 / 24, icons 112 / 108 (min width 112), large 172 / 168 (min width 156). */
+   details 30 pitch / 26 row, list 26 / 24, icons 112 / 108 (min width 112), large 172 / 168 (min width 156),
+   xlarge 312 / 308 (min width 280), tiles 64 / 60 (min width 260). */
 .list.mode-list .row,
 .list.mode-icons .row,
-.list.mode-large .row {
+.list.mode-large .row,
+.list.mode-xlarge .row,
+.list.mode-tiles .row {
   right: auto;
 }
 .list.mode-details .row {
@@ -1765,7 +1841,8 @@ html.has-bg .home {
   top: 1px;
 }
 .list.mode-icons .row,
-.list.mode-large .row {
+.list.mode-large .row,
+.list.mode-xlarge .row {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1777,6 +1854,35 @@ html.has-bg .home {
 }
 .list.mode-large .row {
   height: 168px;
+}
+.list.mode-xlarge .row {
+  height: 308px;
+}
+/* 並べて表示: the picture on the left, the name and two grey lines (kind, size) beside it */
+.list.mode-tiles .row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  top: 2px;
+  height: 60px;
+  padding: 0 8px 0 6px;
+  border-radius: 4px;
+}
+.tile-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+  line-height: 1.3;
+}
+.tile-text .name,
+.tile-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tile-sub {
+  color: var(--ink-3);
 }
 .thumb {
   position: relative; /* (the marks on its corners) */
@@ -1795,13 +1901,26 @@ html.has-bg .home {
   width: 144px;
   height: 116px;
 }
-.list.mode-icons .thumb .icon {
+.list.mode-xlarge .thumb {
+  width: 256px;
+  height: 256px;
+}
+.list.mode-tiles .thumb {
+  width: 48px;
+  height: 48px;
+}
+.list.mode-icons .thumb .icon,
+.list.mode-tiles .thumb .icon {
   width: 48px;
   height: 48px;
 }
 .list.mode-large .thumb .icon {
   width: 96px;
   height: 96px;
+}
+.list.mode-xlarge .thumb .icon {
+  width: 256px;
+  height: 256px;
 }
 .thumb-img {
   max-width: 100%;
@@ -1829,13 +1948,22 @@ html.has-bg .home {
   border-width: 0 7px;
   border-image-width: 0 7px;
 }
+.list.mode-tiles .thumb-img.film {
+  border-width: 0 5px;
+  border-image-width: 0 5px;
+}
+.list.mode-xlarge .thumb-img.film {
+  border-width: 0 14px;
+  border-image-width: 0 14px;
+}
 /* a folder's picture (Windows 11: the folder with a look at what is inside) is a shape of its own: no frame, and the
    icon's size, as Explorer draws it (folders with a picture and without one line up) */
 .thumb-img.dir {
   border-radius: 0;
   box-shadow: none;
 }
-.list.mode-icons .thumb-img.dir {
+.list.mode-icons .thumb-img.dir,
+.list.mode-tiles .thumb-img.dir {
   width: 48px;
   height: 48px;
 }
@@ -1843,8 +1971,13 @@ html.has-bg .home {
   width: 96px;
   height: 96px;
 }
+.list.mode-xlarge .thumb-img.dir {
+  width: 256px;
+  height: 256px;
+}
 .list.mode-icons .row .name,
-.list.mode-large .row .name {
+.list.mode-large .row .name,
+.list.mode-xlarge .row .name {
   width: 100%;
   line-height: 1.3;
   text-align: center;
@@ -1860,7 +1993,8 @@ html.has-bg .home {
   z-index: 3;
 }
 .list.mode-icons:focus .row.cursor .name,
-.list.mode-large:focus .row.cursor .name {
+.list.mode-large:focus .row.cursor .name,
+.list.mode-xlarge:focus .row.cursor .name {
   display: block;
   overflow: visible;
   position: relative;
@@ -1872,7 +2006,8 @@ html.has-bg .home {
 /* over a background picture: the list's own layers under the row's tint (the picture is fixed to the window, so the
    name's piece of it is the list's) */
 html.has-bg .list.mode-icons:focus .row.cursor .name,
-html.has-bg .list.mode-large:focus .row.cursor .name {
+html.has-bg .list.mode-large:focus .row.cursor .name,
+html.has-bg .list.mode-xlarge:focus .row.cursor .name {
   background-color: var(--surface);
   background-image:
     linear-gradient(var(--row-bg), var(--row-bg)),
@@ -1884,7 +2019,8 @@ html.has-bg .list.mode-large:focus .row.cursor .name {
   background-attachment: scroll, scroll, fixed;
 }
 .list.mode-icons .row.editing .rename-input,
-.list.mode-large .row.editing .rename-input {
+.list.mode-large .row.editing .rename-input,
+.list.mode-xlarge .row.editing .rename-input {
   width: calc(100% - 8px);
   margin: 2px 4px 0;
   text-align: center;
@@ -2338,6 +2474,63 @@ html.has-bg .list.mode-large:focus .row.cursor .name {
 }
 .dialog.wide {
   width: min(640px, 94vw);
+}
+/* 中身が同じファイル (F6): the groups in a list that scrolls, each file a row with its box, folder and date */
+.dialog.dupes {
+  width: min(860px, 94vw);
+}
+.dp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.dp-head > span:first-child {
+  margin-right: auto;
+  color: var(--ink-2);
+}
+.dp-count {
+  color: var(--ink-3);
+  min-width: 120px;
+  text-align: right;
+}
+.dp-list {
+  max-height: min(52vh, 520px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.dp-group + .dp-group {
+  border-top: 1px solid var(--line);
+}
+.dp-group-head {
+  padding: 6px 10px 2px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.dp-row {
+  display: grid;
+  grid-template-columns: auto minmax(120px, 1fr) minmax(80px, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 10px;
+}
+.dp-row:hover {
+  background: var(--hover);
+}
+.dp-row input {
+  accent-color: var(--accent-fill);
+}
+.dp-name,
+.dp-dir {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dp-dir,
+.dp-date {
+  color: var(--ink-3);
 }
 .dialog-buttons {
   display: flex;
@@ -4050,7 +4243,8 @@ html.has-bg .list.mode-large:focus .row.cursor .name {
   transform: translateY(-1px) rotate(-45deg);
 }
 .row[data-mode='icons'] .chk,
-.row[data-mode='large'] .chk {
+.row[data-mode='large'] .chk,
+.row[data-mode='xlarge'] .chk {
   position: absolute;
   top: 6px;
   left: 6px;
@@ -4159,8 +4353,15 @@ html.has-bg .list.mode-large:focus .row.cursor .name {
   /* 背景の画像: none here (the theme's colors are the point of the mode) */
   html.has-bg .list,
   html.has-bg .home,
+  html:root.bg-window body,
+  html.bg-window #sidebar,
+  html.bg-window #preview,
+  html.bg-window #splitter,
+  html.bg-window .list-header,
+  html.bg-window .statusbar,
   html.has-bg .list.mode-icons:focus .row.cursor .name,
-  html.has-bg .list.mode-large:focus .row.cursor .name {
+  html.has-bg .list.mode-large:focus .row.cursor .name,
+  html.has-bg .list.mode-xlarge:focus .row.cursor .name {
     background-image: none;
   }
   /* a カラーラベル is its color: keep it (with a ring in the text color so it shows on any background) */

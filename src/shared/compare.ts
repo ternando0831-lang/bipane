@@ -5,10 +5,16 @@ import type { Entry } from './types'
 
 /** FAT keeps modified times to 2 seconds (a copy there rounds them): times closer than this are the same time. */
 export const MTIME_SLACK_MS = 2000
+/** in force (高度な設定 → フォルダーの比較: 0–10 s). Each process sets its own: the page (main.ts) and the main process
+ *  (index.ts, for 新しい方だけ上書き) */
+let slack = MTIME_SLACK_MS
+export function setTimeSlack(ms: number): void {
+  if (Number.isFinite(ms) && ms >= 0) slack = ms
+}
 
-/** 1: `a` is the newer time, -1: `b` is, 0: the same within MTIME_SLACK_MS. */
+/** 1: `a` is the newer time, -1: `b` is, 0: the same within the slack (2 s unless set). */
 export function timeOrder(a: number, b: number): -1 | 0 | 1 {
-  return a > b + MTIME_SLACK_MS ? 1 : b > a + MTIME_SLACK_MS ? -1 : 0
+  return a > b + slack ? 1 : b > a + slack ? -1 : 0
 }
 
 /**

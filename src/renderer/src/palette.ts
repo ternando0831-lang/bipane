@@ -22,6 +22,8 @@ export interface PaletteItem {
   /** more words it answers to */
   keywords?: string[]
   disabled?: boolean
+  /** ranked up by this much (よく使うフォルダー: how much the folder is used — F8) */
+  boost?: number
   run(): void
 }
 
@@ -90,7 +92,8 @@ export function isPaletteOpen(): boolean {
   return !!current
 }
 
-export function openPalette(src: PaletteSource, initial = ''): void {
+/** `placeholder`: what the box says when empty (the folder jump's own words) */
+export function openPalette(src: PaletteSource, initial = '', placeholder?: string): void {
   current?.close()
   closeMenu() // an open menu would go on taking the arrows and Enter
   const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -98,7 +101,7 @@ export function openPalette(src: PaletteSource, initial = ''): void {
   const box = el('div', 'pal flyout')
   const input = el('input', 'pal-input')
   input.spellcheck = false
-  input.placeholder = t('コマンド・タブ・フォルダーを検索（パスを入力して移動）')
+  input.placeholder = placeholder ?? t('コマンド・タブ・フォルダーを検索（パスを入力して移動）')
   input.value = initial
   const list = el('div', 'pal-list')
   list.setAttribute('role', 'listbox')
@@ -129,11 +132,11 @@ export function openPalette(src: PaletteSource, initial = ''): void {
       }
       if (best >= 0) scored.push({ it, s: best })
     })
-    const rank = (id: string): number => {
-      const r = mru.indexOf(id)
-      return r < 0 ? 0 : 60 - r
+    const rank = (it: PaletteItem): number => {
+      const r = mru.indexOf(it.id)
+      return (r < 0 ? 0 : 60 - r) + (it.boost ?? 0)
     }
-    scored.sort((a, b) => b.s + rank(b.it.id) - (a.s + rank(a.it.id)))
+    scored.sort((a, b) => b.s + rank(b.it) - (a.s + rank(a.it)))
     shown = scored.slice(0, SHOW_MAX).map((x) => x.it)
     const p = src.pathItem(input.value.trim())
     if (p) shown.unshift(p)

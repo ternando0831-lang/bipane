@@ -3,6 +3,7 @@ import { t } from '@shared/i18n'
 import { timeOrder } from '@shared/compare'
 import { formatDate, formatSize } from './format'
 import { closeMenu } from './menu'
+import { tune } from './tune'
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag)
@@ -339,7 +340,7 @@ export async function conflict(items: Array<string | ConflictInfo>, destDir: str
 }
 
 /** Short non-modal notice (no progress bar), e.g. 「元に戻しました」. */
-export function infoToast(message: string, ms = 1800): void {
+export function infoToast(message: string, ms = tune.doneToastS * 1000): void {
   const root = el('div', 'toast acrylic info')
   root.append(el('div', 'toast-label', message))
   document.getElementById('toasts')!.prepend(root) // (the stack is column-reverse: first = drawn last, at the bottom)
@@ -373,7 +374,7 @@ export function actionToast(message: string, actionLabel: string, onAction: () =
  * while the pointer is on it — reaching for the button must not race the timer.
  */
 let undoOffer: { root: HTMLElement; timer: number } | null = null
-export function undoToast(message: string, onUndo: () => void, ms = 8000): void {
+export function undoToast(message: string, onUndo: () => void, ms = tune.undoToastS * 1000): void {
   dismissUndoToast()
   for (const done of document.querySelectorAll('#toasts > .toast.done')) done.remove()
   const root = el('div', 'toast acrylic undo')
@@ -458,6 +459,12 @@ export class ProgressToast {
     this.label.textContent = text
     this.sub.textContent = current
   }
+  /** A count or a phase in words instead of "n / total", with the bar at `frac` (0–1; undefined: left as it is) */
+  status(label: string, sub = '', frac?: number): void {
+    if (frac !== undefined) this.bar.style.width = Math.min(100, Math.round(frac * 1000) / 10) + '%'
+    this.label.textContent = label
+    this.sub.textContent = sub
+  }
   finish(message: string, isError = false): void {
     this.root.removeAttribute('aria-busy')
     this.root.classList.add(isError ? 'error' : 'done')
@@ -465,6 +472,6 @@ export class ProgressToast {
     this.label.textContent = message
     this.sub.textContent = ''
     this.root.querySelector('.toast-cancel')?.remove()
-    setTimeout(() => this.root.remove(), isError ? 6000 : 1800)
+    setTimeout(() => this.root.remove(), isError ? Math.max(6000, tune.doneToastS * 1000) : tune.doneToastS * 1000)
   }
 }

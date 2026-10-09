@@ -927,7 +927,17 @@ const watchers = new Map<string, WatchRec>()
 const changeListeners = new Set<(dir: string) => void>()
 let foreground = true
 let poller: NodeJS.Timeout | null = null
-const POLL_MS = 1500
+/** how often a folder is looked at while the window is in the background (高度な設定 → ネットワーク; 1.5 s by default) */
+let pollMs = 1500
+export function setPollInterval(ms: number): void {
+  if (ms === pollMs) return
+  pollMs = ms
+  // (a poller running already takes the new pace)
+  if (poller) {
+    clearInterval(poller)
+    poller = setInterval(poll, pollMs)
+  }
+}
 
 /** Main-side subscribers (e.g. folder-size cache invalidation). */
 export function onDirChanged(fn: (dir: string) => void): void {
@@ -1023,7 +1033,7 @@ export function setWatchForeground(on: boolean): void {
       close(rec)
       void statMtime(rec.dir).then((m) => (rec.mtime = m))
     }
-    if (!hidden) poller = setInterval(poll, POLL_MS)
+    if (!hidden) poller = setInterval(poll, pollMs)
   }
 }
 
@@ -1040,7 +1050,7 @@ export function setWatchHidden(on: boolean): void {
   }
   if (foreground) return // (it came back in front: the watches are open again already)
   for (const rec of watchers.values()) changed(rec)
-  poller ??= setInterval(poll, POLL_MS)
+  poller ??= setInterval(poll, pollMs)
 }
 
 export function watchDir(dir: string, wc: WebContents): void {

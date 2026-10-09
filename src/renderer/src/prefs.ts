@@ -2,6 +2,7 @@
 // spreads them) and are persisted with the rest of its state; the settings window sees a snapshot and sends changes
 // back through the main process (main.ts `applyPrefs`). Pure data here: no DOM, no api.
 import type { LangSetting } from '@shared/i18n'
+import { DEFAULT_SKIP_DIRS, DEFAULT_TUNING, sanitizeSkipDirs, sanitizeTuning, type Tuning } from '@shared/tuning'
 
 export type Theme = 'system' | 'light' | 'dark'
 /** What a launch opens: one home tab per pane (default), the tabs that were open last time, or one folder. */
@@ -12,6 +13,8 @@ export type ExtMode = 'auto' | 'show' | 'hide'
 export type Density = 'normal' | 'compact'
 /** 背景の画像: fill the list (cut to fit), the whole picture in it, at its own size in the middle, or tiled */
 export type BackgroundFit = 'cover' | 'contain' | 'center' | 'tile'
+/** 背景の画像 behind the whole window (the frame too), or behind the lists and the home pages only (before 0.14) */
+export type BackgroundScope = 'window' | 'list'
 /** 'auto': 2.4 MB; 'kb': Explorer's "2,458 KB" */
 export type SizeFormat = 'auto' | 'kb'
 /** 'full': 2026/09/23 6:09; 'relative': 今日 6:09 / 昨日 / 3 日前, then the date */
@@ -80,6 +83,18 @@ export interface Prefs {
   bgImage: string
   bgOpacity: number
   bgFit: BackgroundFit
+  // 高度な設定 → 見た目
+  bgScope: BackgroundScope
+  /** the picture blurred by this many pixels (0: sharp) */
+  bgBlur: number
+  /** how strongly it shows on the frame (title bar, tabs, address rows); 0: as on the lists */
+  bgFrameOpacity: number
+  /** fewer moves in this app whatever Windows says (Windows' 「アニメーション効果」 off does it already) */
+  reduceMotion: boolean
+  /** 高度な設定: the numbers (@shared/tuning) */
+  tuning: Tuning
+  /** folders the walking search never enters (Windows' own are always left out: @shared/tuning FORCED_SKIP_DIRS) */
+  searchSkip: string[]
   // 操作
   /** ask before moving to the recycle bin (deleting for good always asks) */
   /** before sending items to the recycle bin: as Explorer does (its own setting, Windows' default not to ask), always,
@@ -139,6 +154,12 @@ export const DEFAULT_PREFS: Prefs = {
   bgImage: '',
   bgOpacity: 0.2,
   bgFit: 'cover',
+  bgScope: 'window',
+  bgBlur: 0,
+  bgFrameOpacity: 0,
+  reduceMotion: false,
+  tuning: { ...DEFAULT_TUNING },
+  searchSkip: [...DEFAULT_SKIP_DIRS],
   confirmTrash: 'explorer',
   binReplaced: true,
   verifyCopies: false,
@@ -195,6 +216,16 @@ export function sanitizePrefs(raw: unknown): Prefs {
     // (in steps of 5 %, never quite gone: 0 would look like a picture that did not load)
     bgOpacity: typeof s['bgOpacity'] === 'number' && Number.isFinite(s['bgOpacity']) ? Math.round(Math.min(1, Math.max(0.05, s['bgOpacity'])) * 20) / 20 : d.bgOpacity,
     bgFit: oneOf(s['bgFit'], ['cover', 'contain', 'center', 'tile'], d.bgFit),
+    bgScope: oneOf(s['bgScope'], ['window', 'list'], d.bgScope),
+    bgBlur: typeof s['bgBlur'] === 'number' && Number.isFinite(s['bgBlur']) ? Math.round(Math.min(40, Math.max(0, s['bgBlur'])) / 2) * 2 : d.bgBlur,
+    // (0 = as on the lists; otherwise 5–100 % in steps of 5, as 濃さ)
+    bgFrameOpacity:
+      typeof s['bgFrameOpacity'] === 'number' && Number.isFinite(s['bgFrameOpacity']) && s['bgFrameOpacity'] > 0
+        ? Math.round(Math.min(1, Math.max(0.05, s['bgFrameOpacity'])) * 20) / 20
+        : 0,
+    reduceMotion: bool(s['reduceMotion'], d.reduceMotion),
+    tuning: sanitizeTuning(s['tuning']),
+    searchSkip: sanitizeSkipDirs(s['searchSkip']),
     // (an earlier version kept a yes / no: what the user had stays — 2026-10-04, new profiles follow Explorer)
     confirmTrash: s['confirmTrash'] === true ? 'always' : s['confirmTrash'] === false ? 'never' : oneOf(s['confirmTrash'], ['explorer', 'always', 'never'], d.confirmTrash),
     binReplaced: bool(s['binReplaced'], d.binReplaced),

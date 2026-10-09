@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { DirSizeProgress, ExploreApi, OpProgress, OpRequest, SearchBatch, SearchDone, SearchRequest, UpdateState } from '@shared/types'
+import type { DirSizeProgress, DupeProgress, ExploreApi, OpProgress, OpRequest, SearchBatch, SearchDone, SearchRequest, UpdateState } from '@shared/types'
 
 /**
  * ipcRenderer.invoke with Electron's "Error invoking remote method 'fs:trash': Error: " taken off a rejection, so the
@@ -49,6 +49,9 @@ const api: ExploreApi = {
     createFromTemplate: (ext, p) => invoke('fs:createFromTemplate', ext, p),
     photoDates: (ps, key) => invoke('fs:photoDates', ps, key),
     photoDatesCancel: (keys) => invoke('fs:photoDatesCancel', keys),
+    unblock: (ps) => invoke('fs:unblock', ps),
+    findDuplicates: (req) => invoke('fs:findDuplicates', req),
+    onDupesProgress: on<DupeProgress>('dupes:progress'),
     run: (req: OpRequest) => invoke('fs:run', req),
     cancel: (id) => invoke('fs:cancel', id),
     busy: (id, on) => ipcRenderer.send('fs:busy', id, on),
@@ -96,12 +99,17 @@ const api: ExploreApi = {
     copyFiles: (ps, cut) => invoke('shell:copyFiles', ps, cut),
     readFiles: () => invoke('shell:readFiles'),
     clearClipboard: () => invoke('shell:clearClipboard'),
+    clipKind: () => invoke('shell:clipKind'),
+    clipToFile: (p, kind) => invoke('shell:clipToFile', p, kind),
     copyText: (t) => invoke('shell:copyText', t),
     readShortcut: (p) => invoke('shell:readShortcut', p),
     startDrag: (ps) => ipcRenderer.send('shell:startDrag', ps),
     nativeMenu: (req) => invoke('shell:nativeMenu', req),
     canEject: (root) => invoke('shell:canEject', root),
-    eject: (root) => invoke('shell:eject', root)
+    eject: (root) => invoke('shell:eject', root),
+    networkDrive: (req) => invoke('shell:networkDrive', req),
+    rotateImage: (p, cw) => invoke('shell:rotateImage', p, cw),
+    convertImage: (req) => invoke('shell:convertImage', req)
   },
   win: {
     minimize: () => ipcRenderer.send('win:minimize'),
@@ -154,7 +162,9 @@ const api: ExploreApi = {
     checkForUpdates: () => invoke('app:checkForUpdates'),
     onUpdateState: on<UpdateState>('app:updateState'),
     installUpdate: () => ipcRenderer.send('app:installUpdate'),
-    composeFeedback: (req) => invoke('app:composeFeedback', req)
+    composeFeedback: (req) => invoke('app:composeFeedback', req),
+    setTuning: (t) => ipcRenderer.send('app:setTuning', t),
+    setJumpList: (places) => ipcRenderer.send('app:setJumpList', places)
   },
   prefs: {
     publish: (p) => ipcRenderer.send('prefs:publish', p),
@@ -165,7 +175,9 @@ const api: ExploreApi = {
     openWindow: (section) => ipcRenderer.send('prefs:openWindow', section ?? ''),
     onSection: on<string>('prefs:section'),
     pickFolder: () => invoke('prefs:pickFolder'),
-    pickBackground: () => invoke('prefs:pickBackground')
+    pickBackground: () => invoke('prefs:pickBackground'),
+    exportFile: (json) => invoke('prefs:exportFile', json),
+    importFile: () => invoke('prefs:importFile')
   },
   pathsFromFiles: (files) => {
     const out: string[] = []

@@ -273,6 +273,11 @@ export function describeError(err: unknown): string {
       return t('デバイスの準備ができていません')
     case 'ETIMEDOUT':
       return t('応答がありません（ネットワークや外付けドライブを確認してください）')
+    // (the helper's names for Windows' 53 / 1203 and 67: a server not reached is not a missing folder — B3)
+    case 'ENETPATH':
+      return t('ネットワーク上の場所に接続できません（サーバーの電源・ネットワーク・VPN を確認してください）')
+    case 'ENETNAME':
+      return t('ネットワーク上の共有が見つかりません（共有の名前を確認してください）')
     case 'ETRASH':
       return t('ごみ箱に移動できませんでした ({code})', { code: e?.message ?? '' })
     case 'ECANCELED':

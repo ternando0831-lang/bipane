@@ -8,7 +8,7 @@ import { G } from './glyphs'
 import { showMenu, type MenuItem } from './menu'
 import { dropEffectFor } from './pane'
 import { confirm, prompt } from './dialog'
-import { ejectable, ejectDrive, probeEject } from './eject'
+import { driveMenu, probeEject } from './eject'
 import { settings } from './state'
 import type { TrayPanel } from './tray'
 import { LABEL_COLORS, LABEL_HEX, LABEL_NAME, labelCounts, onLabelsChanged, type LabelColor } from './labels'
@@ -196,7 +196,7 @@ export class Sidebar {
     const text = el('side-text')
     text.append(el('side-label', label))
     if (opts.fill !== undefined) {
-      const bar = el('side-bar' + (opts.fill > 0.9 ? ' warn' : ''))
+      const bar = el('side-bar' + (opts.fill > settings.tuning.driveWarn / 100 ? ' warn' : ''))
       const inner = document.createElement('div')
       inner.style.width = Math.round(opts.fill * 100) + '%'
       bar.append(inner)
@@ -227,17 +227,33 @@ export class Sidebar {
       ])
     })
     if (opts.folderDrop) {
+      // files held over a place for a moment: it opens in the active pane, and the drag goes on there (E2, as the tabs
+      // and the list's folders)
+      let spring = 0
+      const stopSpring = (): void => {
+        clearTimeout(spring)
+        spring = 0
+      }
       row.addEventListener('dragover', (e) => {
         if (!e.dataTransfer?.types.includes('Files')) return
         e.preventDefault()
         e.dataTransfer.dropEffect = dropEffectFor(e)
         row.classList.add('drop-target')
+        if (!spring && path !== PC_PATH)
+          spring = window.setTimeout(() => {
+            spring = 0
+            if (row.isConnected && row.classList.contains('drop-target')) this.host.navigate(path, 'active')
+          }, settings.tuning.dragHoverMs)
       })
       row.addEventListener('dragleave', (e) => {
-        if (!row.contains(e.relatedTarget as Node)) row.classList.remove('drop-target')
+        if (!row.contains(e.relatedTarget as Node)) {
+          row.classList.remove('drop-target')
+          stopSpring()
+        }
       })
       row.addEventListener('drop', (e) => {
         e.preventDefault()
+        stopSpring()
         row.classList.remove('drop-target')
         const paths = api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? []))
         if (paths.length) this.host.drop(paths, path, e.ctrlKey)
@@ -423,6 +439,10 @@ export class Sidebar {
     }
   }
 
+  /** the drives read again now (one mapped or let go: Windows does not always say so) */
+  reloadDrives(): void {
+    void this.loadDrives()
+  }
   private async loadDrives(): Promise<void> {
     try {
       this.drives = await api.fs.drives()
@@ -482,7 +502,7 @@ export class Sidebar {
     if (pcOpen) {
       for (const d of this.drives) {
         const label = `${d.label} (${d.path.slice(0, 2)})`
-        const menu: MenuItem[] | undefined = ejectable(d) ? [{ label: t('取り出す'), action: () => void ejectDrive(d.path) }] : undefined
+        const menu: MenuItem[] | undefined = driveMenu(d)
         this.addNode(rows, d.path, label, 1, iconEl(stubEntry(d.path, true, 0, true), 16), menu)
       }
     }

@@ -75,8 +75,8 @@ export const settings: Record<string, Phrase> = {
   書庫のスマート展開: 'Smart extract',
   '書庫の中身が 1 つのフォルダー（または 1 つのファイル）だけなら、書庫と同じ名前のフォルダーを作らずに、そのまま展開します（photos.zip が「photos」の中の「photos」にならない）。同じ名前の項目が既にあるときは、これまでどおりフォルダーの中に展開します':
     'An archive holding a single folder (or a single file) is extracted as that item, with no folder named after the archive around it (photos.zip does not end up as a photos folder inside a photos folder). When an item of that name is there already, it goes into a folder as before',
-  'コピー・移動・削除などの操作を 60 日分記録し、アプリを閉じた後でも一覧から元に戻せます{key}。フォルダーごとに、削除してごみ箱にある項目も一覧できます。オフにすると以後は記録しません（記録した分は残り、オンに戻すと使えます。消すときはオフにする前に履歴の「履歴を消去」で）':
-    'Keeps 60 days of copies, moves, deletes and more, to undo from a list even after the app was closed{key}. Also lists, folder by folder, what was deleted and is still in the Recycle Bin. Off: nothing more is recorded (what was kept stays, for when it is on again; to remove it, use Clear history in the list before turning this off)',
+  'コピー・移動・削除などの操作を {days} 日分記録し、アプリを閉じた後でも一覧から元に戻せます{key}。フォルダーごとに、削除してごみ箱にある項目も一覧できます。オフにすると以後は記録しません（記録した分は残り、オンに戻すと使えます。消すときはオフにする前に履歴の「履歴を消去」で）':
+    'Keeps {days} days of copies, moves, deletes and more, to undo from a list even after the app was closed{key}. Also lists, folder by folder, what was deleted and is still in the Recycle Bin. Off: nothing more is recorded (what was kept stays, for when it is on again; to remove it, use Clear history in the list before turning this off)',
   'コピーや別のドライブへの移動のあと、書き込んだファイルを読み直して元のファイルと比べます（そのぶん時間がかかります）。一致しなかったファイルは失敗として報告し、再試行できます。移動では、一致を確かめてから元のファイルを消します':
     'After a copy, or a move to another drive, each file written is read back and compared with its original (this takes longer). A file that does not match is reported as failed and can be tried again. A move removes the original only once its copy matched',
   シングルクリックで開く: 'Open items with a single click',
@@ -223,7 +223,7 @@ export const settings: Record<string, Phrase> = {
   "並べる": "Tile",
   "合わせ方": "Fit style",
   "背景の画像": "Background picture",
-  "一覧とホームの後ろに、好きな画像を薄く敷きます。選んだ画像はアプリの中に写して使います（元の画像を動かしても消えません）": "Lays a picture of your choice faintly behind the lists and the home page. It is copied into the app (it stays even if you move the original)",
+  "ウィンドウの後ろに、好きな画像を薄く敷きます。選んだ画像はアプリの中に写して使います（元の画像を動かしても消えません）。範囲・ぼかしは「高度な設定」で変えられます": "Lays a picture of your choice faintly behind the window. It is copied into the app (it stays even if you move the original). Where it shows and a blur are in Advanced",
   "共有できませんでした。理由はメインのウィンドウに表示しています": "Couldn't share. The reason is shown in the main window",
   "この版の新しい点": "What's new in this version",
   "更新後に新しい点を表示する": "Show what's new after an update",

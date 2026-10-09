@@ -69,16 +69,25 @@ export function rememberTypeNames(types: Record<string, string> | undefined): vo
 
 export function typeLabel(e: Entry): string {
   if (e.isDir) return e.isLink ? t('リンク') : (typeNames.get('') ?? t('ファイル フォルダー'))
+  // a file without an extension is 「ファイル」, as in Explorer: '' is the folders' key — such a file came out as
+  // 「ファイル フォルダー」 (B1, found in the 2026-10-07 audit)
+  if (!e.ext) return t('ファイル')
   const known = typeNames.get(e.ext)
   if (known) return known
-  if (!e.ext) return t('ファイル')
   return t('{ext} ファイル', { ext: e.ext.slice(1).toUpperCase() })
 }
 
 const collator = new Intl.Collator(['ja', 'en'], { numeric: true, sensitivity: 'base' })
 
 /** Sortable columns of the details view (also the column identifiers for the header). */
-export type SortKey = 'name' | 'ext' | 'size' | 'mtime' | 'birthtime' | 'attrs' | 'taken'
+export type SortKey = 'name' | 'ext' | 'size' | 'mtime' | 'birthtime' | 'attrs' | 'taken' | 'dims' | 'duration'
+
+/** 長さ as Explorer writes it: 00:03:25 (hours always there) */
+export function formatDuration(ms: number): string {
+  const s = Math.round(ms / 1000)
+  const two = (n: number): string => String(n).padStart(2, '0')
+  return `${two(Math.floor(s / 3600))}:${two(Math.floor((s % 3600) / 60))}:${two(s % 60)}`
+}
 
 /** `foldersFirst`: Explorer's way (folders on top whatever the sort); off mixes them (設定 → 一覧の見た目). */
 export function sortEntries(entries: Entry[], key: SortKey, asc: boolean, foldersFirst = true): Entry[] {
@@ -102,11 +111,14 @@ export function sortEntries(entries: Entry[], key: SortKey, asc: boolean, folder
       case 'attrs':
         r = collator.compare(a.attrs, b.attrs)
         break
-      case 'taken': {
+      case 'taken':
+      case 'dims':
+      case 'duration': {
         // not known yet, or none: after those that have one, whichever way the list runs (decided before the
-        // direction is applied — sorting newest first put them all at the top)
-        const at = a.taken || 0
-        const bt = b.taken || 0
+        // direction is applied — sorting newest first put them all at the top). 寸法 by the pixels in all
+        const val = (e: Entry): number => (key === 'taken' ? e.taken || 0 : key === 'dims' ? (e.w || 0) * (e.h || 0) : e.dur || 0)
+        const at = val(a)
+        const bt = val(b)
         if (!at !== !bt) return at ? -1 : 1
         r = at - bt
         break

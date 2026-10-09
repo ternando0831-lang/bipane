@@ -1,3 +1,5 @@
+import { tune } from './tune'
+
 export interface MenuItem {
   label?: string
   shortcut?: string
@@ -70,7 +72,7 @@ function onDocKey(ev: KeyboardEvent): void {
     // typing a name's first letters goes to it, as in Windows' menus (a folder's › list holds hundreds)
     ev.preventDefault()
     const now = performance.now()
-    typed = now - typedAt < 1000 ? typed + ev.key.toLowerCase() : ev.key.toLowerCase()
+    typed = now - typedAt < tune.typeAheadMs ? typed + ev.key.toLowerCase() : ev.key.toLowerCase()
     typedAt = now
     const label = (el: HTMLElement): string => (el.querySelector('.menu-label')?.textContent ?? '').toLowerCase()
     // a new first letter looks from the item after the highlighted one (pressing it again walks through them)
