@@ -15,6 +15,10 @@ export const v014: Record<string, Phrase> = {
   '画像や文章を貼り付けてファイルに、画像の回転と変換、中身が同じファイルを探す、ブロックの解除':
     'Paste a picture or text as a file, rotate and convert pictures, find duplicate files, and unblock downloaded files',
   'PDF のプレビューが表示されなかったのを直しました': 'Fixed the PDF preview, which showed nothing',
+  // (0.14.1)
+  '右端のタブを閉じると、ほかのタブが一瞬右へ跳ねていたのを直しました': 'Closing the tab at the right end no longer makes the other tabs jump right for a moment',
+  'Ctrl+W でタブを閉じたとき、ほかのタブが行って戻らずに寄ります。最後の 1 枚はその場でホームに替わります':
+    'With Ctrl+W, the other tabs close up without going back and forth; the last tab turns into the Home tab where it stands',
 
   // ---- main process ----
   クリップボードに画像がありません: 'There is no picture on the clipboard',
