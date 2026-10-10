@@ -688,7 +688,9 @@ body.resizing * {
 .tabstrip {
   display: flex;
   align-items: flex-end;
-  gap: 2px;
+  /* (no gap: each tab carries the 2 px after it, which a closed tab takes away with it — a gap went at once, and the
+     -2 px margin that made up for it left a closed tab at the right end hanging 2 px past the strip: ◀ ▶ ▾ came up
+     for a moment and every tab jumped 30 px right and back, 2026-10-10) */
   flex: 0 1 auto;
   min-width: 0;
   height: 100%;
@@ -742,6 +744,7 @@ body.resizing * {
   min-width: var(--tab-min, 100px);
   max-width: var(--tab-max, 240px);
   height: 32px;
+  margin-right: 2px;
   padding: 0 6px 0 12px;
   overflow: hidden;
   border-radius: 8px 8px 0 0;
@@ -853,13 +856,17 @@ body.resizing * {
 .tab-add {
   width: 32px;
   height: 28px;
-  margin: 0 0 2px 2px;
+  /* (4 px from the last tab: its own 2 px and the row's gap) */
+  margin: 0 0 2px;
   border-radius: 4px;
   display: grid;
   place-items: center;
   color: var(--ink-2);
   flex-shrink: 0;
   transition: background var(--t-fast);
+}
+.tabbar.overflow .tab-add {
+  margin-left: 2px;
 }
 .tab-add:hover {
   background: var(--hover);
@@ -4303,29 +4310,19 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
 #preview.sliding > * {
   min-width: calc(var(--pv-w) - 1px);
 }
-/* tabs: a new one widens from nothing, a closed one narrows away (pane.ts renderTabs). The flex basis and the width move
-   too: when the tabs share a full strip, a tab's width is its share of it, which only a growing basis widens step by
-   step — by the maximum width alone a new tab reached its share within two frames and then only faded in */
+/* tabs: a new one widens from nothing (pane.ts renderTabs), with the 2 px after it; a closed one fades and narrows
+   away (pane.ts leaveTabs: how far depends on the tabs that stay). The flex basis and the width move too: when the
+   tabs share a full strip, a tab's width is its share of it, which only a growing basis widens step by step — by the
+   maximum width alone a new tab reached its share within two frames and then only faded in */
 @keyframes tab-in {
   from {
     flex-basis: 0;
     width: 0;
     max-width: 0;
     min-width: 0;
+    margin-right: 0;
     padding-left: 0;
     padding-right: 0;
-    opacity: 0;
-  }
-}
-@keyframes tab-out {
-  to {
-    flex-basis: 0;
-    width: 0;
-    max-width: 0;
-    min-width: 0;
-    padding-left: 0;
-    padding-right: 0;
-    margin-right: -2px;
     opacity: 0;
   }
 }
@@ -4333,7 +4330,6 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
   animation: tab-in 260ms var(--ease);
 }
 .tab.tab-leaving {
-  animation: tab-out 220ms var(--ease) forwards;
   pointer-events: none;
 }
 /* the navigation pane's current place: its bar grows in when the place changes (sidebar.ts setCurrent) */

@@ -707,7 +707,8 @@ export class PaneView {
   /** ◀ ▶ ▾ only while the tabs do not fit; each arrow off at its own end. */
   private updateTabOverflow(): void {
     const s = this.tabStrip
-    const over = s.scrollWidth > s.clientWidth + 1
+    // (while closed tabs go, the arrows stay as they are: they came and went as a tab narrowed)
+    const over = this.tabOverflowHeld ? this.tabBar.classList.contains('overflow') : s.scrollWidth > s.clientWidth + 1
     this.tabBar.classList.toggle('overflow', over)
     this.tabPrev.disabled = !over || s.scrollLeft <= 0
     this.tabNext.disabled = !over || s.scrollLeft >= s.scrollWidth - s.clientWidth - 1
@@ -3955,39 +3956,230 @@ export class PaneView {
   }
   /** a tab just opened: its element slides in once (`.tab-new`) */
   private newTabId: string | null = null
-  /** closed tabs still narrowing away: until the last is gone, the others keep their widths */
-  private tabsLeaving = 0
-  /** Keep the tabs on the strip at the widths they have now (not one still widening in, nor one not placed yet). */
-  private holdTabWidths(els: HTMLElement[]): void {
-    for (const el of els) {
-      if (el.style.flex || !el.isConnected || el.classList.contains('tab-new')) continue
-      el.style.flex = `0 0 ${el.getBoundingClientRect().width}px`
+  /** closed tabs still on the strip while they fade and narrow away, each with the animation taking it out */
+  private leavingTabs = new Map<HTMLElement, Animation | null>()
+  /** tabs that stay, on their way to a new width: stopped where they are when the strip changes again */
+  private tabWidthAnims = new Map<HTMLElement, Animation>()
+  /** counts the closes: the next step of an older one does nothing once a newer one has taken over */
+  private tabPlan = 0
+  /** while closed tabs go, ◀ ▶ ▾ stay as they are (for Ctrl+W, as the strip will be: leaveTabs) */
+  private tabOverflowHeld = false
+  /** the widths are let go when the pointer leaves the tab row (releaseTabWidths) */
+  private releaseOnLeave = false
+
+  /**
+   * Closed tabs leave the strip (renderTabs: `gone` are out of `tabEls` already, `live` the tabs that stay, in order).
+   *
+   * A closed tab fades where it stands, and never drifts: sharing a full strip, the tabs left of it widened as it
+   * narrowed and pushed it 50 px right (the user, 2026-10-07). So the tabs that stay hold their widths, and then:
+   * - closed with the mouse (the pointer on the tab row), or several at once: the closed tabs narrow away, the tabs
+   *   right of them close up, and all take their new share once the pointer leaves the row — the next tab's × comes
+   *   under it for the next click, as in a browser
+   * - otherwise (Ctrl+W, the tab's menu): every tab moves one way only. The tabs right of it go straight to their new
+   *   places and widths while it fades, keeping the room the tabs left of it are to take; then they widen into that
+   *   room as it goes. Closing up at their old widths first, the tabs right of it were pushed back right when all
+   *   widened (2026-10-10)
+   */
+  private leaveTabs(live: HTMLElement[], gone: HTMLElement[]): void {
+    for (const el of gone) {
+      // (it is not the current one any more: two tabs looked selected while it narrowed)
+      el.classList.add('tab-leaving')
+      el.classList.remove('current')
+      el.setAttribute('aria-selected', 'false')
     }
+    // the last tab closed (or dragged to the other pane): the home tab taking its place takes it at once — while it
+    // narrowed away, the new one came up at its side and the + jumped 240 px right and slid back
+    if (live.some((el) => !el.isConnected)) {
+      for (const el of gone) el.remove()
+      return
+    }
+    const plan = ++this.tabPlan
+    // what is on the screen now is where everything starts from: a tab still moving stops where it is
+    this.stopTabMotion()
+    if (!motionOk()) {
+      for (const el of [...this.leavingTabs.keys(), ...gone]) el.remove()
+      this.leavingTabs.clear()
+      for (const el of this.tabEls.values()) el.style.flex = ''
+      this.tabOverflowHeld = false
+      this.updateTabOverflow()
+      return
+    }
+    // ◀ ▶ ▾ stay as they are until the closed tabs have gone (stopped halfway, the tabs can stand a pixel past the
+    // strip for a moment: the arrows came up for it, closing again as the others widened)
+    this.tabOverflowHeld = true
+    // (a tab still widening in is left to its own animation)
+    const steady = live.filter((el) => el.isConnected && !el.classList.contains('tab-new'))
+    const from = new Map(steady.map((el) => [el, this.holdTab(el)] as const))
+    const older = this.leavingTabs.size
+    for (const el of gone) this.leavingTabs.set(el, null)
+    if (gone.length === 1 && !older && steady.length === live.length && !this.tabBar.matches(':hover')) {
+      this.closeUpTabs(plan, gone[0], steady, from)
+      return
+    }
+    for (const el of this.leavingTabs.keys()) {
+      const a = this.fadeTab(el, 0, 220)
+      a.finished.then(
+        () => {
+          if (this.leavingTabs.get(el) === a) this.tabGone(el, false)
+        },
+        () => {}
+      )
+    }
+  }
+  /** Ctrl+W and the like (leaveTabs): the tabs right of `g` close up to where they end, then the ones left of it widen. */
+  private closeUpTabs(plan: number, g: HTMLElement, live: HTMLElement[], from: Map<HTMLElement, number>): void {
+    // where they all end: measured with the closed tab out, the widths let go and ◀ ▶ ▾ as they will be (and stay)
+    g.style.display = 'none'
+    for (const el of live) el.style.flex = ''
+    this.tabOverflowHeld = false
+    this.updateTabOverflow()
+    this.tabOverflowHeld = true
+    const to = new Map(live.map((el) => [el, el.getBoundingClientRect().width] as const))
+    for (const el of live) el.style.flex = `0 0 ${from.get(el)}px`
+    g.style.display = ''
+    const left = live.filter((el) => g.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING)
+    const right = live.filter((el) => !left.includes(el))
+    const own = g.getBoundingClientRect().width + (parseFloat(getComputedStyle(g).marginRight) || 0)
+    const room = Math.min(own, Math.max(0, left.reduce((n, el) => n + to.get(el)! - from.get(el)!, 0)))
+    const a = this.fadeTab(g, room, 220)
+    for (const el of right) this.widenTab(el, from.get(el)!, to.get(el)!, 220)
+    const gone = (x: Animation): void => {
+      x.finished.then(
+        () => {
+          if (plan === this.tabPlan) this.tabGone(g, true)
+        },
+        () => {}
+      )
+    }
+    if (room < 0.5) return gone(a)
+    // then, once it is all but gone (95 %: the rest of the curve hardly moves, and waiting for it looked like a halt),
+    // the tabs left of it widen into that room as it narrows away — as much as they widen, it narrows, so the tabs
+    // right of it stay put (but for the last of their own move)
+    setTimeout(() => {
+      if (plan !== this.tabPlan) return
+      const b = this.fadeTab(g, 0, 200)
+      gone(b)
+      const widen = left.map((el) => this.widenTab(el, from.get(el)!, to.get(el)!, 200))
+      // from now, not from the next frame: waiting for it, the closed tab stood still a frame while the tabs right of
+      // it still widened, and they stepped back 1–3 px
+      const now = document.timeline.currentTime
+      if (now !== null) for (const x of [b, ...widen]) if (x) x.startTime = now
+    }, 145)
+  }
+  /**
+   * Fade a closed tab out while its room on the strip (its width and the 2 px after it) goes to `room` px — its
+   * padding with its width, so that it can narrow to nothing.
+   */
+  private fadeTab(el: HTMLElement, room: number, ms: number): Animation {
+    // (on from where the last step left it: cancelled alone, it went back to its full width)
+    const last = this.leavingTabs.get(el)
+    if (last) this.stopAnimation(last)
+    const cs = getComputedStyle(el)
+    const w = el.getBoundingClientRect().width
+    const m = parseFloat(cs.marginRight) || 0
+    const [pl, pr] = [parseFloat(cs.paddingLeft) || 0, parseFloat(cs.paddingRight) || 0]
+    // (its own style from here: nothing grows or shrinks it, no minimum width)
+    el.style.flex = `0 0 ${w}px`
+    el.style.minWidth = '0'
+    el.style.maxWidth = 'none'
+    const toM = Math.min(m, room)
+    const toW = Math.max(0, room - toM)
+    const k = w > 0 ? toW / w : 0
+    const a = el.animate(
+      [
+        { flexBasis: `${w}px`, marginRight: `${m}px`, paddingLeft: `${pl}px`, paddingRight: `${pr}px`, opacity: cs.opacity },
+        { flexBasis: `${toW}px`, marginRight: `${toM}px`, paddingLeft: `${pl * k}px`, paddingRight: `${pr * k}px`, opacity: 0 }
+      ],
+      { duration: ms, easing: EASE, fill: 'forwards' }
+    )
+    this.leavingTabs.set(el, a)
+    return a
+  }
+  /** A tab that stays goes from `from` to `to` px wide, and is held there. */
+  private widenTab(el: HTMLElement, from: number, to: number, ms: number): Animation | null {
+    el.style.flex = `0 0 ${to}px`
+    return this.animateTabWidth(el, from, to, ms)
+  }
+  /** Move a tab's width from `from` to `to` px (over its own style, which it has again after) */
+  private animateTabWidth(el: HTMLElement, from: number, to: number, ms: number): Animation | null {
+    if (Math.abs(to - from) < 0.5) return null
+    const a = el.animate([{ flex: `0 0 ${from}px` }, { flex: `0 0 ${to}px` }], { duration: ms, easing: EASE })
+    this.tabWidthAnims.set(el, a)
+    a.finished.then(
+      () => {
+        if (this.tabWidthAnims.get(el) === a) this.tabWidthAnims.delete(el)
+      },
+      () => {}
+    )
+    return a
+  }
+  /** Hold a tab at the width it has now. */
+  private holdTab(el: HTMLElement): number {
+    const w = el.getBoundingClientRect().width
+    el.style.flex = `0 0 ${w}px`
+    return w
+  }
+  /**
+   * Stop the tabs' widths where they are: what an animation shows now stays as the tab's own style. A width animation
+   * stopped without it ran on to its end and then jumped back to the width held before it (closing again while the
+   * others widened).
+   */
+  private stopTabWidths(): void {
+    for (const a of this.tabWidthAnims.values()) this.stopAnimation(a)
+    this.tabWidthAnims.clear()
+  }
+  /** …and the closed tabs' fading too */
+  private stopTabMotion(): void {
+    this.stopTabWidths()
+    for (const [el, a] of this.leavingTabs) {
+      if (!a) continue
+      this.stopAnimation(a)
+      this.leavingTabs.set(el, null)
+    }
+  }
+  private stopAnimation(a: Animation): void {
+    try {
+      a.commitStyles() // (throws for a tab not drawn: a hidden pane)
+    } catch {
+      /* it stops as it is */
+    }
+    a.cancel()
+  }
+  /** A closed tab has narrowed away: it goes, and once the last one has, the others take their share. */
+  private tabGone(el: HTMLElement, now: boolean): void {
+    this.leavingTabs.get(el)?.cancel()
+    this.leavingTabs.delete(el)
+    el.remove()
+    if (this.leavingTabs.size) return void this.updateTabOverflow()
+    this.tabOverflowHeld = false
+    this.releaseTabWidths(now)
   }
   /**
    * Let them take their share of the strip again, widening from where they are to where they end (measured): toward the
    * 240 px basis they reached their share in two frames. Closed with the mouse, not while it is on the tab row — the
-   * next tab's × stays under it for the next click, as in a browser.
+   * next tab's × stays under it for the next click, as in a browser (`now`: they are at their share already).
    */
-  private releaseTabWidths(): void {
-    if (this.tabBar.matches(':hover')) {
+  private releaseTabWidths(now = false): void {
+    if (!now && this.tabBar.matches(':hover')) {
+      this.updateTabOverflow()
+      if (this.releaseOnLeave) return
+      this.releaseOnLeave = true
       const later = (): void => {
-        if (this.tabsLeaving === 0) this.releaseTabWidths()
+        this.releaseOnLeave = false
+        if (!this.leavingTabs.size) this.releaseTabWidths()
       }
       this.tabBar.addEventListener('pointerleave', later, { once: true })
       return
     }
+    this.stopTabWidths()
     const held = [...this.tabEls.values()].filter((el) => el.style.flex)
-    if (!held.length) return
     const from = held.map((el) => el.getBoundingClientRect().width)
     for (const el of held) el.style.flex = ''
-    const to = held.map((el) => el.getBoundingClientRect().width)
-    if (motionOk())
-      held.forEach((el, i) => {
-        if (Math.abs(to[i] - from[i]) < 0.5) return
-        el.animate([{ flex: `0 0 ${from[i]}px` }, { flex: `0 0 ${to[i]}px` }], { duration: 200, easing: EASE })
-      })
+    // ◀ ▶ ▾ as they will be, before measuring: measured with the arrows still up, the tabs widened to a share 15 px
+    // short of theirs and jumped to it at the end
     this.updateTabOverflow()
+    const to = held.map((el) => el.getBoundingClientRect().width)
+    if (motionOk()) held.forEach((el, i) => this.animateTabWidth(el, from[i], to[i], 200))
   }
   /** tab elements by tab id, kept across renders: moving or rebuilding them would replay the entrance */
   private tabEls = new Map<string, HTMLElement>()
@@ -4067,27 +4259,11 @@ export class PaneView {
       els.push(tab)
     })
     this.newTabId = null
+    // closed tabs fade and narrow away, then go (measured as the strip stands, before anything new is put in it); they
+    // no longer count for the order below
     const closing = [...this.tabEls].filter(([id]) => !live.has(id))
-    // the tabs that stay keep their widths while a closed one narrows away (measured before it starts): sharing a full
-    // strip, they widened as it narrowed, and the ones left of it pushed it — the tab being closed drifted 50 px right
-    // under its neighbour (closing any tab but the first, the user, 2026-10-07). They take their new share once it is gone
-    if (closing.length) {
-      this.holdTabWidths(els)
-      this.tabsLeaving += closing.length
-    }
-    for (const [id, el] of closing) {
-      this.tabEls.delete(id)
-      // a closed tab narrows away (styles.css `tab-out`), then goes; it no longer counts for the order below. It is not
-      // the current one any more: two tabs looked selected while it narrowed
-      el.classList.add('tab-leaving')
-      el.classList.remove('current')
-      el.setAttribute('aria-selected', 'false')
-      setTimeout(() => {
-        el.remove()
-        if (--this.tabsLeaving === 0) this.releaseTabWidths()
-        this.updateTabOverflow()
-      }, 240)
-    }
+    for (const [id] of closing) this.tabEls.delete(id)
+    if (closing.length) this.leaveTabs(els, closing.map(([, el]) => el))
     // put them in order, touching only what is out of place (a moved element would replay its entrance); tabs on
     // their way out stay where they are
     let ref = this.tabStrip.firstElementChild
