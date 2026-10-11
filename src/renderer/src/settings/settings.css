@@ -93,6 +93,39 @@ body:not(.ready) .s-main {
 .s-search input::-webkit-search-cancel-button {
   display: none;
 }
+/* our own × (the built-in one sat on the magnifier): while there is something to clear */
+.s-search input:not(:placeholder-shown) {
+  padding-right: 58px;
+}
+.s-search-clear {
+  position: absolute;
+  right: 32px;
+  top: 6px;
+  width: 22px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  color: var(--ink-2);
+}
+.s-search-clear:hover {
+  background: var(--hover);
+}
+.s-search-clear[hidden] {
+  display: none;
+}
+.s-search-clear svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+/* the categories' focus ring inside them: drawn outside, the list (which scrolls) cut it to two lines */
+.s-nav-items :focus-visible {
+  outline-offset: -2px;
+}
 .s-search svg {
   position: absolute;
   right: 10px;
@@ -208,6 +241,44 @@ body:not(.ready) .s-main {
   padding: 0 20px 12px;
   font-size: 12px;
   color: var(--ink-2);
+}
+/* a wide control on its own line under the text (the description was squeezed beside it) */
+.s-card-wide .s-card-row {
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+.s-card-wide .s-card-text {
+  flex-basis: 100%;
+}
+.s-card-wide .s-card-ctl {
+  flex: 1 1 100%;
+}
+.s-card-wide .s-folder {
+  width: 100%;
+}
+/* usable once something else is set: dimmed, and what makes it usable said under its text */
+.s-card.s-off .s-card-title,
+.s-card.s-off .s-card-desc,
+.s-card.s-off .s-card-ctl {
+  opacity: 0.55;
+}
+.s-card-off-note {
+  font-size: 12px;
+  color: var(--ink-2);
+  margin-top: 2px;
+}
+.s-card-off-note[hidden] {
+  display: none;
+}
+/* what a number out of its range was made */
+.s-num-note {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--ink-2);
+  text-align: right;
+}
+.s-num-note:empty {
+  display: none;
 }
 .s-card-note:empty {
   display: none;
@@ -418,6 +489,15 @@ body:not(.ready) .s-main {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* a key that cannot be given (a letter alone): a line of its own under the row */
+.s-key-hint {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.s-key-hint[hidden] {
+  display: none;
+}
 .s-key-chip.none {
   color: var(--ink-3);
 }
@@ -442,10 +522,17 @@ body:not(.ready) .s-main {
   font: 600 20px/1.3 var(--font-display);
 }
 
-/* ---------- 動き (keyframes: styles.css) ---------- */
-/* a page comes in with a short rise, the category's accent bar grows in, like Windows' Settings */
+/* ---------- 動き (keyframes: styles.css, and this window's own rise) ---------- */
+/* a page comes in with a short rise, the category's accent bar grows in, like Windows' Settings. (The rise is this
+   window's own: styles.css's `rise` became the home page's `home-rise` in 0.13, and the pages came in without it) */
+@keyframes s-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
 .s-page:not([hidden]) {
-  animation: rise 200ms var(--ease);
+  animation: s-rise 200ms var(--ease);
 }
 .s-nav-item.on::before {
   animation: grow-y 250ms var(--ease);
@@ -583,6 +670,8 @@ body:not(.ready) .s-main {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 .s-num-input {
   width: 96px;

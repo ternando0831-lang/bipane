@@ -24,6 +24,8 @@ export interface ViewCtx {
   reveal(path: string): void
   /** The items next to this one (in the list, or in クイックルック's order): what the next arrow key shows. */
   neighbors(): Entry[]
+  /** クイックルック's stage (not the preview pane): a player starts playing, and Tab reaches it */
+  quickLook: boolean
 }
 
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {

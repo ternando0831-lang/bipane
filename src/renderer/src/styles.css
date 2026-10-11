@@ -30,7 +30,8 @@
   --line-2: #d6d6d6;
   --divider: rgba(0, 0, 0, 0.08);
   --hover: rgba(0, 0, 0, 0.04);
-  --press: rgba(0, 0, 0, 0.07);
+  /* (WinUI's: lighter than the hover, as in dark — light had it the other way round) */
+  --press: rgba(0, 0, 0, 0.024);
   --row-hover: #e5f3ff;
   --row-sel: #cce8ff;
   --row-sel-hover: #b8dcff;
@@ -55,6 +56,7 @@
   --dialog-body: #ffffff;
   --button: #fbfbfb;
   --button-hover: #f6f6f6;
+  --button-press: #f5f5f5;
   --button-line: rgba(0, 0, 0, 0.1);
   --scrim: rgba(0, 0, 0, 0.3);
   --danger: #c42b1c;
@@ -135,6 +137,7 @@
   --dialog-body: #2b2b2b;
   --button: #2d2d2d;
   --button-hover: #323232;
+  --button-press: #272727;
   --button-line: rgba(255, 255, 255, 0.07);
   --scrim: rgba(0, 0, 0, 0.45);
   --danger: #ff99a4;
@@ -390,6 +393,17 @@ html.no-mica body {
 .cmd:active:not(:disabled) {
   background: var(--press);
 }
+/* something that is on, under the pointer: its own color with the hover's over it — the hover took its place (比較 on
+   looked off), or nothing changed at all (the title bar's buttons, the status bar's views, the place in the navigation
+   pane) */
+.cmd.on:hover:not(:disabled),
+.tbtn.on:hover {
+  background: linear-gradient(var(--hover), var(--hover)), var(--accent-soft);
+}
+.cmd.on:active:not(:disabled),
+.tbtn.on:active {
+  background: linear-gradient(var(--press), var(--press)), var(--accent-soft);
+}
 .cmd-sep {
   width: 1px;
   height: 20px;
@@ -409,13 +423,18 @@ html.no-mica body {
   min-height: 0;
 }
 /* the navigation pane's width is dragged at its edge (main.ts): an invisible strip over the border */
-#side-grip {
+#side-grip,
+#pv-grip {
   position: relative;
   z-index: 2;
   width: 6px;
   margin: 0 -3px;
   flex-shrink: 0;
   cursor: col-resize;
+}
+/* the preview's width is dragged at its left edge, as Explorer's (it was 340px whatever the screen) */
+#pv-grip[hidden] {
+  display: none;
 }
 #sidebar {
   width: 216px;
@@ -511,6 +530,9 @@ body.resizing * {
 .side-item.current {
   background: var(--nav-sel);
 }
+.side-item.current:hover {
+  background: linear-gradient(var(--hover), var(--hover)), var(--nav-sel);
+}
 .side-item.current::before {
   content: '';
   position: absolute;
@@ -571,6 +593,13 @@ body.resizing * {
 }
 .side-head.drop-target {
   color: var(--accent-text);
+}
+/* folders held over the pinned list (not over one of its items, which takes them in): dropped, they are pinned — the
+   list said nothing while they were held there */
+.side-group.drop-target {
+  border-radius: 6px;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-fill);
 }
 .side-item.missing {
   opacity: 0.45;
@@ -754,6 +783,8 @@ body.resizing * {
 .tab .tab-icon {
   position: relative;
   flex-shrink: 0;
+  /* a folder's icon is an <img>: on the text's baseline it sat about 2px higher than the home and search icons */
+  display: grid;
 }
 /* タブの固定 (F7): the icon alone, at the left, not shrinking with the others; no × (it is not closed by accident) */
 .tab.pinned {
@@ -784,7 +815,10 @@ body.resizing * {
 .tab.drop-after::after {
   right: 0;
 }
-.tab.drop-target {
+.tab.drop-target,
+.tab.current.drop-target {
+  /* (the current tab too: its own background, declared after, hid the mark — and a tab switched to while files were
+     held over it lost the mark there and then) */
   background: var(--accent-soft);
   color: var(--ink);
 }
@@ -817,14 +851,17 @@ body.resizing * {
 #panes:not(.single) .pane.active .pathbar {
   box-shadow: inset 0 -2px 0 var(--accent-fill);
 }
+/* (the status bar with them: it stayed bright under a dimmed list — a step in the one picture behind them) */
 #panes:not(.single) .pane:not(.active) .list,
 #panes:not(.single) .pane:not(.active) .list-header,
-#panes:not(.single) .pane:not(.active) .home {
+#panes:not(.single) .pane:not(.active) .home,
+#panes:not(.single) .pane:not(.active) .statusbar {
   filter: brightness(0.94) saturate(0.9);
 }
 :root[data-theme='dark'] #panes:not(.single) .pane:not(.active) .list,
 :root[data-theme='dark'] #panes:not(.single) .pane:not(.active) .list-header,
-:root[data-theme='dark'] #panes:not(.single) .pane:not(.active) .home {
+:root[data-theme='dark'] #panes:not(.single) .pane:not(.active) .home,
+:root[data-theme='dark'] #panes:not(.single) .pane:not(.active) .statusbar {
   filter: brightness(0.86);
 }
 .tab-label {
@@ -882,9 +919,11 @@ body.resizing * {
   flex-shrink: 0;
   background: var(--chrome-layer);
   /* never over the other pane or the preview: in a narrow pane the row ran 120px into the neighbour, and a click on
-     this pane's search button pressed the other pane's 上へ */
+     this pane's search button pressed the other pane's 上へ. Sideways only: `overflow: hidden` cut off the address
+     bar's list of suggestions too, which hangs below the row — from 0.5.0 on only its top 2px showed */
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: visible;
 }
 /* a narrow pane (two panes and the preview on a small screen, the splitter pulled aside): smaller buttons, and the two
    boxes give way further before anything is cut */
@@ -898,6 +937,26 @@ body.resizing * {
   .address,
   .filterwrap {
     min-width: 60px;
+  }
+}
+/* a very narrow pane (a window on half the screen with two panes and the preview): the tabs and the address stay in
+   sight — ◀ ▶ go (▾ and the wheel still reach every tab; they took the whole row, and no tab showed), and so do 進む and
+   最新の情報に更新 (Alt+→ and F5 still work); the search box gives up its width until it is typed in */
+@container pane (max-width: 320px) {
+  .tabbar.overflow .tab-scroll,
+  .tool[data-tool='forward'],
+  .tool[data-tool='refresh'] {
+    display: none;
+  }
+  .address {
+    min-width: 48px;
+  }
+  .filterwrap {
+    flex-basis: 36px;
+    min-width: 36px;
+  }
+  .filterwrap:focus-within {
+    flex-basis: 140px;
   }
 }
 .tools {
@@ -954,6 +1013,16 @@ body.resizing * {
   color: var(--ink);
   flex-shrink: 0;
   transition: background var(--t-fast);
+}
+/* a crumb and a › are buttons: the arrow, as over Explorer's (the box's text cursor showed over them) */
+.crumb,
+.crumb-sep {
+  cursor: default;
+}
+/* measuring whether the crumbs fit (pane.ts renderPath): the current folder at its full width — shrinking, it hid the
+   overflow, and the upper levels stayed while the current folder's name was cut */
+.crumbs.measuring .crumb.last {
+  flex-shrink: 0;
 }
 .crumb:hover {
   background: var(--hover);
@@ -1131,8 +1200,10 @@ body.resizing * {
   border-radius: 50%;
   background: var(--accent-fill);
 }
+/* the home page searches nothing: the box is out of sight but keeps its room — gone, the address took its width, and the
+   crumbs moved and were cut elsewhere at every switch between the home page and a folder */
 .pane.on-home .filterwrap {
-  display: none;
+  visibility: hidden;
 }
 
 /* ---------- file list ---------- */
@@ -1181,23 +1252,24 @@ body.resizing * {
   position: absolute;
   left: 50%;
   top: 2px;
-  width: 8px;
-  height: 5px;
-  margin-left: -4px;
+  width: 10px;
+  height: 6px;
+  margin-left: -5px;
   display: none;
 }
 .list-header .col.sorted .sort-ind {
   display: block;
 }
+/* a thin chevron as Explorer's (it was a filled triangle) */
 .sort-ind::before {
   content: '';
   position: absolute;
   inset: 0;
   background: var(--ink-3);
-  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+  clip-path: polygon(50% 0, 100% 80%, 88% 100%, 50% 33%, 12% 100%, 0 80%);
 }
 .list-header .col.sorted.desc .sort-ind::before {
-  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  clip-path: polygon(50% 100%, 100% 20%, 88% 0, 50% 67%, 12% 0, 0 20%);
 }
 /* column edge: a hairline, and the drag handle on it */
 .col-grip {
@@ -1387,7 +1459,11 @@ html.bg-window #preview {
   color: var(--ink-3);
   font-style: italic;
 }
-/* the conflict dialog: each name with the incoming item and the one already there */
+/* the conflict dialog: each name with the incoming item and the one already there. Taller than a plain list: a row is
+   three lines, and 160px showed two and a half of up to eight */
+.dialog-list.conflict-list {
+  max-height: min(340px, 45vh);
+}
 .conflict-list .conflict-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1669,11 +1745,9 @@ html.bg-window #preview {
   text-overflow: ellipsis;
   flex-shrink: 1;
 }
-.row .col-ext,
-.row .col-size,
-.row .col-mtime,
-.row .col-birthtime,
-.row .col-attrs {
+/* every column but the name: the quieter ink and figures of one width (撮影日時・寸法・長さ, added in 0.14, were left in the
+   body's color, their digits wobbling from row to row) */
+.row .col:not(.col-name) {
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
@@ -1695,10 +1769,7 @@ html.bg-window #preview {
 .pane:not(.active) .row.selected {
   --row-bg: var(--row-sel-inactive);
 }
-.row.selected .col-ext,
-.row.selected .col-size,
-.row.selected .col-mtime,
-.row.selected .col-birthtime {
+.row.selected .col:not(.col-name) {
   color: var(--ink-2);
 }
 /* keyboard cursor: a thin frame (Explorer's focus rectangle) — only in the active pane */
@@ -1798,7 +1869,8 @@ html.bg-window #preview {
 .row .col-attrs {
   letter-spacing: 0.08em;
 }
-.row .col-size.dim {
+.row .col-size.dim,
+.row.selected .col-size.dim {
   color: var(--ink-4);
 }
 /* in-place rename (F2) */
@@ -1818,6 +1890,28 @@ html.bg-window #preview {
   border-radius: 3px;
   outline: none;
   user-select: text;
+}
+/* the balloon under the name being edited when a character a name cannot have was typed (Explorer's): the row over the
+   rows after it, which were drawn on top */
+.row.editing {
+  z-index: 5;
+}
+.rename-tip {
+  position: absolute;
+  z-index: 30;
+  left: 28px;
+  top: calc(100% + 2px);
+  max-width: 360px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--ink);
+  background: var(--flyout);
+  border: 1px solid var(--flyout-border);
+  box-shadow: var(--flyout-shadow);
+  pointer-events: none;
+  animation: fade var(--t) var(--ease);
 }
 /* rubber-band selection rectangle (drag on empty space) */
 .marquee {
@@ -1992,7 +2086,7 @@ html.bg-window #preview {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 /* the focused item shows its whole name, opening over the items below (Explorer): cut at two lines, names that differ
    only at the end ("…_v2", "…_v3") looked the same */
@@ -2125,6 +2219,10 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* the count first, whole: on a narrow pane every part shrank alike, and "16 個の項目" read "1…" */
+.sb-text span:first-child {
+  flex-shrink: 0;
+}
 .sb-views {
   display: flex;
   gap: 2px;
@@ -2144,9 +2242,22 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
 .sb-view:hover {
   background: var(--hover);
 }
+.sb-view:active {
+  background: var(--press);
+}
 .sb-view.on {
   background: var(--nav-sel);
   color: var(--ink);
+}
+.sb-view.on:hover {
+  background: linear-gradient(var(--hover), var(--hover)), var(--nav-sel);
+}
+/* over a background picture: the selection's see-through tint, not a gray plate on the picture */
+html.has-bg .sb-view.on {
+  background: var(--nav-sel-tint);
+}
+html.has-bg .sb-view.on:hover {
+  background: linear-gradient(var(--hover), var(--hover)), var(--nav-sel-tint);
 }
 
 /* ---------- home page ---------- */
@@ -2189,6 +2300,10 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
   background: var(--surface-2);
   box-shadow: 0 0 0 1px var(--line);
   color: var(--ink-2);
+}
+/* over a background picture: a tint as the other boxes there are (it was a plate on the picture) */
+html.has-bg .hlast {
+  background: var(--surface-2-tint);
 }
 .hlast > svg {
   flex: none;
@@ -2397,7 +2512,13 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* (it gives way first when the menu runs out of width: a long parent folder in ▾'s list left the tab's own name a few
+   characters) */
 .menu-shortcut {
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--ink-3);
   font-size: 11px;
   white-space: nowrap;
@@ -2405,6 +2526,21 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
 }
 .menu-item.disabled .menu-shortcut {
   color: var(--ink-5);
+}
+/* a submenu's ›, and the item whose submenu is open (it stays lit while the pointer is in the submenu) */
+.menu-chevron {
+  display: grid;
+  place-items: center;
+  margin-right: -4px;
+  padding-left: 16px;
+  color: var(--ink-3);
+}
+.menu-chevron svg {
+  width: 12px;
+  height: 12px;
+}
+.menu-item.sub-open {
+  background: var(--hover);
 }
 .menu-sep {
   height: 1px;
@@ -2475,7 +2611,7 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
 .dialog-text {
   margin: 0;
   color: var(--ink);
-  word-break: break-all;
+  overflow-wrap: anywhere;
   white-space: pre-line;
   font-size: 13px;
 }
@@ -2486,57 +2622,57 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
 .dialog.dupes {
   width: min(860px, 94vw);
 }
-.dp-head {
+.dup-head {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
   margin-bottom: 10px;
 }
-.dp-head > span:first-child {
+.dup-head > span:first-child {
   margin-right: auto;
   color: var(--ink-2);
 }
-.dp-count {
+.dup-count {
   color: var(--ink-3);
   min-width: 120px;
   text-align: right;
 }
-.dp-list {
+.dup-list {
   max-height: min(52vh, 520px);
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: 4px;
 }
-.dp-group + .dp-group {
+.dup-group + .dup-group {
   border-top: 1px solid var(--line);
 }
-.dp-group-head {
+.dup-group-head {
   padding: 6px 10px 2px;
   font-weight: 600;
   color: var(--ink-2);
 }
-.dp-row {
+.dup-row {
   display: grid;
   grid-template-columns: auto minmax(120px, 1fr) minmax(80px, 1fr) auto;
   align-items: center;
   gap: 10px;
   padding: 3px 10px;
 }
-.dp-row:hover {
+.dup-row:hover {
   background: var(--hover);
 }
-.dp-row input {
+.dup-row input {
   accent-color: var(--accent-fill);
 }
-.dp-name,
-.dp-dir {
+.dup-name,
+.dup-dir {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.dp-dir,
-.dp-date {
+.dup-dir,
+.dup-date {
   color: var(--ink-3);
 }
 .dialog-buttons {
@@ -2654,6 +2790,10 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
   background: var(--field-focus);
   border-bottom: 2px solid var(--accent-fill);
 }
+/* what was typed cannot be used (まとめて名前を変更's regular expression) */
+.input[aria-invalid='true'] {
+  border-bottom: 2px solid var(--danger);
+}
 .btn {
   flex: 1;
   height: 32px;
@@ -2668,8 +2808,15 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
 .btn:hover {
   background: var(--button-hover);
 }
-.btn:active {
-  opacity: 0.8;
+/* pressed as WinUI's buttons are: its own fill and dimmer text (the whole button went see-through, as no other control
+   of the app did) */
+.btn:active:not(:disabled) {
+  background: var(--button-press);
+  color: var(--ink-2);
+}
+.btn.primary:active:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-fill) 80%, var(--surface));
+  color: var(--on-accent, #fff);
 }
 .btn.primary {
   background: var(--accent-fill);
@@ -2689,6 +2836,11 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
 .btn.danger:hover,
 .btn.primary.danger:hover {
   background: color-mix(in srgb, var(--danger-fill) 88%, var(--surface));
+}
+.btn.danger:active:not(:disabled),
+.btn.primary.danger:active:not(:disabled) {
+  background: color-mix(in srgb, var(--danger-fill) 78%, var(--surface));
+  color: var(--on-danger);
 }
 .btn:disabled {
   opacity: 0.45;
@@ -2715,6 +2867,14 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
   background: var(--accent-fill);
   color: var(--on-accent);
   border-color: transparent;
+}
+/* (they answered neither the pointer nor a press) */
+.rn-mode:not(.on):hover {
+  background: var(--button-hover);
+}
+.rn-mode:not(.on):active {
+  background: var(--button-press);
+  color: var(--ink-2);
 }
 .rn-panel[hidden] {
   display: none;
@@ -2874,6 +3034,13 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
   overflow-y: auto;
   scrollbar-width: thin;
 }
+/* a dialog up: the toasts go to the top right, off its buttons (元に戻した in 操作の履歴 lay over its 閉じる in a smaller
+   window) — still above it, where 中止 can be pressed */
+body:has(> .overlay) #toasts {
+  top: 48px;
+  bottom: auto;
+  max-height: calc(100vh - 64px);
+}
 .toast {
   border-radius: 8px;
   padding: 12px 14px;
@@ -2938,6 +3105,20 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
 }
 .toast.done .toast-bar {
   background: var(--ok);
+}
+/* no count to show (a delete): a short bar sweeps across, as Windows' own when it cannot tell how far it is */
+.toast.indeterminate .toast-bar {
+  width: 30%;
+  transition: none;
+  animation: toast-sweep 1.4s linear infinite;
+}
+@keyframes toast-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
 }
 .toast.error .toast-bar {
   background: var(--danger);
@@ -3043,6 +3224,35 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
   box-shadow: 0 0 0 1px var(--divider), 0 4px 12px rgba(0, 0, 0, 0.18);
   animation: fade var(--t) var(--ease);
 }
+/* taking the place of the picture before it (stepping with the arrows): no fading in each time */
+.pv-image.instant {
+  animation: none;
+}
+/* 読み込み中… stands in only while the stage has nothing else */
+.pv-stage > .pv-loading:not(:only-child) {
+  display: none;
+}
+/* several items picked: their count above the details of the one on show */
+.pv-picked {
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-2);
+  font-weight: 600;
+}
+/* a folder's total from before something in it changed, and the link that counts again */
+.pv-stale {
+  color: var(--ink-3);
+}
+.btn-link.pv-recount {
+  margin-top: 0;
+}
+/* クイックルック: a folder's own picture (Windows draws what is in it) */
+.pv-folder-pic {
+  max-width: min(256px, 100%);
+  max-height: 100%;
+  object-fit: contain;
+}
 .pv-media {
   max-width: 100%;
   max-height: 100%;
@@ -3063,7 +3273,8 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
   font: 12px/1.6 var(--mono);
   color: var(--ink-2);
   white-space: pre-wrap;
-  word-break: break-all;
+  /* long words and paths break only where a line has no room left (break-all cut "documenta/tion" anywhere) */
+  overflow-wrap: anywhere;
   user-select: text;
   tab-size: 4;
 }
@@ -3117,7 +3328,7 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
 }
 .pv-v {
   color: var(--ink);
-  word-break: break-all;
+  overflow-wrap: anywhere;
   user-select: text;
 }
 /* Markdown */
@@ -3238,6 +3449,12 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
 #help.open {
   display: grid;
 }
+/* the help, and a dialog that took the keyboard itself (a report that came up): no ring around the whole box — they are
+   given the focus to scroll and to keep keys from what is under them, not as a control (a 2px ring framed them) */
+.help-box:focus-visible,
+.dialog:focus-visible {
+  outline: none;
+}
 .help-box {
   width: min(680px, 92vw);
   max-height: 86vh;
@@ -3288,7 +3505,8 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
 }
 .ql-box {
   position: relative; /* (the tips line sits over the stage) */
-  width: min(1100px, calc(100vw - 96px));
+  /* the window's width less its margin, as its height is (it stopped at 1100px: a photo on a big screen was small) */
+  width: calc(100vw - 96px);
   height: calc(100vh - 96px);
   display: flex;
   flex-direction: column;
@@ -3420,9 +3638,22 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
 .ql-tips.on {
   opacity: 1;
 }
-/* 等倍: a picture is clicked into its own size; then the stage scrolls over it, dragged with the pointer */
-.ql-preview .pv-stage > .pv-image:not(.pv-placeholder) {
+/* 等倍: a picture is clicked into its own size; then the stage scrolls over it, dragged with the pointer (not one shown
+   at its own size already, or bigger: 等倍 would make it smaller) */
+.ql-preview .pv-stage > .pv-image:not(.pv-placeholder):not(.ql-nozoom) {
   cursor: zoom-in;
+}
+/* I: the details folded away, the picture gets the box */
+.ql-box.ql-noinfo .pv-meta {
+  display: none;
+}
+/* 整形 ↔ ソース of a document, in the bar */
+.ql-source {
+  display: flex;
+  align-items: center;
+}
+.ql-source:empty {
+  display: none;
 }
 .ql-preview .pv-stage.ql-zoomed {
   display: flex;
@@ -3619,11 +3850,10 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
   gap: 2px 16px;
   padding: 8px 16px;
 }
-/* クイックルック: a folder is its icon (its items are the preview pane's) */
+/* クイックルック: a folder is its icon (its items are the preview pane's) — drawn again for each step, so no fading in */
 .pv-folder-icon.icon {
   width: 128px;
   height: 128px;
-  animation: fade var(--t) var(--ease);
 }
 
 /* ---------- the viewers for more file types (viewers/*.ts) ---------- */
@@ -3746,6 +3976,11 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
 .pv-sheet thead th {
   top: 0;
   z-index: 2;
+}
+/* the headers stay put over the cells that scroll under them: never see-through (with the background picture over the
+   whole window, the preview's boxes are tints, and the cells' text showed through the row numbers and the letters) */
+html.bg-window #preview .pv-sheet th {
+  background: linear-gradient(var(--surface-2-tint), var(--surface-2-tint)), var(--surface);
 }
 .pv-sheet tbody th {
   left: 0;
@@ -4175,14 +4410,16 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
 .filterwrap.search .filter-input {
   padding-right: 64px;
 }
+/* (a link as the other links are, 履歴を消去・一覧をコピー: the hand, and underlined under the pointer — it was always
+   underlined, with the arrow, and paled under the pointer) */
 .sb-link {
   margin-left: 12px;
   color: var(--accent-text);
-  text-decoration: underline;
   text-underline-offset: 2px;
+  cursor: pointer;
 }
 .sb-link:hover {
-  opacity: 0.8;
+  text-decoration: underline;
 }
 /* OneDrive status after a name (online-only / on this device / always kept) */
 .cloud {
@@ -4414,6 +4651,7 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
     border: 1px solid Highlight;
   }
   .menu-item.hover,
+  .menu-item.sub-open,
   .pal-item.sel,
   .dp-row.on {
     forced-color-adjust: none;
@@ -4436,15 +4674,29 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
   :focus-visible {
     outline: 2px solid CanvasText;
   }
-  /* states drawn with a background or a shadow only, which forced colors take away: an outline instead */
+  /* states drawn with a background or a shadow only, which forced colors take away: an outline instead (a home card
+     picked showed nothing at all, the command bar's open menu button and the preview's sheet tab neither) */
   .side-item.current,
   .tbtn.on,
   .sb-view.on,
   .filter-content.on,
   .rn-mode.on,
-  .list.drop-here {
+  .list.drop-here,
+  .hcard.selected,
+  .cmd.open,
+  .cmd.on,
+  .pv-sheet-tab.on,
+  .side-group.drop-target {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+  /* the name of a picked icon under the cursor: its own colors, not the theme's text on a background of ours */
+  .list.mode-icons .row.selected .name,
+  .list.mode-large .row.selected .name,
+  .list.mode-xlarge .row.selected .name {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
   }
   /* the pane the keyboard acts on */
   #panes:not(.single) .pane.active .pathbar {

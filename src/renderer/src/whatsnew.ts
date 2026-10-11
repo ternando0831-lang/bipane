@@ -102,11 +102,13 @@ export async function offerWhatsNew(hadProfile: boolean, enabled: boolean): Prom
   actionToast(t('Bipane {version} に更新しました', { version }), t('新しい点を見る'), () => void showNotes(notes))
 }
 
-/** The notes in a dialog; with none given, this version's. */
+/** The notes in a dialog; with none given, this version's — with the ones of its series up to it (0.14.1 had two lines
+ *  of its own, and what 0.14.0 brought could no longer be read once its notice was put off) */
 export async function showNotes(notes?: Notes[]): Promise<void> {
   if (!notes) {
     const version = await api.app.version().catch(() => '')
-    notes = NOTES.filter((n) => n.version === version)
+    const series = version.split('.').slice(0, 2).join('.')
+    notes = NOTES.filter((n) => n.version.split('.').slice(0, 2).join('.') === series && compareVersions(n.version, version) <= 0)
     if (!notes.length) notes = NOTES.slice(0, 1)
   }
   await modal({

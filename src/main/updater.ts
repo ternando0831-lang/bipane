@@ -96,6 +96,8 @@ export function updateState(): UpdateState {
 export async function checkForUpdates(): Promise<UpdateState> {
   const u = await load().catch((err: Error) => {
     console.error('[update]', err.message)
+    // said (a build missing its updater — 2026-10-03 — showed nothing at 今すぐ確認, and stayed on its version unawares)
+    set({ status: 'error', message: t('更新の仕組みを読み込めませんでした。最新版をダウンロードしてインストールし直してください') })
     return null
   })
   if (!u) return state

@@ -245,6 +245,23 @@ function isDenied(err: unknown): boolean {
   return code === 'EACCES' || code === 'EPERM'
 }
 
+/** The shell's own DE_* codes (SHFileOperation) said in words — "(0x78)" told nobody anything. */
+function trashCode(code: string): string {
+  switch (code.toLowerCase()) {
+    case '0x78':
+      return t('アクセスが拒否されました')
+    case '0x79':
+    case '0x81':
+      return t('パスが長すぎます')
+    case '0x7c':
+      return t('名前が正しくありません')
+    case '0x85':
+      return t('ファイルが大きすぎます')
+    default:
+      return t('ごみ箱に移動できませんでした（{code}）', { code })
+  }
+}
+
 export function describeError(err: unknown): string {
   const e = err as NodeJS.ErrnoException
   switch (e?.code) {
@@ -258,13 +275,13 @@ export function describeError(err: unknown): string {
     case 'EEXIST':
       return t('同じ名前が既に存在します')
     case 'ENOTEMPTY':
-      return t('フォルダが空ではありません')
+      return t('フォルダーが空ではありません')
     case 'EINVAL':
-      return t('名前または引数が正しくありません')
+      return t('名前が正しくありません')
     case 'ENOTDIR':
-      return t('フォルダではありません')
+      return t('フォルダーではありません')
     case 'EISDIR':
-      return t('フォルダです')
+      return t('フォルダーです')
     case 'ENOSPC':
       return t('空き容量が足りません')
     case 'EXDEV':
@@ -279,7 +296,7 @@ export function describeError(err: unknown): string {
     case 'ENETNAME':
       return t('ネットワーク上の共有が見つかりません（共有の名前を確認してください）')
     case 'ETRASH':
-      return t('ごみ箱に移動できませんでした ({code})', { code: e?.message ?? '' })
+      return trashCode(e?.message ?? '')
     case 'ECANCELED':
       return t('中止しました')
     default:

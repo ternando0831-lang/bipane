@@ -11,6 +11,9 @@ export interface FolderSize {
   error?: string
   /** when it finished (ms); a total older than TTL is counted again on the next request */
   at?: number
+  /** something in the folder changed after it was counted: the total is from before (shown so, counted again on the
+   *  next request) */
+  stale?: boolean
 }
 const TTL = 60_000
 
@@ -45,8 +48,8 @@ export function requestSize(path: string, fresh = false, owner?: object): void {
     }
     return
   }
-  if (cur && !cur.error && Date.now() - (cur.at ?? 0) < (fresh ? 3000 : TTL)) return
-  sizes.set(k, cur && !cur.error ? { ...cur, done: false } : { bytes: 0, files: 0, dirs: 0, done: false })
+  if (cur && !cur.error && !cur.stale && Date.now() - (cur.at ?? 0) < (fresh ? 3000 : TTL)) return
+  sizes.set(k, cur && !cur.error ? { ...cur, done: false, stale: false } : { bytes: 0, files: 0, dirs: 0, done: false })
   incoming.push({ path, owners: owner ? new Set([owner]) : new Set(), outright: !owner })
   if (incoming.length === 1) queueMicrotask(takeIncoming)
 }
@@ -142,6 +145,32 @@ export function forgetSize(path: string): void {
     if (p === k || p.startsWith(k.endsWith('\\') ? k : k + '\\')) sizes.delete(p)
   }
 }
+
+/**
+ * Something changed in these folders (a watched folder told so, an operation wrote there): their totals, and the totals
+ * of every folder they are in, are from before. They stay on show, marked, and count again when next asked for — a
+ * total counted once stayed as it was for good (forgetSize was called nowhere).
+ */
+export function staleSizes(dirs: string[]): void {
+  if (!sizes.size) return
+  const changed: Array<[string, FolderSize]> = []
+  for (const d of dirs) {
+    const k = key(d).replace(/\\+$/, '')
+    for (const [p, s] of sizes) {
+      if (!s.done || s.stale || s.error) continue
+      // the folder itself, or one it is in (C:\a holds C:\a\b; a drive root "c:" holds everything on it)
+      const q = p.replace(/\\+$/, '')
+      if (k === q || k.startsWith(q + '\\')) changed.push([p, { ...s, stale: true }])
+    }
+  }
+  for (const [p, s] of changed) {
+    sizes.set(p, s)
+    for (const cb of listeners) cb(p, s)
+  }
+}
+
+// a folder on show changed (the panes watch theirs): its total and its parents' are from before now
+api.fs.onChanged((dir) => staleSizes([dir]))
 
 api.fs.onDirSize((p) => {
   // a walk this side already let go of (cancelled): its last messages must not overwrite a newer one for the folder

@@ -118,7 +118,7 @@ export async function uniqueName(target: string, isDir = false): Promise<string>
     const cand = path.join(dir, `${base} (${i})${ext}`)
     if (!(await pathExists(cand))) return cand
   }
-  throw new Error(t('一意な名前を作れませんでした'))
+  throw new Error(t('使える名前を作れませんでした'))
 }
 
 /**
@@ -133,7 +133,7 @@ export async function copyName(target: string, isDir = false): Promise<string> {
     const cand = path.join(dir, `${base}${i === 1 ? '' : ` (${i})`}${ext}`)
     if (!(await pathExists(cand))) return cand
   }
-  throw new Error(t('一意な名前を作れませんでした'))
+  throw new Error(t('使える名前を作れませんでした'))
 }
 
 interface Tally {
@@ -441,7 +441,7 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
           continue
         }
         if (srcIsDir && isInside(path.dirname(target), src)) {
-          throw refusal(req.kind === 'copy' ? t('フォルダを自分自身の中にはコピーできません') : t('フォルダを自分自身の中には移動できません'))
+          throw refusal(req.kind === 'copy' ? t('フォルダーを自分自身の中にはコピーできません') : t('フォルダーを自分自身の中には移動できません'))
         }
         let overwrote = false
         let merged = false
@@ -647,7 +647,7 @@ async function copyOne(src: string, target: string, ctx: Ctx, deleteAfter: boole
     }
   }
   // (left out at once, with a note, instead of failing once 4 GB of it were written)
-  if (st.size > ctx.maxFile.bytes) throw refusal(t('ファイルが大きすぎて、コピー先のファイル システム ({fs}) に置けません（上限 4 GB）', { fs: ctx.maxFile.fs }))
+  if (st.size > ctx.maxFile.bytes) throw refusal(t('ファイルが大きすぎて、コピー先のファイル システム（{fs}）に置けません（上限 4 GB）', { fs: ctx.maxFile.fs }))
   // (with コピーの検証 the original of a move goes only once its copy was read back the same)
   await copyFileTo(src, target, !!existing, ctx, st.size)
   if (deleteAfter) await fs.unlink(src)
@@ -889,11 +889,31 @@ async function trashNow(paths: string[]): Promise<boolean> {
       const r = await host.call<{ aborted?: boolean } | null>('trash', { paths, owner: host.ownerWindow() }, null)
       return !r?.aborted
     } catch (err) {
-      if (!host.isHostFailure(err)) throw new Error(describeError(err))
+      if (!host.isHostFailure(err)) throw new Error(await trashFailure(err, paths))
     }
   }
   await eachPath(paths, (p) => shell.trashItem(p))
   return true
+}
+
+/**
+ * Why the selection did not go to the recycle bin, as a delete for good, a move or a rename say it: which item (when
+ * one was chosen) and which program holds a file open. It said 「ファイルが使用中です」 only — which file, and what to
+ * close, were left to guess.
+ */
+async function trashFailure(err: unknown, paths: string[]): Promise<string> {
+  const msg = describeError(err)
+  const code = (err as NodeJS.ErrnoException | null)?.code
+  const head = paths.length === 1 ? `${path.basename(paths[0])}: ${msg}` : msg
+  if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') return head
+  try {
+    const who = await host.call<Array<{ app: string }>>('whoLocks', { paths: paths.slice(0, 64) }, 5000)
+    const apps = [...new Set(who.map((w) => w.app).filter(Boolean))]
+    if (apps.length) return head + t('（{apps} が使用中）', { apps: apps.join(t('、')) })
+  } catch {
+    /* no answer: the plain message */
+  }
+  return head
 }
 
 export function removePaths(paths: string[]): Promise<void> {

@@ -4,14 +4,15 @@ import { formatKind } from '@shared/formats'
 import { api } from './api'
 import { baseName, fileUrl, formatDate, formatSize, parentOf, typeLabel } from './format'
 import { iconEl } from './icons'
-import { folderSize, onSizeUpdate, requestSize } from './dirsize'
+import { folderSize, onSizeUpdate, requestSize, type FolderSize } from './dirsize'
+import { listedThumb } from './thumbs'
 import { renderMarkdown } from './markdown'
 import { localTarget } from './mdlinks'
 import { settings } from './state'
 import { tune } from './tune'
 import { EASE, motionOk } from './motion'
 import { button, el, type ViewCtx } from './viewers/ctx'
-import { font, playable, unplayable, wicImage } from './viewers/media'
+import { font, playable, putPicture, unplayable, wicImage } from './viewers/media'
 import { archive } from './viewers/archive'
 import { docx, pptx, xlsx } from './viewers/office'
 import { epub, odf } from './viewers/books'
@@ -43,18 +44,19 @@ export class Preview {
   /** a folder shows its first items (the preview pane); クイックルック turns it off: Space is for looking at files, and a
    *  folder there shows its icon and what is known about it, as PowerToys Peek does (the user's choice, 2026-10-04) */
   folderContents = true
+  /** クイックルック's stage: a video or a song plays as it comes up (as macOS's Quick Look and Peek do), and its player
+   *  is one of the controls Tab goes round. The preview pane waits for a click: it follows every arrow key */
+  quickLook = false
+  /** where 整形 ↔ ソース goes (クイックルック's bar: its stage has no header); the header when null */
+  toggleHost: HTMLElement | null = null
+  /** what is picked in the list when it is more than the item on show: said above the details */
+  private picked: { count: number; bytes: number; files: number } | null = null
+  private pickedRow = el('div', 'pv-picked')
 
   constructor(private root: HTMLElement) {
     root.append(this.head, this.stage, this.meta)
     onSizeUpdate((p, s) => {
-      if (this.current?.isDir && this.current.path.toLowerCase() === p.toLowerCase()) {
-        this.sizeCell.textContent = t('{size}{ellipsis}（ファイル {files}、フォルダー {dirs}）', {
-          size: formatSize(s.bytes),
-          ellipsis: s.done ? '' : '…',
-          files: s.files.toLocaleString(),
-          dirs: s.dirs.toLocaleString()
-        })
-      }
+      if (this.current?.isDir && this.current.path.toLowerCase() === p.toLowerCase()) this.drawSize(this.current.path, s)
     })
   }
   private sizeCell = el('div', 'pv-v')
@@ -160,38 +162,80 @@ export class Preview {
   async show(e: Entry | null, force = false): Promise<void> {
     const same = !!e && !!this.current && e.path === this.current.path && e.mtime === this.current.mtime && e.size === this.current.size
     if (!force && (same || (!e && !this.current))) return
+    const before = this.current
     this.current = e
     if (!this.visible) return
     const my = ++this.seq
     this.moveOn()
     this.releaseMedia()
     this.released = false
+    // the same file drawn again (it grew: a log being written; or played again after an operation): where it was read
+    // stays — it went back to the top. Another item starts at the top (one from the folders seen lately is drawn at once,
+    // and came up scrolled as far as the one before)
+    const again = !!e && !!before && e.path === before.path
+    const scrolled = again ? this.stage.scrollTop : 0
+    // the details keep their height until this item's come in: stepping through photos, the box shrank to three rows
+    // and grew back, and the picture above it moved each time
+    const metaH = e && before && this.meta.childElementCount ? this.meta.offsetHeight : 0
+    // stepping from a picture to a picture: the one before stays until this one is ready (or the list's thumbnail of this
+    // one stands in) — the stage went blank and faded in for every arrow key
+    const kind = e && !e.isDir && !e.virt && e.cloud !== 1 ? formatKind(e.ext) : null
+    const prevPic = kind === 'image' || kind === 'wic' ? this.stage.querySelector<HTMLImageElement>(':scope > img.pv-image') : null
     this.head.replaceChildren()
-    this.stage.replaceChildren()
+    this.toggleHost?.replaceChildren()
+    if (prevPic) {
+      for (const c of [...this.stage.children]) if (c !== prevPic) c.remove()
+      prevPic.classList.add('pv-prev')
+    } else this.stage.replaceChildren()
+    this.stage.scrollTop = scrolled
     this.meta.replaceChildren()
+    this.meta.style.minHeight = metaH ? `${metaH}px` : ''
+    if (metaH) setTimeout(() => this.releaseMeta(my), 800)
     if (!e) {
       this.head.append(el('div', 'pv-name muted', t('プレビュー')))
       this.stage.append(el('div', 'pv-empty', t('ファイルを選ぶとここにプレビューが出ます')))
       return
     }
+    // a file that takes its time (a network share, a big document): said, rather than an empty stage for seconds
+    const loading = setTimeout(() => {
+      if (my === this.seq && !this.stage.childElementCount) this.stage.append(el('div', 'pv-empty pv-loading', t('読み込み中…')))
+    }, 400)
+    this.leaving.push(() => clearTimeout(loading))
     // header: icon, name, size
     this.head.append(iconEl(e), el('div', 'pv-name', e.name))
     if (!e.isDir) this.head.append(el('span', 'pv-size', formatSize(e.size)))
     const rows = el('div', 'pv-rows')
     const shownKeys = new Set<string>()
+    // 寸法 has its place, under 場所: it came from the picture or from Windows' details, whichever was first, and moved
+    // with that
+    const dims = kind === 'image' || kind === 'wic' || kind === 'video' ? [el('div', 'pv-k', t('寸法')), el('div', 'pv-v')] : null
     // a row for a Windows property (`key`) appears once: from the viewer or from Windows' details, whichever is first
     const addRow = (k: string, v: string, key?: string): void => {
       if (key && shownKeys.has(key)) return
       if (key) shownKeys.add(key)
+      if (key === 'System.Image.Dimensions' && dims) {
+        dims[1].textContent = v
+        for (const d of dims) d.hidden = false
+        return
+      }
       rows.append(el('div', 'pv-k', k), el('div', 'pv-v', v))
     }
     addRow(t('種類'), typeLabel(e)) // Windows' own type name, as in the 種類 column
     addRow(t('更新日時'), formatDate(e.mtime))
-    addRow(t('場所'), e.path)
-    this.meta.append(rows)
+    // the path wraps after its \ where it can (it broke anywhere: "bip|ane-e2e"); <wbr> leaves the copied text as it is
+    const where = el('div', 'pv-v')
+    e.path.split(/(?<=\\)/).forEach((part, i) => (i ? where.append(document.createElement('wbr'), part) : where.append(part)))
+    rows.append(el('div', 'pv-k', t('場所')), where)
+    if (dims) {
+      for (const d of dims) d.hidden = true
+      rows.append(...dims)
+    }
+    this.drawPicked()
+    this.meta.append(this.pickedRow, rows)
 
     // inside an archive there is no file to read: what the archive says about it
     if (e.virt) {
+      this.releaseMeta(my)
       if (!e.isDir && e.packed !== undefined) addRow(t('圧縮後のサイズ'), formatSize(e.packed))
       if (e.encrypted) addRow(t('状態'), t('パスワード付き'))
       this.stage.append(el('div', 'pv-empty', e.isDir ? t('書庫の中のフォルダーです') : t('書庫の中のファイルです。開くと一時フォルダーに取り出して開きます')))
@@ -206,6 +250,7 @@ export class Preview {
     if (e.cloud === 1 && !this.download.has(e.path.toLowerCase())) {
       // online-only: reading it for a preview (or for its details) would download it. Show what Windows has cached,
       // and ask.
+      this.releaseMeta(my)
       const box = el('div', 'pv-empty pv-cloud')
       box.append(
         el('div', '', t('クラウドにのみあるファイルです')),
@@ -219,18 +264,44 @@ export class Preview {
       return
     }
     // Windows' own details (duration, camera, author…) come in beside whatever the viewer shows
-    void this.details(e, my, addRow, shownKeys)
+    void this.details(e, my, addRow)
     try {
       await this.render(ctx)
+      if (scrolled && ctx.alive()) this.stage.scrollTop = scrolled
     } catch {
       // a viewer that could not read the file (an empty "new document", a broken zip): what it drew so far goes,
       // Windows' thumbnail and details stay
       if (!ctx.alive()) return
       this.releaseMedia()
       this.stage.replaceChildren()
-      for (const b of this.head.querySelectorAll('.pv-toggle')) b.remove()
+      for (const b of (this.toggleHost ?? this.head).querySelectorAll('.pv-toggle')) b.remove()
       await ctx.fallback(t('読み込めませんでした'))
     }
+  }
+
+  /** The details may take their own height again (this item's came in, or they were not coming). */
+  private releaseMeta(my: number): void {
+    if (my === this.seq) this.meta.style.minHeight = ''
+  }
+
+  /**
+   * What is picked in the list, when it is more than the one item on show: its count and size above the details (the
+   * preview shows the item under the cursor — for the photo being looked at among those picked). Kept up to date
+   * without drawing the item again.
+   */
+  setPicked(p: { count: number; bytes: number; files: number } | null): void {
+    const was = this.picked
+    this.picked = p && p.count > 1 ? p : null
+    if (was?.count === this.picked?.count && was?.bytes === this.picked?.bytes) return
+    this.drawPicked()
+  }
+  private drawPicked(): void {
+    const p = this.picked
+    this.pickedRow.hidden = !p
+    if (!p) return void this.pickedRow.replaceChildren()
+    this.pickedRow.textContent = p.files
+      ? t('{n} 個の項目を選択中（ファイルの合計 {size}）', { n: p.count.toLocaleString(), size: formatSize(p.bytes) })
+      : t('{n} 個の項目を選択中', { n: p.count.toLocaleString() })
   }
 
   /** The viewer for the file's kind; anything unknown is looked at: text, or Windows' thumbnail. */
@@ -308,6 +379,8 @@ export class Preview {
       },
       fallback: async (note, open, extra) => {
         if (!alive()) return
+        // (the picture before this one, kept while this one was tried as a picture)
+        for (const p of this.stage.querySelectorAll(':scope > .pv-prev')) p.remove()
         const box = el('div', 'pv-fallback')
         if (note) box.append(el('div', 'pv-empty', note))
         if (extra) box.append(extra)
@@ -323,8 +396,9 @@ export class Preview {
           a.hidden = !raw
           btn.textContent = raw ? t('ソース') : t('整形')
         }, 'pv-btn pv-toggle')
-        this.head.append(btn)
+        ;(this.toggleHost ?? this.head).append(btn)
       },
+      quickLook: this.quickLook,
       px: () => this.stagePx(),
       key: (tag) => {
         const k = `pv|${tag}|${e.path.toLowerCase()}|${e.mtime}|${my}`
@@ -343,20 +417,39 @@ export class Preview {
     return Math.round(Math.min(css * (window.devicePixelRatio || 1), 2560))
   }
 
-  /** Pictures Chromium draws; one it cannot after all (a broken or unusual variant) goes to Windows' codecs. */
+  /**
+   * Pictures Chromium draws; one it cannot after all (a broken or unusual variant) goes to Windows' codecs. Stepping
+   * from a picture, the one before stays — with the list's thumbnail of this one in it at once — until this one is
+   * decoded, and it comes in without fading (it went blank, then faded in, for every arrow key).
+   */
   private image(ctx: ViewCtx): void {
     const e = ctx.e
     const img = el('img', 'pv-image')
     img.alt = e.name
-    img.src = fileUrl(e.path)
+    let failed = false
     img.addEventListener('load', () => ctx.row(t('寸法'), `${img.naturalWidth} × ${img.naturalHeight}`, 'System.Image.Dimensions'))
     img.addEventListener('error', () => {
+      failed = true
       if (!ctx.alive()) return
       img.remove()
       void wicImage(ctx)
     })
     img.addEventListener('dblclick', () => void api.shell.open(e.path))
-    this.stage.append(img)
+    img.src = fileUrl(e.path)
+    const prev = this.stage.querySelector<HTMLImageElement>(':scope > img.pv-prev')
+    if (!prev) return void this.stage.append(img)
+    img.classList.add('instant')
+    const listed = listedThumb(e)
+    if (listed) {
+      prev.src = listed
+      prev.classList.add('pv-placeholder', 'instant')
+    }
+    void img.decode().then(
+      () => {
+        if (ctx.alive() && !failed && prev.isConnected) putPicture(this.stage, img)
+      },
+      () => undefined // (the error event takes it from here: Windows' codecs)
+    )
   }
 
   private async markdown(ctx: ViewCtx): Promise<void> {
@@ -426,58 +519,88 @@ export class Preview {
       if (r.binary) return ctx.fallback(t('プレビューに対応していない形式です'))
       this.stage.append(el('pre', 'pv-text', r.text))
       if (r.encoding && r.encoding !== 'UTF-8') ctx.row(t('文字コード'), r.encoding)
-      if (r.truncated) this.stage.append(el('div', 'pv-more', t('… 先頭 64 KB のみ表示')))
+      // (高度な設定 → テキストのプレビューで読む量: said as it is set)
+      if (r.truncated) this.stage.append(el('div', 'pv-more', t('… 先頭 {n} KB のみ表示', { n: tune.textPreviewKB })))
     } catch {
       if (ctx.alive()) this.stage.append(el('div', 'pv-empty', t('読み込めませんでした')))
     }
   }
 
   /** Windows' details for the file (Explorer's details pane), under the preview's own rows. */
-  private async details(e: Entry, my: number, addRow: (k: string, v: string, key?: string) => void, shown: Set<string>): Promise<void> {
+  private async details(e: Entry, my: number, addRow: (k: string, v: string, key?: string) => void): Promise<void> {
     const key = `pv|details|${e.path.toLowerCase()}|${e.mtime}|${my}`
     this.keys.push(key)
     let list: FileDetail[] | null
     try {
       list = await api.inspect.details({ key, path: e.path })
     } catch {
-      return
+      return this.releaseMeta(my)
     }
-    if (my !== this.seq || !list) return
+    if (my !== this.seq) return
+    if (!list) return this.releaseMeta(my)
+    // a video's frame size is one 寸法, said as the picture's is (two rows of Windows' own, and the same again when the
+    // player had said it first)
+    const frame = { w: '', h: '' }
     for (const d of list) {
       if (DETAIL_SKIP.has(d.key)) continue
-      // the viewer said it already (a picture's size): Windows' frame size says the same for videos
-      if ((d.key === 'System.Video.FrameWidth' || d.key === 'System.Video.FrameHeight') && shown.has('System.Image.Dimensions')) continue
-      addRow(d.label, d.ms !== undefined ? formatDate(d.ms) : d.value, d.key)
+      if (d.key === 'System.Video.FrameWidth') frame.w = d.value
+      else if (d.key === 'System.Video.FrameHeight') frame.h = d.value
+      // (Windows' "4032 x 3024" under its own name: the same words as the picture's own row)
+      else if (d.key === 'System.Image.Dimensions') addRow(t('寸法'), d.value.replace(/\s*[x×]\s*/i, ' × '), d.key)
+      else addRow(d.label, d.ms !== undefined ? formatDate(d.ms) : d.value, d.key)
     }
+    if (frame.w && frame.h) addRow(t('寸法'), `${frame.w} × ${frame.h}`, 'System.Image.Dimensions')
+    this.releaseMeta(my)
   }
 
   private showFolder(e: Entry, my: number, rows: HTMLElement): void {
     if (!this.folderContents) {
+      // クイックルック: the folder's own picture as Windows draws it (what is in it, when it has pictures), the icon until
+      // it comes
       const icon = iconEl(e, 128)
       icon.classList.add('pv-folder-icon')
       this.stage.append(icon)
+      void api.thumb.get({ key: `pv|dir|${e.path.toLowerCase()}|${e.mtime}`, path: e.path, px: 256, cacheOnly: e.cloud === 1, urgent: true }).then((r) => {
+        if (my !== this.seq || !r.url || !icon.isConnected) return
+        const img = el('img', 'pv-folder-pic')
+        img.alt = e.name
+        img.src = r.url
+        icon.replaceWith(img)
+      })
     }
+    this.releaseMeta(my)
     // size on demand: counting a big tree costs time, so it is a button until asked
-    const s = folderSize(e.path)
     this.sizeCell = el('div', 'pv-v')
-    if (s)
-      this.sizeCell.textContent = t('{size}{ellipsis}（ファイル {files}、フォルダー {dirs}）', {
+    this.drawSize(e.path, folderSize(e.path))
+    rows.append(el('div', 'pv-k', t('サイズ')), this.sizeCell)
+    // (after the size: the item count comes last whenever it is known)
+    if (this.folderContents) this.folderItems(e, my, rows)
+  }
+
+  /**
+   * A folder's size: the total counted (with 数え直す once it is done — a total counted before stayed on show however
+   * the folder changed, with no way to count again from here), or the button that counts it.
+   */
+  private drawSize(path: string, s: FolderSize | undefined): void {
+    const cell = this.sizeCell
+    const count = (): void => {
+      requestSize(path, true)
+      cell.textContent = t('計算中…')
+    }
+    cell.replaceChildren()
+    if (!s) return void cell.append(button(t('計算する'), count))
+    cell.append(
+      t('{size}{ellipsis}（ファイル {files}、フォルダー {dirs}）', {
         size: formatSize(s.bytes),
         ellipsis: s.done ? '' : '…',
         files: s.files.toLocaleString(),
         dirs: s.dirs.toLocaleString()
       })
-    else {
-      this.sizeCell.append(
-        button(t('計算する'), () => {
-          requestSize(e.path, true)
-          this.sizeCell.textContent = t('計算中…')
-        })
-      )
-    }
-    rows.append(el('div', 'pv-k', t('サイズ')), this.sizeCell)
-    // (after the size: the item count comes last whenever it is known)
-    if (this.folderContents) this.folderItems(e, my, rows)
+    )
+    if (!s.done) return
+    // (something in it changed since: the total is from before that)
+    if (s.stale) cell.append(el('span', 'pv-stale', t('（その後に変更あり）')))
+    cell.append(' ', button(t('数え直す'), count, 'btn-link pv-recount'))
   }
 
   /**
@@ -548,7 +671,7 @@ export class Preview {
   }
 }
 
-const CLOUD_LABEL = { 0: '', 1: t('クラウドのみ'), 2: t('このデバイスで使用可能'), 3: t('常にこのデバイスに保持') } as const
+const CLOUD_LABEL = { 0: '', 1: t('オンライン時に利用可能'), 2: t('このデバイスで使用可能'), 3: t('常にこのデバイスに保持') } as const
 
 // ---- looks into folders ----
 const PEEK_SHOW = 200

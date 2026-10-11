@@ -4,14 +4,12 @@ import type { Phrase } from '../../i18n'
 
 export const page: Record<string, Phrase> = {
   // title-bar button tooltips (include their shortcut, so they don't match the bare common.ts entries)
-  '1画面 / 2画面の切替  Ctrl+Shift+D': 'Switch between single pane and two-pane view  Ctrl+Shift+D',
+  '1 画面 / 2 画面の切り替え  Ctrl+Shift+D': 'Switch between one and two panes  Ctrl+Shift+D',
   'ペインの同期ナビゲーション  Ctrl+Shift+S': 'Sync navigation between panes  Ctrl+Shift+S',
   '隠しファイルを表示 / 隠す  Ctrl+H': 'Show / hide hidden items  Ctrl+H',
   'プレビュー ウィンドウ  Alt+P': 'Preview pane  Alt+P',
   '設定  Ctrl+,': 'Settings  Ctrl+,',
-  'キーボードショートカット  F1': 'Keyboard shortcuts  F1',
   // help dialog: headings
-  キーボードショートカット: 'Keyboard shortcuts',
   '移動（エクスプローラーと同じ）': 'Navigation (same as File Explorer)',
   検索: 'Search',
   'タブと 2 画面': 'Tabs and two-pane view',
@@ -25,8 +23,6 @@ export const page: Record<string, Phrase> = {
   進む: 'Forward',
   上のフォルダーへ: 'Up to parent folder',
   'ユーザー フォルダーへ': 'To your user folder',
-  'アドレスバー（Tab / ↑↓ で候補を補完。%ENV% や ~、相対パス可。ファイルならそれを開く）':
-    "Address bar (Tab / ↑↓ to cycle suggestions; %ENV%, ~, and relative paths all work; opens the item directly if it's a file)",
   文字キー: 'Letter keys',
   'その名前の項目へジャンプ（同じ文字の連打で順に送る）': 'Jump to an item with that name (press the same letter again to cycle through matches)',
   // help dialog: search
@@ -49,10 +45,9 @@ export const page: Record<string, Phrase> = {
   // help dialog: tabs and two-pane view
   '新しいタブ（ホーム）/ 今のフォルダーを新しいタブで / タブを閉じる': 'New tab (Home) / open the current folder in a new tab / close tab',
   '中クリック（フォルダー）': 'Middle-click (a folder)',
-  '次 / 前のタブ': 'Next / previous tab',
   'N 番目のタブ / 最後のタブ': 'The Nth tab / the last tab',
   閉じたタブを開き直す: 'Reopen closed tab',
-  '1 画面 / 2 画面の切替': 'Switch between single pane and two-pane view',
+  '1 画面 / 2 画面の切り替え': 'Switch between one and two panes',
   'ペインの切替 / 左 / 右': 'Switch panes / left / right',
   '選択項目を反対側へコピー / 移動': 'Copy / move the selection to the other pane',
   フォルダーを反対側で開く: 'Open the folder in the other pane',
@@ -66,7 +61,6 @@ export const page: Record<string, Phrase> = {
   空白からドラッグ: 'Drag from empty space',
   '四角で囲んで範囲選択（Ctrl で追加・解除、Esc で取消）': 'Select a range by dragging a box (Ctrl to add/remove, Esc to cancel)',
   クリック: 'Click',
-  選択の切替: 'Toggle selection',
   すべて選択: 'Select all',
   選択の解除: 'Select none',
   選択の切り替え: 'Invert selection',
@@ -100,7 +94,7 @@ export const page: Record<string, Phrase> = {
   "種類（画像・動画・音楽・文書・書庫・フォルダー）と大きさ（KB / MB / GB で、より大きい・より小さい）": "Kind (picture, video, music, document, archive, folder) and size (larger or smaller than, in KB / MB / GB)",
   "更新日時（今日・昨日・今週・今月・今年、2026-10 など）とカラーラベル（なし・あり も）": "Date modified (today, yesterday, this week, this month, this year, 2026-10 …) and color label (none and any too)",
   "右クリック → ピン留め": "Right-click → Pin",
-  "今のフォルダーをナビゲーションにピン留め / 外す（キーは 設定 → ショートカット で割り当てられます）": "Pin the current folder to the navigation pane / unpin it (a key can be assigned in Settings → Shortcuts)",
+  "今のフォルダーをナビゲーションにピン留め / 外す（キーは 設定 → ショートカット で割り当てられます）": "Pin the current folder to the navigation pane / unpin it (a key can be assigned in Settings → Keyboard shortcuts)",
   "右クリック → コピー先… / 移動先…": "Right-click → Copy to… / Move to…",
   "反対側・開いているタブ・ピン留め・最近のフォルダー・ドライブから行き先を選ぶ（パスの入力も可）": "Choose where items go from the other pane, the open tabs, pinned and recent folders or the drives (or type a path)",
   "変更したキー": "Keys you changed"

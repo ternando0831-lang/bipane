@@ -86,7 +86,8 @@ import { checkZipPassword, createArchive, listZip, readZipParts, unzip, zipEntri
 import { archiveOptions, check7zPassword, entries7z, extract7z, list7z } from './sevenzip'
 import { extractDestProblem, SEVEN_ZIP_EXTS } from '@shared/archives'
 import { isShellFolder, isWinPath, shellMisreads, system32 } from './winpaths'
-import { jumpCategories, sanitizeJumpPlaces } from './jumpitems'
+import { jumpCategories, sanitizeJumpPlaces, withoutRemoved } from './jumpitems'
+import { shellFolder } from './shellfolders'
 import { unblockFiles } from './zone'
 import { findDuplicates } from './dupes'
 import { isDefaultFileManager, isWinE, repairDefaultFileManager, setDefaultFileManager, setWinE } from './defaultfm'
@@ -156,6 +157,25 @@ function applyTheme(mode: ThemeMode): void {
   paintChrome()
   // shell menus drawn by the helper follow the app theme
   void shellhost.call('theme', { dark: nativeTheme.shouldUseDarkColors }).catch(() => undefined)
+  saveTheme(mode)
+}
+
+// The app's theme, kept here too: the window is made (and its Mica tinted) before the page can say which theme it
+// wants — with Bipane dark on a light Windows, the empty window came up light and turned dark once the page loaded
+const themeFile = (): string => path.join(app.getPath('userData'), 'theme.json')
+function loadTheme(): ThemeMode {
+  try {
+    const m = JSON.parse(readFileSync(themeFile(), 'utf8')) as unknown
+    return m === 'light' || m === 'dark' ? m : 'system'
+  } catch {
+    return 'system'
+  }
+}
+let savedTheme: ThemeMode | null = null
+function saveTheme(mode: ThemeMode): void {
+  if (mode === savedTheme) return
+  savedTheme = mode
+  void fs.writeFile(themeFile(), JSON.stringify(mode), 'utf8').catch(() => undefined)
 }
 
 function createWindow(): void {
@@ -188,16 +208,15 @@ function createWindow(): void {
     }
   })
   setTaskbarWindow(win) // (copies and archives show their progress on its taskbar button: taskbar.ts)
-  // (maximize() shows a hidden window: started at sign-in, it waits for the first time the window is asked for)
-  if (state.maximized) {
-    if (startedInBackground) maximizeOnShow = true
-    else win.maximize()
-  }
+  // maximize() shows a hidden window: started at sign-in, it waits for the first time the window is asked for; started
+  // as usual, for the page to be drawn — maximized at once, an empty frame (Mica and the caption buttons) came up first
+  // and the page faded in after it
+  if (state.maximized) maximizeOnShow = true
   trackWindowState(win)
   initUpdates()
   shellhost.setOwnerWindow(win.getNativeWindowHandle().readBigInt64LE(0).toString())
   win.once('ready-to-show', () => {
-    if (!startedInBackground) win?.show()
+    if (!startedInBackground) showWindow()
   })
   // started at sign-in: hidden from the start — no watch handles (they would block renaming the folders above the tabs'
   // and ejecting their drives) and no polling, until the window is first shown
@@ -228,7 +247,7 @@ function createWindow(): void {
   // safety net: never leave the user with an invisible window (started at sign-in, it is meant to be one; and one
   // hidden already with × (常駐) stays so — it brought such a window back 3 s after the start)
   setTimeout(() => {
-    if (!startedInBackground && !shownOnce && win && !win.isDestroyed() && !win.isVisible()) win.show()
+    if (!startedInBackground && !shownOnce && win && !win.isDestroyed() && !win.isVisible()) showWindow()
   }, 3000)
   win.webContents.on('did-fail-load', (_e, code, desc, url) => console.error('[load failed]', code, desc, url))
   win.webContents.on('did-finish-load', () => console.log('[loaded]', win?.webContents.getURL()))
@@ -236,7 +255,14 @@ function createWindow(): void {
   win.webContents.on('console-message', (d) => {
     if (d.level === 'warning' || d.level === 'error') console.error(`[renderer] ${d.message} (${d.sourceId}:${d.lineNumber})`)
   })
-  win.webContents.on('render-process-gone', (_e, d) => console.error('[renderer gone]', d.reason))
+  // the page crashed (or was killed): it is loaded again — the window stayed an empty frame for good, the × only hid it
+  // (常駐) and the notification area's 新しいタブ went nowhere; 終了 was the only way out
+  win.webContents.on('render-process-gone', (_e, d) => {
+    console.error('[renderer gone]', d.reason)
+    if (d.reason === 'clean-exit' || quitting || !win || win.isDestroyed()) return
+    rendererBooted = false // (paths handed in meanwhile wait for it, as at the start)
+    win.webContents.reload()
+  })
   win.on('unmaximize', refreshMica)
   win.on('closed', () => {
     win = null
@@ -285,7 +311,10 @@ function createWindow(): void {
     // 常駐: the × hides the window (a copy under way goes on); the app ends from the notification area's 終了
     if (resident && !quitting) {
       e.preventDefault()
-      hideWindow()
+      // a copy or an extraction under way: down to the taskbar, where its button shows how far it got — hidden, the
+      // progress, the end and any failures went out of sight with the window
+      if (writingJobs()) win?.minimize()
+      else hideWindow()
       return
     }
     // quitting in the middle of a copy / an extraction leaves damaged files under their final names: ask first
@@ -342,6 +371,9 @@ function showWindow(): void {
 function hideWindow(): void {
   if (!win || win.isDestroyed()) return
   if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close()
+  // the page stops what it plays and lets go of its file: × is "closed" — a song went on playing out of sight, and the
+  // file stayed 使用中 for Explorer
+  win.webContents.send('win:hiding')
   win.hide()
   noteHiddenToTray()
 }
@@ -361,7 +393,7 @@ const trayActions: TrayActions = {
     openSettingsWindow('')
   },
   installUpdate: () => {
-    showWindow() // (asked about a copy under way in the window)
+    if (writingJobs()) showWindow() // (asked about a copy under way in the window; else it came up and went at once)
     void installUpdateWhenIdle()
   },
   quit: () => {
@@ -402,7 +434,7 @@ async function confirmCloseDuringJobs(): Promise<void> {
       type: 'warning',
       title: 'Bipane',
       message: t('ファイルの操作が終わっていません'),
-      detail: t('今閉じると、コピー中・展開中のファイルが途中のまま残ります。操作を中止して閉じますか？'),
+      detail: t('閉じると、実行中の操作を中止します。書きかけのファイルは削除し、済んだ分は残ります。'),
       buttons: [t('終わるまで待つ'), t('中止して閉じる')],
       defaultId: 0,
       cancelId: 0,
@@ -431,7 +463,7 @@ async function installUpdateWhenIdle(): Promise<void> {
       type: 'warning',
       title: 'Bipane',
       message: t('ファイルの操作が終わっていません'),
-      detail: t('今更新すると、コピー中・展開中のファイルが途中のまま残ります。操作を中止して更新しますか？'),
+      detail: t('更新すると、実行中の操作を中止します。書きかけのファイルは削除し、済んだ分は残ります。'),
       buttons: [t('終わるまで待つ'), t('中止して更新')],
       defaultId: 0,
       cancelId: 0,
@@ -450,6 +482,26 @@ async function installUpdateWhenIdle(): Promise<void> {
 let settingsWin: BrowserWindow | null = null
 let prefsCache: unknown = null
 
+const settingsBoundsFile = (): string => path.join(app.getPath('userData'), 'settings-window.json')
+/** The settings window's last place, if it is still on a screen (a monitor taken away: centred again) */
+function loadSettingsBounds(): Electron.Rectangle | null {
+  try {
+    const b = JSON.parse(readFileSync(settingsBoundsFile(), 'utf8')) as Partial<Electron.Rectangle>
+    if (![b.x, b.y, b.width, b.height].every((v) => Number.isFinite(v))) return null
+    const r = b as Electron.Rectangle
+    const shown = screen.getAllDisplays().some((d) => {
+      const a = d.workArea
+      return Math.min(r.x + r.width, a.x + a.width) - Math.max(r.x, a.x) >= 100 && Math.min(r.y + r.height, a.y + a.height) - Math.max(r.y, a.y) >= 100
+    })
+    return shown ? { x: r.x, y: r.y, width: Math.max(640, r.width), height: Math.max(440, r.height) } : null
+  } catch {
+    return null
+  }
+}
+function saveSettingsBounds(b: Electron.Rectangle): void {
+  void fs.writeFile(settingsBoundsFile(), JSON.stringify(b), 'utf8').catch(() => undefined)
+}
+
 function openSettingsWindow(section: string): void {
   if (settingsWin && !settingsWin.isDestroyed()) {
     if (settingsWin.isMinimized()) settingsWin.restore()
@@ -458,16 +510,18 @@ function openSettingsWindow(section: string): void {
     return
   }
   const colors = nativeTheme.shouldUseDarkColors ? THEME.dark : THEME.light
-  // centred over the main window, kept on its display — and no bigger than it: 680 tall ran under the taskbar of a
-  // 1366×768 screen at 125% (566 to use), and it cannot be maximized
-  const over = win && !win.isDestroyed() ? win.getBounds() : screen.getPrimaryDisplay().workArea
+  // where it was last (its size and place, kept: it came back at 940×680 in the middle every time); else centred over
+  // the main window, kept on its display — and no bigger than it: 680 tall ran under the taskbar of a 1366×768 screen
+  // at 125% (566 to use), and it cannot be maximized
+  const saved = loadSettingsBounds()
+  const over = saved ?? (win && !win.isDestroyed() ? win.getBounds() : screen.getPrimaryDisplay().workArea)
   const area = screen.getDisplayMatching(over).workArea
-  const width = Math.min(940, area.width - 24)
-  const height = Math.min(680, area.height - 24)
+  const width = Math.min(saved?.width ?? 940, area.width - 24)
+  const height = Math.min(saved?.height ?? 680, area.height - 24)
   const clamp = (v: number, lo: number, hi: number): number => Math.round(Math.max(lo, Math.min(v, hi)))
   const sw = new BrowserWindow({
-    x: clamp(over.x + (over.width - width) / 2, area.x, area.x + area.width - width),
-    y: clamp(over.y + (over.height - height) / 2, area.y, area.y + area.height - height),
+    x: clamp(saved ? saved.x : over.x + (over.width - width) / 2, area.x, area.x + area.width - width),
+    y: clamp(saved ? saved.y : over.y + (over.height - height) / 2, area.y, area.y + area.height - height),
     width,
     height,
     minWidth: 640,
@@ -492,6 +546,9 @@ function openSettingsWindow(section: string): void {
   })
   settingsWin = sw
   sw.once('ready-to-show', () => sw.show())
+  sw.on('close', () => {
+    if (!sw.isMinimized()) saveSettingsBounds(sw.getBounds())
+  })
   sw.on('closed', () => {
     if (settingsWin === sw) settingsWin = null
   })
@@ -682,6 +739,16 @@ function registerIpc(): void {
           return key ? (process.env[key] ?? m) : m
         })
         if (s === '~' || s.startsWith('~\\')) s = app.getPath('home') + s.slice(1)
+        // shell:startup, shell:downloads… as Explorer's address bar takes them (they were "パスが見つかりません")
+        const sh = shellFolder(
+          s,
+          (k) => {
+            const key = Object.keys(process.env).find((x) => x.toLowerCase() === k.toLowerCase())
+            return key ? (process.env[key] ?? '') : ''
+          },
+          (k) => app.getPath(k)
+        )
+        if (sh) s = sh
       }
       if (/^[A-Za-z]:$/.test(s)) s += '\\'
       // `\\server` alone lists its shares; path.resolve would read it as `\server` on the current drive
@@ -701,7 +768,15 @@ function registerIpc(): void {
       const full = s ? path.resolve(base, s) : base
       try {
         const st = await netCall(full, () => fs.stat(full))
-        return { path: full, kind: st.isDirectory() ? 'dir' : 'file' }
+        // typed in another case (c:\windows\system32): the folder's own spelling, as Explorer shows it — it stayed as
+        // typed in the tab, the crumbs and the recent folders. Only when it is the same path: a junction or a mapped
+        // drive resolves to another one, and that stays as typed
+        let shown = full
+        if (!literal) {
+          const real = await netCall(full, () => fs.realpath(full)).catch(() => full)
+          if (real.toLowerCase() === full.toLowerCase()) shown = real
+        }
+        return { path: shown, kind: st.isDirectory() ? 'dir' : 'file' }
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code
         if (code === 'EPERM' || code === 'EACCES') return { path: full, kind: 'denied' }
@@ -779,7 +854,7 @@ function registerIpc(): void {
   ipc.handle('fs:photoDatesCancel', wrap((keys: string[]) => photoDatesCancel(keys)))
   // 中身が同じファイルを探す (F6)
   ipc.handle('fs:findDuplicates', async (e, req: Record<string, unknown>) => {
-    if (!req || !isWinPath(req['root']) || typeof req['id'] !== 'string') throw new Error(t('名前または引数が正しくありません'))
+    if (!req || !isWinPath(req['root']) || typeof req['id'] !== 'string') throw new Error(t('名前が正しくありません'))
     const minSize = typeof req['minSize'] === 'number' && Number.isFinite(req['minSize']) ? Math.max(1, req['minSize']) : 1
     try {
       return await findDuplicates(
@@ -882,7 +957,7 @@ function registerIpc(): void {
   ipc.handle(
     'shell:clipToFile',
     wrap(async (p: unknown, kind: unknown) => {
-      if (!isWinPath(p) || shellMisreads(p)) throw new Error(t('名前または引数が正しくありません'))
+      if (!isWinPath(p) || shellMisreads(p)) throw new Error(t('名前が正しくありません'))
       let data: Buffer | null = null
       if (kind === 'image') {
         for (const item of await clipboard.read()) {
@@ -917,7 +992,8 @@ function registerIpc(): void {
       // waits on the user: no timeout
       return await shellhost.call<NativeMenuResult>('menu', args, null)
     } catch (err) {
-      return shellhost.isHostFailure(err) ? { unavailable: true } : { error: describeError(err) }
+      // (ended under the menu, but not given up on: the next call starts it again)
+      return shellhost.isHostFailure(err) ? { unavailable: true, retry: shellhost.available() } : { error: describeError(err) }
     }
   })
   ipc.on('shell:startDrag', async (e, paths: string[]) => {
@@ -1126,6 +1202,11 @@ function registerIpc(): void {
     rendererBooted = true
     return launchQueue.splice(0)
   })
+  // (given up on before the page could hear it — the exe missing at the start: it asks)
+  ipc.handle('app:helperDown', () => !shellhost.available())
+  shellhost.onGiveUp(() => {
+    if (win && !win.isDestroyed()) win.webContents.send('app:helperDown')
+  })
   ipc.handle('app:version', () => app.getVersion())
   ipc.handle('app:isDefaultFileManager', () => isDefaultFileManager().catch(() => false))
   ipc.handle('app:setDefaultFileManager', wrap((on: boolean) => setDefaultFileManager(on === true)))
@@ -1141,7 +1222,7 @@ function registerIpc(): void {
     'app:composeFeedback',
     wrap(async (req: { kind?: unknown; text?: unknown; includeInfo?: unknown }) => {
       const kind: FeedbackKind = req.kind === 'bug' || req.kind === 'idea' ? req.kind : 'other'
-      const subject = `[Bipane] ${t(kind === 'bug' ? '不具合の報告' : kind === 'idea' ? '要望' : 'その他')}`
+      const subject = `[Bipane] ${t(kind === 'bug' ? '不具合の報告' : kind === 'idea' ? '要望' : 'その他のフィードバック')}`
       // a mailto: travels through the shell as one command line: keep the text well under its limits
       let text = typeof req.text === 'string' ? req.text.slice(0, 1500) : ''
       if (req.includeInfo !== false) {
@@ -1175,15 +1256,21 @@ function registerIpc(): void {
   let jumpJson = ''
   ipc.on('app:setJumpList', (e, raw: unknown) => {
     if (!fromMain(e) || app.commandLine.hasSwitch('user-data-dir')) return
-    const places = sanitizeJumpPlaces(raw)
+    const launch = { program: process.execPath, baseArgs: app.isPackaged ? [] : [`"${app.getAppPath()}"`], iconPath: system32('shell32.dll'), iconIndex: 3 }
+    let removed: string[] = []
+    let max = 0
+    try {
+      const s = app.getJumpListSettings()
+      removed = s.removedItems.map((x) => x.args ?? '').filter(Boolean)
+      max = s.minItems
+    } catch {
+      /* not known: the list as it is */
+    }
+    const places = withoutRemoved(sanitizeJumpPlaces(raw), removed, max, launch)
     const json = JSON.stringify(places)
     if (json === jumpJson) return
     jumpJson = json
-    const cats = jumpCategories(
-      places,
-      { program: process.execPath, baseArgs: app.isPackaged ? [] : [`"${app.getAppPath()}"`], iconPath: system32('shell32.dll'), iconIndex: 3 },
-      { pinned: t('ピン留め'), recent: t('最近のフォルダー') }
-    )
+    const cats = jumpCategories(places, launch, { pinned: t('ピン留め'), recent: t('最近のフォルダー') })
     try {
       const r = app.setJumpList(cats.length ? cats : null)
       // (Windows' 「最近開いた項目を…ジャンプ リストに表示する」 off refuses custom lists: nothing to do about it)
@@ -1424,6 +1511,29 @@ app.on('web-contents-created', (_e, wc) => {
     return { action: 'deny' }
   })
   wc.on('will-attach-webview', (e) => e.preventDefault())
+  // a text box right-clicked (the address bar, the search box, a name being edited, a dialog's field): cut / copy /
+  // paste as in any Windows box — nothing came up (the page's own menus are for files; a box's right click reaches
+  // here only when no page handler took it)
+  wc.on('context-menu', (_e, params) => {
+    // text selected in a preview or a dialog: コピー (the only way was Ctrl+C)
+    if (!params.isEditable && params.selectionText.trim()) {
+      Menu.buildFromTemplate([{ label: t('コピー'), role: 'copy' }]).popup({ window: BrowserWindow.fromWebContents(wc) ?? undefined })
+      return
+    }
+    if (!params.isEditable) return
+    const f = params.editFlags
+    Menu.buildFromTemplate([
+      { label: t('元に戻す'), role: 'undo', enabled: f.canUndo },
+      { label: t('やり直す'), role: 'redo', enabled: f.canRedo },
+      { type: 'separator' },
+      { label: t('切り取り'), role: 'cut', enabled: f.canCut },
+      { label: t('コピー'), role: 'copy', enabled: f.canCopy },
+      { label: t('貼り付け'), role: 'paste', enabled: f.canPaste },
+      { label: t('削除'), role: 'delete', enabled: f.canDelete },
+      { type: 'separator' },
+      { label: t('すべて選択'), role: 'selectAll', enabled: f.canSelectAll }
+    ]).popup({ window: BrowserWindow.fromWebContents(wc) ?? undefined })
+  })
 })
 
 /**
@@ -1441,6 +1551,8 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permissionGranted(wc, permission)))
   // until the page says which language it chose (Settings may fix one), follow Windows' display language
   setLang(resolveLang('auto', app.getPreferredSystemLanguages()[0] ?? app.getLocale()))
+  // the theme the page chose last time: the window and its Mica are made in it
+  nativeTheme.themeSource = savedTheme = loadTheme()
   Menu.setApplicationMenu(null)
   // the system locale's code pages (a zip's names, a text file without UTF-8): read before the first listing needs them
   void loadCodePages()

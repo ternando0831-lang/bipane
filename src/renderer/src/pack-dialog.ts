@@ -95,7 +95,10 @@ export async function packDialog(base: string, count: number): Promise<PackChoic
   const problem = (): string => {
     const n = nameProblem(name.value, format)
     if (n) return n
-    if (format === '7z' && (pw1.input.value || pw2.input.value) && pw1.input.value !== pw2.input.value) return t('パスワードが一致しません')
+    // (not "一致しません" from the first letter typed, before the second box was reached: the first one asks for the
+    // second, then the two are compared)
+    if (format === '7z' && pw1.input.value && !pw2.input.value) return t('確認のため、もう一度入力してください')
+    if (format === '7z' && pw2.input.value && pw1.input.value !== pw2.input.value) return t('パスワードが一致しません')
     return ''
   }
   const refresh = (): void => {

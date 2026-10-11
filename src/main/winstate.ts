@@ -50,6 +50,12 @@ export function loadWindowState(): WindowState {
       : screen.getPrimaryDisplay().workArea
   s.width = Math.min(s.width, work.width)
   s.height = Math.min(s.height, work.height)
+  // and within it: a monitor taken away or a bigger scale left the size cut down but the corner where it was — the right
+  // edge and the × off the screen, or the title bar above it
+  if (s.x !== undefined && s.y !== undefined) {
+    s.x = Math.max(work.x, Math.min(s.x, work.x + work.width - s.width))
+    s.y = Math.max(work.y, Math.min(s.y, work.y + work.height - s.height))
+  }
   return s
 }
 

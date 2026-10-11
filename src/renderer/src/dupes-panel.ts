@@ -86,7 +86,7 @@ export async function findDuplicates(pane: PaneView): Promise<void> {
 async function showGroups(pane: PaneView, root: string, r: DupeResult): Promise<void> {
   const groups = r.groups.slice(0, SHOW_MAX)
   const boxes: Array<{ box: HTMLInputElement; path: string; group: DupeGroup; i: number }> = []
-  const count = el('span', 'dp-count')
+  const count = el('span', 'dup-count')
   const recount = (): void => {
     const picked = boxes.filter((b) => b.box.checked)
     const bytes = picked.reduce((s, b) => s + b.group.size, 0)
@@ -114,7 +114,7 @@ async function showGroups(pane: PaneView, root: string, r: DupeResult): Promise<
     wide: true,
     className: 'dupes',
     body: (c) => {
-      const head = el('div', 'dp-head')
+      const head = el('div', 'dup-head')
       head.append(
         el('span', '', t('{n} 組・重複している分 {size}', { n: r.groups.length, size: formatSize(wasted) })),
         (() => {
@@ -131,18 +131,18 @@ async function showGroups(pane: PaneView, root: string, r: DupeResult): Promise<
         })(),
         count
       )
-      const list = el('div', 'dp-list')
+      const list = el('div', 'dup-list')
       for (const g of groups) {
-        const box = el('div', 'dp-group')
-        box.append(el('div', 'dp-group-head', t('{size}・{n} 個', { size: formatSize(g.size), n: g.paths.length })))
+        const box = el('div', 'dup-group')
+        box.append(el('div', 'dup-group-head', t('{size}・{n} 個', { size: formatSize(g.size), n: g.paths.length })))
         g.paths.forEach((p, i) => {
-          const row = el('label', 'dp-row')
+          const row = el('label', 'dup-row')
           const cb = el('input')
           cb.type = 'checkbox'
           cb.addEventListener('change', recount)
           boxes.push({ box: cb, path: p, group: g, i })
           row.title = p
-          row.append(cb, el('span', 'dp-name', baseName(p)), el('span', 'dp-dir', rel(p)), el('span', 'dp-date', formatDate(g.mtimes[i])))
+          row.append(cb, el('span', 'dup-name', baseName(p)), el('span', 'dup-dir', rel(p)), el('span', 'dup-date', formatDate(g.mtimes[i])))
           box.append(row)
         })
         list.append(box)
@@ -162,14 +162,19 @@ async function showGroups(pane: PaneView, root: string, r: DupeResult): Promise<
       { label: t('閉じる'), value: 'cancel' },
       { label: t('選んだ項目をごみ箱へ'), value: 'trash', danger: true }
     ],
-    isDisabled: (value) => value === 'trash' && !boxes.some((b) => b.box.checked)
+    isDisabled: (value) => value === 'trash' && !boxes.some((b) => b.box.checked),
+    // the keyboard starts on 閉じる: on the first button (一覧をコピー) an Enter or a Space closed the results of a long
+    // search, which then had to be run again
+    initialFocus: () => [...document.querySelectorAll<HTMLButtonElement>('.dialog.dupes .dialog-buttons .btn')].find((b) => b.dataset['value'] === 'cancel') ?? null,
+    // 一覧をコピー copies and leaves the results up (as the copy-failure report's 一覧をコピー does)
+    beforeClose: async (value) => {
+      if (value !== 'copy') return true
+      const text = r.groups.map((g) => [`# ${formatSize(g.size)}`, ...g.paths].join('\r\n')).join('\r\n\r\n')
+      await api.shell.copyText(text)
+      infoToast(t('一覧をコピーしました'))
+      return false
+    }
   })
-  if (v === 'copy') {
-    const text = r.groups.map((g) => [`# ${formatSize(g.size)}`, ...g.paths].join('\r\n')).join('\r\n\r\n')
-    await api.shell.copyText(text)
-    infoToast(t('一覧をコピーしました'))
-    return
-  }
   if (v !== 'trash') return
   const paths = boxes.filter((b) => b.box.checked).map((b) => b.path)
   // (every file of a group ticked: nothing of it would be left — asked first)

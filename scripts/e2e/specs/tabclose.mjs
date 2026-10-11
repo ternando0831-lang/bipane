@@ -164,6 +164,17 @@ export default async function (app, check, { dir }) {
   end = await settled(app)
   check('…then nothing is left over', end.ok, end.detail)
 
+  // 4b. the same with a long frame right after the press (the PC busy): the fade began late while the next step was
+  // timed from the press, and the tabs left of it widened while it could be seen (2026-10-11: 6 times in 10, 140 px)
+  await fresh(app, dir, 7, 6)
+  frames = await record(app, async () => {
+    await app.key('Ctrl+W')
+    await app.evaluate(`(() => { const t = performance.now(); while (performance.now() - t < 120) {} return 1 })()`)
+  })
+  check('…after a long frame too, it fades where it stands', closedDrift(frames, 'golf') < 0.5, `${closedDrift(frames, 'golf').toFixed(1)} px`)
+  end = await settled(app)
+  check('…then nothing is left over', end.ok, end.detail)
+
   // 5. the × of the fourth, with the mouse: widths kept while the pointer is on the row, widened once it leaves
   await fresh(app, dir, 7, 0)
   const x4 = await centerOf(app, `${tabAt('delta')}?.querySelector('.tab-close')`)

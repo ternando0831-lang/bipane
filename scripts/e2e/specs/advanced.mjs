@@ -37,7 +37,7 @@ export default async function (app, check) {
   check('a changed value gets its reset button', reset === 'shown')
 
   // the main process gets its share, and keeps it for the next start (the helper's worker count)
-  await s.evaluate(setNumber('サムネイルを作る作業の数', 4))
+  await s.evaluate(setNumber('サムネイルを同時に作る数', 4))
   await s.evaluate(setNumber('一覧の応答を待つ時間', 120))
   const file = path.join(app.profile, 'tuning.json')
   let saved = null

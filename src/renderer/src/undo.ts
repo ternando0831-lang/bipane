@@ -4,7 +4,7 @@ import { api } from './api'
 import { alert, confirm } from './dialog'
 import { baseName, isInsideOf, uid } from './format'
 import type { StepState } from './journal'
-import { batchLabelChanges, forgetLabels, labelsUnder, setLabel, type LabelColor } from './labels'
+import { batchLabelChanges, forgetLabels, LABEL_NAME, labelOf, labelsUnder, setLabel, type LabelColor } from './labels'
 import { listFolder } from './listfolder'
 import { compressPaths, onOpCompleted, renameAll, runRequest, trashSilently, unzipInto } from './ops'
 import { askNewPassword, PACK_EXT, type PackFormat, type PackLevel } from './pack-dialog'
@@ -41,8 +41,8 @@ type Common = { id: string; at: number; label: string }
 export type UndoEntry = Common &
   (
     | /** `verified`: files that were read back and matched (コピーの検証), said in the 元に戻す toast */
-    { kind: 'move'; items: Moved; verified?: number }
-    | { kind: 'copy'; items: Moved; verified?: number }
+    { kind: 'move'; items: Moved; verified?: number; stopped?: boolean }
+    | { kind: 'copy'; items: Moved; verified?: number; stopped?: boolean }
     | { kind: 'rename'; items: Array<{ from: string; to: string }> }
     /** `made` / `size`: when it was made and its size then — a file changed since (edited, saved over) is not binned
      *  without asking */
@@ -54,6 +54,12 @@ export type UndoEntry = Common &
     | { kind: 'trash'; paths: string[]; since: number; until?: number; labels: Array<[string, LabelColor]> }
     /** pictures given a quarter turn (F4, 0.14): undone by the turn back */
     | { kind: 'rotate'; paths: string[]; cw: boolean }
+    /** pictures converted (画像を変換, F4): the copies made — binned by the undo, made again by the redo. One step for
+     *  them all (one per picture filled the undo list, and pushed out what came before) */
+    | { kind: 'convert'; items: Array<{ from: string; to: string; made: number; size: number }>; format: 'jpeg' | 'png'; max: number; quality: number }
+    /** カラーラベル put on or taken off: each item with the color it had before (Ctrl+Z after a label put on by mistake
+     *  undid the delete before it instead) */
+    | { kind: 'label'; items: Array<[string, LabelColor | null]>; color: LabelColor | null }
   )
 /** An entry as a step makes it: the id and the time are given when it goes on. */
 export type NewUndo = UndoEntry extends infer E ? (E extends unknown ? Omit<E, 'id' | 'at'> : never) : never
@@ -130,7 +136,8 @@ onOpCompleted((r) => {
       : r.kind === 'copy'
         ? t('コピー {n} 件', { n: items.length })
         : t('移動 {n} 件', { n: items.length })
-  pushUndo({ kind: r.kind, items, label, ...(r.progress.verified ? { verified: r.progress.verified } : {}) })
+  // (`stopped`: 中止 pressed part-way — the 元に戻す toast says so, not "コピーしました" as if it had gone through)
+  pushUndo({ kind: r.kind, items, label, ...(r.progress.verified ? { verified: r.progress.verified } : {}), ...(r.progress.cancelled ? { stopped: true } : {}) })
 })
 
 /**
@@ -389,6 +396,13 @@ async function reverse(e: UndoEntry): Promise<Outcome> {
       return restoreTrashed(e)
     case 'rotate':
       return turnPictures(e.paths, !e.cw, t('元に戻せませんでした'))
+    case 'convert':
+      return binConverted(e)
+    case 'label':
+      batchLabelChanges(() => {
+        for (const [p, c] of e.items) setLabel([p], c)
+      })
+      return 'done'
     case 'rename': {
       const back = e.items.map((i) => ({ from: i.to, to: i.from }))
       const stale = await renameStale(back)
@@ -537,7 +551,73 @@ async function forward(e: UndoEntry): Promise<Outcome> {
       return renameSteps(e.items, t('やり直せませんでした'))
     case 'rotate':
       return turnPictures(e.paths, e.cw, t('やり直せませんでした'))
+    case 'convert':
+      return convertAgain(e)
+    case 'label':
+      setLabel(
+        e.items.map(([p]) => p),
+        e.color
+      )
+      return 'done'
   }
+}
+
+/** Undo of 画像を変換: the copies it made go to the bin (asked first about any changed since) */
+async function binConverted(e: Extract<UndoEntry, { kind: 'convert' }>): Promise<Outcome> {
+  const stats = await Promise.all(e.items.map((i) => api.fs.stat(i.to)))
+  const live = e.items.filter((_, k) => !!stats[k])
+  if (!live.length) {
+    await alert(t('元に戻せませんでした'), t('作成した項目が見つかりません'))
+    return 'gone'
+  }
+  const changed = e.items.filter((i, k) => {
+    const st = stats[k]
+    return !!st && (st.size !== i.size || st.mtime > i.made + 2000)
+  })
+  if (
+    changed.length &&
+    !(await confirm(
+      t('ファイルは作成後に変更されています'),
+      changed.length === 1
+        ? t('{name} をごみ箱に移動しますか？', { name: baseName(changed[0].to) })
+        : t('{n} 個のファイルが作成後に変更されています。ごみ箱に移動しますか？', { n: changed.length }),
+      t('ごみ箱へ'),
+      true
+    ))
+  )
+    return 'cancelled'
+  return (await trashSilently(live.map((i) => i.to))) ? 'done' : 'cancelled'
+}
+
+/** Redo of 画像を変換: each copy made again (a name taken meanwhile is left alone) */
+async function convertAgain(e: Extract<UndoEntry, { kind: 'convert' }>): Promise<Outcome> {
+  const failed: string[] = []
+  let made = 0
+  for (const i of e.items) {
+    if (await api.fs.exists(i.to)) continue
+    try {
+      await api.shell.convertImage({ path: i.from, dest: i.to, format: e.format, max: e.max, quality: e.quality })
+      i.made = Date.now()
+      i.size = (await api.fs.stat(i.to))?.size ?? 0
+      made++
+    } catch (err) {
+      failed.push(`${baseName(i.from)}: ${(err as Error).message}`)
+    }
+  }
+  if (failed.length) await alert(t('やり直せませんでした'), failed.join('\n'))
+  return made ? 'done' : 'gone'
+}
+
+/**
+ * カラーラベル put on `paths` (null: taken off) as one step Ctrl+Z takes back — the menu's dots, クイックルック's 1〜7 / 0,
+ * the palette. Nothing changing (the color they all have already) is no step.
+ */
+export function labelWithUndo(paths: string[], color: LabelColor | null): void {
+  if (!paths.length) return
+  const items = paths.map((p): [string, LabelColor | null] => [p, labelOf(p) ?? null])
+  if (items.every(([, c]) => c === color)) return
+  setLabel(paths, color)
+  pushUndo({ kind: 'label', items, color, label: color ? t('ラベル: {color}', { color: LABEL_NAME[color] }) : t('ラベルを外す') })
 }
 
 /** A quarter turn of each picture (the helper: a JPEG's orientation tag, else its pixels). Gone when none is there */

@@ -28,6 +28,11 @@ export const VIEW_LABEL: Record<ViewMode, string> = {
 }
 /** Explorer's layout keys: Ctrl+Shift+ this digit */
 export const VIEW_KEY: Record<ViewMode, number> = { xlarge: 1, large: 2, icons: 3, list: 5, details: 6, tiles: 7 }
+/** Explorer's layout keys Ctrl+Shift+1〜8 (by physical key, so JIS / US layouts agree): 1 extra large, 2 large, 3 medium,
+ *  4-5 list (Explorer's 小アイコン is a list too), 6 details, 7-8 tiles (8 is Explorer's コンテンツ: the nearest here) */
+export function viewForDigit(n: number): ViewMode {
+  return n === 1 ? 'xlarge' : n === 2 ? 'large' : n === 3 ? 'icons' : n <= 5 ? 'list' : n === 6 ? 'details' : 'tiles'
+}
 /** grid views of a picture over its name (icons / large / extra large) */
 export function isGridView(v: ViewMode): v is 'icons' | 'large' | 'xlarge' {
   return v === 'icons' || v === 'large' || v === 'xlarge'
@@ -43,6 +48,10 @@ export interface HistoryView {
   scrollTop: number
   cursor?: string
   selected: string[]
+  /** the search results (or フラット表示, a ラベル's list) that were up at this step when a folder was opened from them:
+   *  戻る brings them back, as Explorer's does — they were gone, and the words with them */
+  search?: NonNullable<Tab['search']>
+  searchMode?: boolean
 }
 
 export interface Tab {
@@ -326,9 +335,14 @@ export const settings: Settings = {
 
 const sameKey = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
 
-/** Record a visit (dedupe case-insensitively, newest first, capped). */
+/** Record a visit (dedupe case-insensitively, newest first, capped). Kept up to the most the setting allows: a smaller
+ *  number only shows fewer (shownRecent) — set lower and back up, the older ones were gone for good. */
 export function noteRecent(path: string): void {
-  settings.recent = [path, ...settings.recent.filter((p) => !sameKey(p, path))].slice(0, settings.tuning.recentMax)
+  settings.recent = [path, ...settings.recent.filter((p) => !sameKey(p, path))].slice(0, RECENT_MAX)
+}
+/** 最近のフォルダー as many as 高度な設定 says to show */
+export function shownRecent(): string[] {
+  return settings.recent.slice(0, settings.tuning.recentMax)
 }
 export function isFavorite(path: string): boolean {
   return settings.favorites.some((f) => sameKey(f.path, path))
@@ -416,6 +430,8 @@ export interface PersistedState extends Partial<Prefs> {
   splitRatio: number
   /** the navigation pane's width (px) */
   sideWidth?: number
+  /** the preview pane's width (px) */
+  previewWidth?: number
   single?: boolean
   preview?: boolean
   columns?: ColumnSettings
@@ -491,6 +507,7 @@ export function loadPersisted(): PersistedState | null {
       activePane: s.activePane === 1 ? 1 : 0,
       splitRatio: typeof s.splitRatio === 'number' && Number.isFinite(s.splitRatio) ? s.splitRatio : 0.5,
       sideWidth: typeof s.sideWidth === 'number' && Number.isFinite(s.sideWidth) ? s.sideWidth : undefined,
+      previewWidth: typeof s.previewWidth === 'number' && Number.isFinite(s.previewWidth) ? s.previewWidth : undefined,
       single: !!s.single,
       preview: !!s.preview,
       columns: sanitizeColumns(s.columns),

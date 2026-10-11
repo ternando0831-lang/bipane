@@ -63,6 +63,20 @@ export interface JumpCategory {
   items: JumpItem[]
 }
 
+/**
+ * What the list may hold now: none of the folders the user took off it (「この一覧から削除」 — given again, Windows
+ * leaves the whole category out, and the next list brought them back), and no more than Windows shows (`max`, its
+ * 「ジャンプ リストに表示する最近使った項目の数」): the recent ones give way first.
+ */
+export function withoutRemoved(places: JumpPlaces, removedArgs: string[], max: number, launch: JumpLaunch): JumpPlaces {
+  const gone = new Set(removedArgs.map((a) => a.trim().toLowerCase()))
+  const keep = (p: string): boolean => !gone.has([...launch.baseArgs, folderArg(p)].join(' ').toLowerCase())
+  const pinned = places.pinned.filter((f) => keep(f.path))
+  let recent = places.recent.filter(keep)
+  if (max > 0) recent = recent.slice(0, Math.max(0, max - pinned.length))
+  return { pinned: max > 0 ? pinned.slice(0, max) : pinned, recent }
+}
+
 /** The categories for Electron's setJumpList (empty ones left out: Windows refuses a category without items) */
 export function jumpCategories(places: JumpPlaces, launch: JumpLaunch, names: { pinned: string; recent: string }): JumpCategory[] {
   const item = (title: string, p: string): JumpItem => ({

@@ -15,14 +15,12 @@ export const pane: Record<string, Phrase> = {
   更新: 'Refresh',
   // filter / search box
   絞り込み: 'Filter',
-  'このフォルダーの絞り込み / サブフォルダーも検索 の切替': 'Switch between filtering this folder and searching subfolders',
   '{where} とサブフォルダーを検索（Enter）': 'Search {where} and subfolders (Enter)',
   '{where} を絞り込み': 'Filter {where}',
   // column header
   'ドラッグで幅を変更（ダブルクリックで既定）': 'Drag to resize (double-click for default)',
   列幅をリセット: 'Reset column widths',
   // crumbs / tab bar context menus
-  パスをコピー: 'Copy as path',
   タブを複製: 'Duplicate tab',
   タブを閉じる: 'Close tab',
   他のタブを閉じる: 'Close other tabs',
@@ -39,11 +37,10 @@ export const pane: Record<string, Phrase> = {
   名前を変更できませんでした: "Couldn't rename it",
   '{done} / {total} 件まで完了\n{message}': 'Completed {done} / {total}\n{message}',
   '名前の変更 {n} 件': (v) => `Rename ${plural(v['n'] ?? '', 'item')}`,
-  まとめて名前を変更: 'Rename all',
+  まとめて名前を変更: 'Batch rename',
   // transfer to the other pane
-  '2画面モードで使えます': 'Available in two-pane view',
-  '右上のレイアウトボタン{key}で2画面にすると、反対側へのコピー／移動ができます。':
-    'Switch to two-pane view with the layout button in the top right{key} to copy or move items to the other pane.',
+  '右上の［1 画面 / 2 画面の切り替え］{key}で 2 画面にすると、反対側へのコピー／移動ができます。':
+    'Switch to two panes with “Switch between one and two panes” at the top right{key} to copy or move items to the other pane.',
   反対側はホーム画面です: 'The other pane is on Home',
   '反対側のペインでフォルダーを開いてから実行してください。': 'Open a folder in the other pane first.',
   同じフォルダーです: 'Same folder',
@@ -66,10 +63,8 @@ export const pane: Record<string, Phrase> = {
   '検索中…': 'Searching…',
   '検索できませんでした: {error}': "Couldn't search: {error}",
   見つかりませんでした: 'No results',
-  一致する項目がありません: 'No matching items',
   このフォルダーは空です: 'This folder is empty',
-  '検索 "{query}": {n} 件': (v) => `Search "${v['query']}": ${plural(v['n'] ?? '', 'result')}`,
-  '（上限で打ち切り）': '(stopped at the limit)',
+  '（上限で打ち切り）': ' (stopped at the limit)',
   ' / {n} 項目を走査': ' / Scanned {n} items',
-  '（{n} 個中）': '(of {n})'
+  '（{n} 個中）': ' (of {n})'
 }

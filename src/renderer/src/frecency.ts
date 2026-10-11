@@ -98,6 +98,19 @@ export function forgetVisit(path: string): void {
   if (load().delete(path.toLowerCase())) save()
 }
 
+/** Deleted: the folder and every folder in it (they would lead to an error from Ctrl+G for weeks) */
+export function forgetVisitsUnder(path: string): void {
+  const k = path.toLowerCase().replace(/\\+$/, '')
+  const m = load()
+  let changed = false
+  for (const key of [...m.keys()])
+    if (key === k || key.startsWith(k + '\\')) {
+      m.delete(key)
+      changed = true
+    }
+  if (changed) save()
+}
+
 /** (the tests: start from what is stored now) */
 export function resetVisitsCache(): void {
   visits = null

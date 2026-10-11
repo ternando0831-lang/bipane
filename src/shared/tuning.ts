@@ -4,7 +4,7 @@
 // Limits that guard against crafted files (archive bombs, huge images) or the memory are not here, on purpose.
 
 export type TuningGroup = 'timing' | 'memory' | 'search' | 'preview' | 'speed' | 'network' | 'compare' | 'archive' | 'look'
-export type TuningUnit = 'ms' | 's' | 'px' | '%' | 'items' | 'days' | 'times' | 'KB' | 'min' | 'jobs'
+export type TuningUnit = 'ms' | 's' | 'px' | '%' | 'items' | 'photos' | 'days' | 'times' | 'KB' | 'min' | 'jobs'
 
 export interface TuningSpec {
   group: TuningGroup
@@ -40,7 +40,7 @@ export const TUNING = {
   liveSearchMs: { group: 'search', def: 350, min: 100, max: 2000, step: 50, unit: 'ms' },
   // プレビュー
   textPreviewKB: { group: 'preview', def: 64, min: 16, max: 1024, step: 16, unit: 'KB' },
-  qlPrefetch: { group: 'preview', def: 1, min: 0, max: 3, step: 1, unit: 'items' },
+  qlPrefetch: { group: 'preview', def: 1, min: 0, max: 3, step: 1, unit: 'photos' },
   // 速さ
   thumbWorkers: { group: 'speed', def: 0, min: 0, max: 12, step: 1, unit: 'jobs', auto: true, restart: true },
   dirSizeJobs: { group: 'speed', def: 3, min: 1, max: 8, step: 1, unit: 'jobs' },
@@ -48,7 +48,7 @@ export const TUNING = {
   netListS: { group: 'network', def: 60, min: 10, max: 300, step: 5, unit: 's' },
   netItemS: { group: 'network', def: 15, min: 5, max: 120, step: 5, unit: 's' },
   netDownS: { group: 'network', def: 30, min: 5, max: 300, step: 5, unit: 's' },
-  pollS: { group: 'network', def: 1.5, min: 1, max: 30, step: 0.5, unit: 's' },
+  pollS: { group: 'speed', def: 1.5, min: 1, max: 30, step: 0.5, unit: 's' },
   // フォルダーの比較・新しい方だけ上書き
   mtimeSlackS: { group: 'compare', def: 2, min: 0, max: 10, step: 1, unit: 's' },
   // 書庫 (shorter only: a password kept longer is a password lying around longer)

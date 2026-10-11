@@ -498,6 +498,9 @@ export interface NativeMenuResult {
   none?: boolean
   error?: string
   unavailable?: boolean
+  /** with `unavailable`: the helper ended while the menu was up (a shell extension took it down) — it starts again with
+   *  the next call, so trying again is enough */
+  retry?: boolean
 }
 
 export interface ClipboardFiles {
@@ -673,6 +676,8 @@ export interface ExploreApi {
     /** The Windows accent color (#rrggbb) and its changes. */
     accent(): Promise<string>
     onAccent(cb: (color: string) => void): () => void
+    /** 常駐: the × is about to hide the window (a player stops and lets go of its file) */
+    onHiding(cb: () => void): () => void
   }
   /** Absolute paths of dropped files. Pass an array of File — a FileList turns into `{}` across the bridge. */
   archive: {
@@ -720,6 +725,9 @@ export interface ExploreApi {
     launchPaths(): Promise<string[]>
     /** A second launch of the app asked us to open this path. */
     onOpenPath(cb: (p: string) => void): () => void
+    /** the helper (exploreme-shell.exe) is given up on for this session: now, or before the page asked */
+    helperDown(): Promise<boolean>
+    onHelperDown(cb: () => void): () => void
     /** the page's UI language, so the main process speaks the same one (its error messages) */
     setLang(lang: 'ja' | 'en'): void
     /** The app's version (package.json) */

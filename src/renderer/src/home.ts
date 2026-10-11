@@ -3,15 +3,18 @@ import { t } from '@shared/i18n'
 import { api } from './api'
 import { driveMenu } from './eject'
 import { existsCached } from './exists'
-import { baseName, formatDate, formatSize, parentOf, stubEntry } from './format'
+import { baseName, formatDate, formatSize, isHomePath, parentOf, stubEntry } from './format'
+import { infoToast } from './dialog'
 import { iconEl } from './icons'
 import { showMenu, type MenuItem } from './menu'
 import { ICON_CLOCK, ICON_DRIVE, ICON_FOLDER, ICON_STAR, icon, PLACE_ICONS, type NavWhere } from './sidebar'
-import { isFavorite, settings } from './state'
+import { pinLabel, settings, shownRecent } from './state'
 
 export interface HomeHost {
   /** open a folder in this pane / a new tab / the other pane */
   open(path: string, where: NavWhere): void
+  /** two panes shown (「反対側のペインで開く」 is offered only then) */
+  otherVisible?(): boolean
   openFile(path: string): void
   toggleFavorite(path: string): void
   removeRecent(path: string): void
@@ -24,6 +27,15 @@ export interface HomeHost {
   /** 前回のタブ: what the last session had open (this start was on the home page), until it is reopened */
   lastSession?(): { tabs: number; names: string[] } | null
   reopenLast?(): void
+  /** the card picked (a click, the keys): what the preview shows, as for an item of the list */
+  picked?(path: string, isDir: boolean): void
+  /** Space: クイックルック on the card picked */
+  quickLook?(): void
+}
+
+/** パスのコピー from a card, as from the list */
+function copyPath(path: string): void {
+  void api.shell.copyText(path).then(() => infoToast(t('パスをコピーしました'), 1500))
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
@@ -46,10 +58,14 @@ export class HomeView {
     this.root.addEventListener('keydown', (e) => this.onKey(e))
   }
 
+  /** The keyboard to the card it was on last (Tab back from the other pane, 1 画面 / 2 画面): it went to the first one. */
   focus(): void {
-    const first = this.root.querySelector<HTMLElement>('.hcard')
-    ;(first ?? this.root).focus({ preventScroll: true })
+    const cards = this.cards()
+    const last = this.lastPath ? cards.find((c) => c.dataset['path'] === this.lastPath) : undefined
+    ;(last ?? cards[0] ?? this.root).focus({ preventScroll: true })
   }
+  /** the card picked last on this page (by path: the page is rebuilt) */
+  private lastPath: string | null = null
 
   private cards(): HTMLElement[] {
     return Array.from(this.root.querySelectorAll<HTMLElement>('.hcard'))
@@ -64,13 +80,31 @@ export class HomeView {
       e.preventDefault()
       cards[Math.max(0, Math.min(cards.length - 1, i))].focus()
     }
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') return go(cur + 1)
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') return go(cur - 1)
+    if (e.altKey) return
+    if (e.key === 'ArrowRight') return go(cur + 1)
+    if (e.key === 'ArrowLeft') return go(cur - 1)
+    // ↑ ↓: the card above / below in the grid, as in the list's icons and Explorer's home (↓ went to the card on the
+    // right); at the top or the bottom it stays
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      if (cur < 0) return go(0)
+      const next = vertical(cards, cur, e.key === 'ArrowDown' ? 1 : -1)
+      if (next >= 0) cards[next].focus()
+      return
+    }
     if (e.key === 'Home') return go(0)
     if (e.key === 'End') return go(cards.length - 1)
+    // Space: クイックルック, as on an item of the list (it scrolled the page)
+    if (e.key === ' ' && !e.ctrlKey) {
+      e.preventDefault()
+      if (cur >= 0 && !e.repeat) this.host.quickLook?.()
+      return
+    }
     if (e.key === 'Enter' && cur >= 0) {
       e.preventDefault()
-      openers.get(cards[cur])?.(e.ctrlKey ? 'tab' : 'active')
+      // the list's keys: Ctrl+Enter the other pane (a new tab with one pane), Ctrl+Shift+Enter a new tab behind
+      const where: NavWhere = !e.ctrlKey ? 'active' : e.shiftKey ? 'bgtab' : this.host.otherVisible?.() ? 'other' : 'tab'
+      openers.get(cards[cur])?.(where)
     }
   }
 
@@ -78,6 +112,10 @@ export class HomeView {
   private select(c: HTMLElement): void {
     for (const x of this.root.querySelectorAll<HTMLElement>('.hcard.selected')) if (x !== c) x.classList.remove('selected')
     c.classList.add('selected')
+    const path = c.dataset['path']
+    if (!path) return
+    this.lastPath = path
+    this.host.picked?.(path, c.dataset['dir'] === '1')
   }
 
   private card(opts: { label: string; sub?: string; path: string; isDir: boolean; icon: Node; menu?: MenuItem[]; fill?: number }): HTMLElement {
@@ -85,6 +123,7 @@ export class HomeView {
     c.tabIndex = 0
     c.title = opts.path
     c.dataset['path'] = opts.path
+    c.dataset['dir'] = opts.isDir ? '1' : '0'
     const ic = el('div', 'hcard-icon')
     ic.append(opts.icon)
     const text = el('div', 'hcard-text')
@@ -104,37 +143,33 @@ export class HomeView {
     // folder or a file (the user, 2026-10-07) — or the second click of a double click landed on an item of the folder
     // the first had opened. 設定「シングルクリックで開く」 opens on one click here too, as in the list
     c.addEventListener('focus', () => this.select(c))
+    // (a Ctrl or middle click: a new tab behind the current one, as from the list — here it came to the front)
     c.addEventListener('click', (e) => {
       this.select(c)
-      if (settings.singleClick && e.detail === 1) open(e.ctrlKey ? 'tab' : 'active')
+      if (settings.singleClick && e.detail === 1) open(e.ctrlKey ? 'bgtab' : 'active')
     })
     c.addEventListener('dblclick', (e) => {
-      if (!settings.singleClick) open(e.ctrlKey ? 'tab' : 'active')
+      if (!settings.singleClick) open(e.ctrlKey ? 'bgtab' : 'active')
     })
-    c.addEventListener('auxclick', (e) => e.button === 1 && open('tab'))
+    c.addEventListener('auxclick', (e) => e.button === 1 && open('bgtab'))
     c.addEventListener('contextmenu', (e) => {
       e.preventDefault()
       const items: MenuItem[] = opts.isDir
         ? [
             { label: t('開く'), action: () => open('active') },
             { label: t('新しいタブで開く'), action: () => open('tab') },
-            { label: t('反対側のペインで開く'), action: () => open('other') },
+            // (one pane: the other is out of sight — it opened there unseen)
+            ...(this.host.otherVisible?.() ?? true ? [{ label: t('反対側のペインで開く'), action: () => open('other') }] : []),
             { separator: true },
-            {
-              label: settings.shareQuickAccess
-                ? isFavorite(opts.path)
-                  ? t('クイック アクセスから外す')
-                  : t('クイック アクセスにピン留め')
-                : isFavorite(opts.path)
-                  ? t('お気に入りから削除')
-                  : t('お気に入りに追加'),
-              action: () => this.host.toggleFavorite(opts.path)
-            }
+            // (the same words as the list's and the navigation pane's: here it said 「お気に入りに追加」 for the same pin)
+            { label: pinLabel(opts.path), action: () => this.host.toggleFavorite(opts.path) },
+            ...(isHomePath(opts.path) ? [] : [{ label: t('パスのコピー'), action: () => copyPath(opts.path) }])
           ]
         : [
             { label: t('開く'), action: () => open('active') },
-            // (with the file selected there, as from the tray, the history and the palette: R4)
-            { label: t('フォルダーを開く'), action: () => (this.host.reveal ? this.host.reveal(opts.path) : this.host.open(parentOf(opts.path) ?? opts.path, 'active')) }
+            // (with the file selected there, as from the tray, the history and the palette: R4 — named as there too)
+            { label: t('ファイルの場所を開く'), action: () => (this.host.reveal ? this.host.reveal(opts.path) : this.host.open(parentOf(opts.path) ?? opts.path, 'active')) },
+            { label: t('パスのコピー'), action: () => copyPath(opts.path) }
           ]
       if (opts.menu) items.push({ separator: true }, ...opts.menu)
       items.push({ separator: true }, { label: t('プロパティ'), action: () => void api.shell.properties([opts.path]) })
@@ -188,7 +223,7 @@ export class HomeView {
           })
         )
     const favs = shared ? [] : pinCards
-    const recent = settings.recent.map((p) =>
+    const recent = shownRecent().map((p) =>
       this.card({
         label: baseName(p) || p,
         sub: parentOf(p) ?? '',
@@ -201,8 +236,9 @@ export class HomeView {
     const greeting = el('div', 'hgreet')
     greeting.append(el('div', 'hgreet-title', t('ホーム')), el('div', 'hgreet-sub', t('よく使う場所と最近の項目')))
     const sections = [
-      this.section(t('クイックアクセス'), PLACE_ICONS.home, quick),
-      this.section(t('お気に入り'), ICON_STAR, favs),
+      this.section(t('クイック アクセス'), PLACE_ICONS.home, quick),
+      // (named as the navigation pane names them: 「お気に入り」 here and 「ピン留め」 there were the same folders)
+      this.section(t('ピン留め'), ICON_STAR, favs),
       this.section(t('最近のフォルダー'), ICON_CLOCK, recent)
     ]
     // the keyboard on a card stays on that card (or at its place) once the page is rebuilt: the card it was on leaves
@@ -265,6 +301,33 @@ export class HomeView {
 
 /** each card's way of opening what it shows (Enter, the double click) */
 const openers = new WeakMap<HTMLElement, (where: NavWhere) => void>()
+
+/**
+ * The card in the nearest row below (`dir` 1) or above (-1) the one at `cur`, the one closest under / over its middle —
+ * rows of one section, or the next section's first row. -1 when there is none.
+ */
+function vertical(cards: HTMLElement[], cur: number, dir: 1 | -1): number {
+  const r = cards[cur].getBoundingClientRect()
+  const mid = r.left + r.width / 2
+  const middle = r.top + r.height / 2
+  let best = -1
+  let bestRow = Infinity
+  let bestDx = Infinity
+  cards.forEach((c, i) => {
+    if (i === cur) return
+    const q = c.getBoundingClientRect()
+    if (dir > 0 ? q.top <= middle : q.bottom >= middle) return
+    // how far the row is (smaller: nearer); cards of one row share it within a pixel
+    const row = dir > 0 ? q.top : -q.bottom
+    const dx = Math.abs(q.left + q.width / 2 - mid)
+    if (row < bestRow - 1 || (Math.abs(row - bestRow) <= 1 && dx < bestDx)) {
+      best = i
+      bestRow = row
+      bestDx = dx
+    }
+  })
+  return best
+}
 
 /** what the drives and the recent files were when a home page last asked (both home pages share it) */
 let slower: { drives: DriveInfo[]; files: RecentFile[] } | null = null

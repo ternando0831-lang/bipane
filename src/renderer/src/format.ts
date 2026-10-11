@@ -92,6 +92,15 @@ export function formatDuration(ms: number): string {
 /** `foldersFirst`: Explorer's way (folders on top whatever the sort); off mixes them (設定 → 一覧の見た目). */
 export function sortEntries(entries: Entry[], key: SortKey, asc: boolean, foldersFirst = true): Entry[] {
   const dir = asc ? 1 : -1
+  // 種類 by the type's name as the column shows it, then the extension (.txt and .log — both テキスト ドキュメント —
+  // were apart, .jpg and .jpeg, .htm and .html too); one name per kind of item, worked out once
+  const types = new Map<string, string>()
+  const typeOf = (e: Entry): string => {
+    const k = (e.isDir ? (e.isLink ? 'l' : 'd') : 'f') + e.ext
+    let v = types.get(k)
+    if (v === undefined) types.set(k, (v = typeLabel(e)))
+    return v
+  }
   const cmp = (a: Entry, b: Entry): number => {
     if (foldersFirst && a.isDir !== b.isDir) return a.isDir ? -1 : 1
     let r = 0
@@ -106,7 +115,7 @@ export function sortEntries(entries: Entry[], key: SortKey, asc: boolean, folder
         r = a.birthtime - b.birthtime
         break
       case 'ext':
-        r = collator.compare(a.ext, b.ext)
+        r = collator.compare(typeOf(a), typeOf(b)) || collator.compare(a.ext, b.ext)
         break
       case 'attrs':
         r = collator.compare(a.attrs, b.attrs)

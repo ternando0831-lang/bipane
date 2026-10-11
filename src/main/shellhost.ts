@@ -92,7 +92,7 @@ function start(): Promise<boolean> {
   const exe = exePath()
   if (!existsSync(exe)) {
     console.error('[exploreme-shell] missing', exe)
-    disabled = true
+    giveUp()
     return Promise.resolve(false)
   }
   ready = new Promise<boolean>((resolve) => {
@@ -112,7 +112,7 @@ function start(): Promise<boolean> {
     let parts: string[] = []
     c.on('error', (err) => {
       console.error('[exploreme-shell] spawn failed', err.message)
-      disabled = true
+      giveUp()
       settle(false)
     })
     c.stderr?.on('data', (d: Buffer) => console.error(String(d).trimEnd()))
@@ -179,7 +179,7 @@ function start(): Promise<boolean> {
       console.error(`[exploreme-shell] exited with ${code}`)
       if (crashes.length >= 3) {
         console.error('[exploreme-shell] crashing repeatedly: falling back to the Node implementations')
-        disabled = true
+        giveUp()
       }
     })
     // a helper that never says "ready" is as good as none: stop it (its exit counts as a crash), so the next call
@@ -217,6 +217,18 @@ export function warmUp(): void {
 /** True when the helper is running (or can still be started). */
 export function available(): boolean {
   return !disabled
+}
+
+/** The helper is given up on for this session (its exe missing — a virus scanner may take it —, it would not start, or
+ *  it kept crashing): the page says so once, instead of thumbnails and type names going plain with nothing said. */
+const downListeners = new Set<() => void>()
+export function onGiveUp(fn: () => void): void {
+  downListeners.add(fn)
+}
+function giveUp(): void {
+  if (disabled) return
+  disabled = true
+  for (const fn of downListeners) fn()
 }
 
 /**

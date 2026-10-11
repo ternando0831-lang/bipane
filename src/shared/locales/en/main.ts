@@ -9,17 +9,15 @@ export const main: Record<string, Phrase> = {
   アクセスが拒否されました: 'Access is denied',
   ファイルが使用中です: 'The file is in use by another program',
   同じ名前が既に存在します: 'An item with the same name already exists',
-  フォルダが空ではありません: 'The folder is not empty',
-  名前または引数が正しくありません: 'The name or argument is not valid',
-  フォルダではありません: 'Not a folder',
-  フォルダです: 'This is a folder',
+  フォルダーが空ではありません: 'The folder is not empty',
+  名前が正しくありません: 'The name is not valid',
+  フォルダーです: 'This is a folder',
   空き容量が足りません: 'There is not enough free space',
   ドライブをまたぐ操作に失敗しました: 'The operation failed across drives',
   デバイスの準備ができていません: 'The device is not ready',
   '応答がありません（ネットワークや外付けドライブを確認してください）': 'Not responding (check the network or an external drive)',
   // netguard.ts
   '{server} から応答がありません': '{server} is not responding',
-  'ごみ箱に移動できませんでした ({code})': 'Could not move to the Recycle Bin ({code})',
   // drive type labels (listing.ts)
   'リムーバブル ディスク': 'Removable disk',
   'ネットワーク ドライブ': 'Network drive',
@@ -27,10 +25,9 @@ export const main: Record<string, Phrase> = {
   'RAM ディスク': 'RAM disk',
   'ローカル ディスク': 'Local disk',
   // fsops.ts
-  一意な名前を作れませんでした: 'Could not create a unique name',
   '項目を数えています…': 'Counting items…',
-  フォルダを自分自身の中にはコピーできません: 'A folder cannot be copied into itself',
-  フォルダを自分自身の中には移動できません: 'A folder cannot be moved into itself',
+  フォルダーを自分自身の中にはコピーできません: 'A folder cannot be copied into itself',
+  フォルダーを自分自身の中には移動できません: 'A folder cannot be moved into itself',
   種類が異なる同名の項目があります: 'An item with the same name but a different type already exists',
   '{name}: シンボリック リンク／ジャンクションはコピーしません': '{name}: symbolic links / junctions are not copied',
   '検証しています: {name}': 'Verifying: {name}',
@@ -79,11 +76,11 @@ export const main: Record<string, Phrase> = {
   公開されている版がまだありません: 'No version has been published yet',
   'ダウンロードしたファイルが壊れていました。次の確認でやり直します': 'The download was damaged; it will be tried again at the next check',
   '名前の文字コードを読み取れない項目が {n} 件あります（古い日本語の書庫など）。名前が正しく展開されていない可能性があります':
-    '{n} item names are in an encoding that could not be read (an old Japanese archive, for example). Their names may not have come out right',
+    (v) =>
+      `${plural(v['n'] ?? '', 'item name')} in an encoding that could not be read (an old Japanese archive, for example): ${Number(String(v['n'] ?? '').replace(/[^\d]/g, '')) === 1 ? 'its name' : 'their names'} may not have come out right`,
   // v0.10.0: Quick Access, the notification area
   フォルダーではありません: 'This is not a folder',
   'Bipane を開く': 'Open Bipane',
-  '再起動して更新 ({version})': 'Restart to update ({version})',
   終了: 'Exit',
   // v0.12 (R4)
   "中身が壊れています（元の書庫が壊れている可能性があります）": "The contents are damaged (the archive itself may be damaged)",

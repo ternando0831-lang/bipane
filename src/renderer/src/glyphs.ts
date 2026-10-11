@@ -34,6 +34,22 @@ export const G = {
   // a pin on a tab (F7), a jump (F8)
   drive: 'M2 9.5h12v4H2zM4.5 11.5h.01M8 9.5V6M5 6h6M8 6V2.5',
   rotate: 'M3.5 8a4.5 4.5 0 1 0 1.3-3.2M3.5 2.5v2.5H6',
+  /** the other way round (rotate, mirrored): 右に回転 and 左に回転 side by side were one icon */
+  rotateLeft: 'M12.5 8a4.5 4.5 0 1 1-1.3-3.2M12.5 2.5v2.5H10',
+  /** a picture (the menu of the picture commands) */
+  image: 'M1.5 2.5h13v11h-13zM1.5 11l3.5-3.5 3 3 2-2 3.5 3.5M10.5 6.2h.01',
+  /** 画像を変換: a picture and the arrows of a swap */
+  convert: 'M1.5 4.5h7v7h-7zM10.5 6h4M13 4.5 14.5 6 13 7.5M14.5 10h-4M12 8.5 10.5 10 12 11.5',
+  /** ハッシュ: a # */
+  hash: 'M6 2 5 14M11 2l-1 12M2.5 5.5h11M2 10.5h11',
+  /** パターンで選択: an asterisk */
+  pattern: 'M8 3v10M3.7 5.5l8.6 5M3.7 10.5l8.6-5',
+  /** このフォルダーで削除した項目: the bin with an arrow coming out */
+  binRestore: 'M2.5 4h11M6 4V2h4v2M4 4l.8 10.5h6.4L12 4M8 12.5V7.5M6.2 9.3 8 7.5l1.8 1.8',
+  /** a tag: カラーラベル */
+  label: 'M2.5 2.5h5.5l6 6-5.5 5.5-6-6zM5.5 5.5h.01',
+  /** a wrench: the tools of a file (its hash, the internet's mark) */
+  tools: 'M10.5 1.5a3 3 0 0 0-2.8 4L2 11.2 4.8 14l5.7-5.7a3 3 0 0 0 4-2.8l-1.8 1.8-2-.5-.5-2z',
   unblock: 'M8 1.5 13.5 3.5v4c0 3.2-2.4 5.6-5.5 7-3.1-1.4-5.5-3.8-5.5-7v-4zM5.8 8l1.6 1.6L10.5 6.5',
   twins: 'M2.5 3.5h6v8h-6zM7.5 5.5h6v8h-6z',
   pin: 'M9.5 1.5l5 5-2 .5-2.5 2.5-.5 3-1.5 1.5-3-3-3.5 3.5M5.5 9.5 2.5 6.5 4 5l3-.5L9.5 2z',

@@ -45,7 +45,8 @@ export const settings: Record<string, Phrase> = {
   一覧の見た目: 'File list',
   隠しファイルを表示する: 'Show hidden items',
   'Windows の保護されたファイルは表示しません': 'Protected Windows files stay hidden',
-  '名前の変更では、表示しない設定でも拡張子を編集できます': 'Renaming always shows the whole name, extension included',
+  '表示しないときは、名前の変更でも拡張子はそのまま残ります（エクスプローラーと同じ）。拡張子を変えるときは表示にしてください':
+    "When hidden, renaming keeps the extension as it is (as File Explorer does). To change an extension, show them",
   表示しない: 'Hide',
   行の間隔: 'Row spacing',
   詳細表示と一覧表示の行の高さ: 'Row height in the Details and List views',
@@ -98,7 +99,6 @@ export const settings: Record<string, Phrase> = {
     'Features you turn off leave the keys, menus, command palette and navigation pane.',
   'Space で大きなプレビュー。オフにすると Space は項目の選択になります': 'A large preview on Space. When off, Space selects the item',
   コマンドパレット: 'Command palette',
-  '操作・タブ・フォルダーを名前で探して実行': 'Find any command, tab or folder by name',
   カラーラベル: 'Color labels',
   '項目に色を付けて、ナビゲーションから色ごとに一覧できます': 'Color items and list them by color from the navigation pane',
   '開いているタブ一式に名前を付けて保存し、あとで丸ごと開き直せます': 'Save the open tabs under a name and reopen them together later',
@@ -119,11 +119,9 @@ export const settings: Record<string, Phrase> = {
   '対象の場所はすぐに見つかり、ファイルの中身も検索できます。オフにすると毎回フォルダーをたどります':
     'Indexed places answer at once, file contents included. When off, every search walks the folders',
   サムネイル: 'Thumbnails',
-  '中／大アイコンで、画像や動画の縮小版を表示します。オフにするとアイコンだけ': 'Show pictures and videos as thumbnails in the icon views. When off, icons only',
   // ショートカット
   ショートカット: 'Keyboard shortcuts',
   '変えたい操作の「変更」を押してから、新しいキーを押します（Esc でやめる）。': 'Press "Change" next to a command, then the new keys (Esc cancels).',
-  すべて既定に戻す: 'Reset all',
   '変更したショートカットをすべて既定のキーに戻しますか？': 'Put every shortcut back to its default keys?',
   戻す: 'Reset',
   キーを外す: 'Remove shortcut',
@@ -131,7 +129,6 @@ export const settings: Record<string, Phrase> = {
   なし: 'None',
   変更: 'Change',
   'キーを押してください…': 'Press the keys…',
-  'Ctrl か Alt と組み合わせるか、F キーなどを使ってください': 'Add Ctrl or Alt, or use a key like F2',
   キーが重なっています: 'Shortcut already in use',
   '{key} は「{name}」に割り当てられています。「{target}」に付け替えますか？': '{key} is assigned to "{name}". Give it to "{target}" instead?',
   付け替える: 'Reassign',
@@ -145,7 +142,6 @@ export const settings: Record<string, Phrase> = {
   もう一方のペインへ: 'The other pane',
   左のペインへ: 'The left pane',
   右のペインへ: 'The right pane',
-  アドレスバー: 'Address bar',
   取り消し: 'Cancel',
   先頭の項目へ: 'First item',
   最後の項目へ: 'Last item',
@@ -181,7 +177,7 @@ export const settings: Record<string, Phrase> = {
   // v0.8.0
   '写真の RAW と JPEG を組にする': "Keep a photo's RAW and JPEG together",
   'クイックルックでの写真の選別で、同じ名前の JPEG／HEIC と RAW・.xmp・.aae・Live Photo の .mov を 1 枚として表示し、削除とカラーラベルを組ごとに行います。まとめて名前を変更（連番）でも同じ名前にします。一覧ではそれぞれ表示します':
-    'When culling photos in Quick Look, a JPEG / HEIC and the RAW, .xmp, .aae and Live Photo .mov of the same name show as one photo and are deleted and labelled together. Batch renaming (numbering) gives them one name too. The list still shows each file',
+    'When culling photos in Quick Look, a JPEG / HEIC and the RAW, .xmp, .aae and Live Photo .mov of the same name show as one photo and are deleted and labelled together. Batch rename (numbering) gives them one name too. The list still shows each file',
   // v0.9.0
   'Mac の付属ファイルを除く': 'Leave out the files a Mac adds',
   'Mac で作った書庫を展開するときや中を表示するときに、__MACOSX フォルダー・.DS_Store・「._」で始まるファイルを除き、Mac 流に分解された文字（「が」が「か」と「゛」になっているもの）の名前を元に戻します':
@@ -191,14 +187,12 @@ export const settings: Record<string, Phrase> = {
     'In two panes, marks how the two folders differ (only on one side, newer, older, another size) and copies just what differs to the other side{key}',
   '（{key}）': ' ({key})',
   // v0.10.0
-  ピン留め: 'Pins',
+  ピン留め: 'Pinned',
   'Windows のクイック アクセスと共有する': "Share with Windows' Quick access",
   'ピン留めをエクスプローラーのクイック アクセスと同じにします（ファイルを開く・保存するダイアログにも出ます）。並びと名前はエクスプローラーと同じで、変えるときはエクスプローラーで変えます。オフにすると、そのときのピン留めを Bipane だけのものとして残します':
     "Your pins are File Explorer's Quick access (they show in the Open and Save dialogs too), in File Explorer's order and under its names — change those in File Explorer. Turned off, the pins you have then stay as Bipane's own",
   常駐: 'Keep running',
   閉じても通知領域に残す: 'Stay in the notification area when closed',
-  '× で閉じてもバックグラウンドで待機し、次に開くのがすぐになります。終了するときは、通知領域のアイコンを右クリックして「終了」を選びます':
-    'Closing the window with × leaves Bipane waiting in the background, so it opens again at once. To exit, right-click its icon in the notification area and choose Exit',
   'Windows の設定（アプリ → スタートアップ）でオフになっているため、サインイン時には起動しません':
     "It's turned off in Windows Settings (Apps → Startup), so it won't start when you sign in",
   サインイン時の起動を変更できませんでした: "Couldn't change starting at sign-in",

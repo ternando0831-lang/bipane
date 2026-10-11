@@ -60,6 +60,10 @@ export function fitEntry(e: UndoEntry, max = ENTRY_CHARS): { entry: UndoEntry; p
       return { entry: { ...e, labels: [], paths: cut(e.paths, size({ ...e, paths: [], labels: [] })) }, partial: true }
     case 'rotate':
       return { entry: { ...e, paths: cut(e.paths, size({ ...e, paths: [] })) }, partial: true }
+    case 'convert':
+      return { entry: { ...e, items: cut(e.items, size({ ...e, items: [] })) }, partial: true }
+    case 'label':
+      return { entry: { ...e, items: cut(e.items, size({ ...e, items: [] })) }, partial: true }
     default:
       return { entry: e, partial: true }
   }
@@ -169,6 +173,23 @@ export function readEntry(v: unknown): UndoEntry | null {
       const paths = strs(e['paths'])
       return paths.length && typeof e['cw'] === 'boolean' ? { ...base, kind: 'rotate', paths, cw: e['cw'] } : null
     }
+    case 'convert': {
+      const items = (Array.isArray(e['items']) ? e['items'] : [])
+        .map((x) => x as { from?: unknown; to?: unknown; made?: unknown; size?: unknown } | null)
+        .filter((x): x is { from: string; to: string; made: number; size: number } => !!x && isStr(x.from) && isStr(x.to) && isNum(x.made) && isNum(x.size))
+        .map((x) => ({ from: x.from, to: x.to, made: x.made, size: x.size }))
+      const format = e['format'] === 'png' ? 'png' : e['format'] === 'jpeg' ? 'jpeg' : null
+      if (!items.length || !format || !isNum(e['max']) || !isNum(e['quality'])) return null
+      return { ...base, kind: 'convert', items, format, max: e['max'], quality: e['quality'] }
+    }
+    case 'label': {
+      const color = (c: unknown): LabelColor | null | undefined => (c === null ? null : COLORS.has(c as string) ? (c as LabelColor) : undefined)
+      const items = (Array.isArray(e['items']) ? e['items'] : [])
+        .filter((x): x is [string, unknown] => Array.isArray(x) && isStr(x[0]) && color(x[1]) !== undefined)
+        .map(([p, c]): [string, LabelColor | null] => [p, color(c) as LabelColor | null])
+      const to = color(e['color'])
+      return items.length && to !== undefined ? { ...base, kind: 'label', items, color: to } : null
+    }
     default:
       return null
   }
@@ -210,6 +231,10 @@ export function touchedPaths(e: UndoEntry): string[] {
     case 'trash':
     case 'rotate':
       return e.paths
+    case 'convert':
+      return e.items.flatMap((i) => [i.from, i.to])
+    case 'label':
+      return e.items.map(([p]) => p)
   }
 }
 

@@ -9,15 +9,53 @@ import { el, type ViewCtx } from './ctx'
 const CANNOT_PLAY = (): string => t('このアプリでは再生できない形式です')
 
 /**
+ * The picture in the stage: in place of the one before (kept while this one was decoded, stepping with the arrows),
+ * or added.
+ */
+export function putPicture(stage: HTMLElement, img: HTMLImageElement): void {
+  const prev = stage.querySelector(':scope > .pv-prev')
+  if (prev && prev !== img) prev.replaceWith(img)
+  else if (!img.isConnected) stage.append(img)
+}
+
+// the volume and 消音 last set on a player: the next file plays at it (each came at 100%, sound on)
+const VOLUME_KEY = 'explore-me:volume'
+let volume = ((): { v: number; muted: boolean } => {
+  try {
+    const s = JSON.parse(localStorage.getItem(VOLUME_KEY) ?? 'null') as { v?: unknown; muted?: unknown } | null
+    return { v: typeof s?.v === 'number' && s.v >= 0 && s.v <= 1 ? s.v : 1, muted: s?.muted === true }
+  } catch {
+    return { v: 1, muted: false }
+  }
+})()
+
+/**
  * Video / audio Chromium may play. Tried first: when it cannot (the container or codec is not in Chromium, or a video
  * decodes with no picture — Theora, HEVC without the hardware), the player goes and Windows' thumbnail and details
- * stand in, with a button to open it in its own app.
+ * stand in, with a button to open it in its own app. A song plays under its album art (Windows' thumbnail of it).
  */
 export function playable(ctx: ViewCtx, video: boolean): void {
   const player = (tag: 'video' | 'audio'): HTMLMediaElement => {
     const m = el(tag, 'pv-media')
     m.controls = true
     m.preload = 'metadata'
+    // (the menu's ダウンロード did nothing: downloads are stopped in this app)
+    m.setAttribute('controlslist', 'nodownload')
+    m.volume = volume.v
+    m.muted = volume.muted
+    m.addEventListener('volumechange', () => {
+      volume = { v: m.volume, muted: m.muted }
+      try {
+        localStorage.setItem(VOLUME_KEY, JSON.stringify(volume))
+      } catch {
+        /* a convenience only */
+      }
+    })
+    // クイックルック: it plays as it comes up, and Tab reaches its controls (Space there plays and pauses)
+    if (ctx.quickLook) {
+      m.autoplay = true
+      m.tabIndex = 0
+    }
     m.src = fileUrl(ctx.e.path)
     return m
   }
@@ -35,22 +73,28 @@ export function playable(ctx: ViewCtx, video: boolean): void {
     gaveUp = true
     if (ctx.alive()) void ctx.fallback(CANNOT_PLAY(), true)
   }
-  const m = player(video ? 'video' : 'audio')
-  m.addEventListener('error', () => giveUp(m))
-  // a video with no picture Chromium can decode (Theora, HEVC without the hardware) — or a sound-only .mp4: the
-  // sound may still play, under Windows' thumbnail
-  if (m instanceof HTMLVideoElement)
-    m.addEventListener('loadedmetadata', () => {
-      if (m.videoWidth || !ctx.alive()) return
-      drop(m)
-      const a = player('audio')
-      a.addEventListener('error', () => {
-        const box = a.closest('.pv-fallback') // the sound will not play either: this box gives way to the plain one
-        giveUp(a)
-        box?.remove()
-      })
-      void ctx.fallback(t('映像はこのアプリでは再生できません（音声は再生できます）'), true, a)
+  // the sound alone, under Windows' thumbnail (a song's album art); one that will not play either gives its box up to
+  // the plain one
+  const soundOnly = (note: string | null): void => {
+    const a = player('audio')
+    a.addEventListener('error', () => {
+      const box = a.closest('.pv-fallback')
+      giveUp(a)
+      box?.remove()
     })
+    void ctx.fallback(note, !!note, a)
+  }
+  if (!video) return soundOnly(null)
+  const m = player('video')
+  m.addEventListener('error', () => giveUp(m))
+  m.addEventListener('loadedmetadata', () => {
+    if (!ctx.alive() || !(m instanceof HTMLVideoElement)) return
+    if (m.videoWidth) return ctx.row(t('寸法'), `${m.videoWidth} × ${m.videoHeight}`, 'System.Image.Dimensions')
+    // no picture Chromium can decode (Theora, HEVC without the hardware) — or a sound-only .mp4 / .webm: the sound
+    // plays (said so: "映像は再生できません" read as a broken video for a file that has none)
+    drop(m)
+    soundOnly(t('音声のみを再生します'))
+  })
   ctx.stage.append(m)
 }
 
@@ -101,13 +145,15 @@ export async function wicImage(ctx: ViewCtx): Promise<void> {
   const img = el('img', 'pv-image')
   img.alt = e.name
   img.addEventListener('dblclick', () => void api.shell.open(e.path))
+  // (stepping from a picture: it takes that one's place without fading in)
+  if (ctx.stage.querySelector(':scope > .pv-prev')) img.classList.add('instant')
   if (!decoded.has(decodeKey(e, px))) {
     // while it is decoded: the list's thumbnail of it, or the one Windows has cached (a few ms), shown soft
     const listed = listedThumb(e)
     const soft = (url: string): void => {
       img.src = url
       img.classList.add('pv-placeholder')
-      ctx.stage.append(img)
+      putPicture(ctx.stage, img)
     }
     if (listed) soft(listed)
     else
@@ -123,7 +169,7 @@ export async function wicImage(ctx: ViewCtx): Promise<void> {
   }
   img.src = r.url
   img.classList.remove('pv-placeholder')
-  if (!img.isConnected) ctx.stage.append(img)
+  putPicture(ctx.stage, img)
   if (r.w && r.h) {
     ctx.row(t('寸法'), `${r.w} × ${r.h}`, 'System.Image.Dimensions')
     // its own size (decoded to fit, it is smaller): クイックルックの等倍 shows it at this size

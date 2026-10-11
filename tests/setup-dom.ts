@@ -20,5 +20,7 @@ class StubElement {
   }
 }
 const g = globalThis as unknown as { document?: unknown; window?: unknown }
-g.document ??= { createElement: (tag: string) => new StubElement(tag) }
-g.window ??= { explore: {} }
+// (getElementById / addEventListener: modules that hook into the page as they load — dialog.ts' toasts, pane.ts' window
+// focus — find nothing to hook and go on)
+g.document ??= { createElement: (tag: string) => new StubElement(tag), getElementById: () => null }
+g.window ??= { explore: {}, addEventListener: () => undefined }

@@ -42,6 +42,19 @@ export function otherLanguage(key: string): string[] {
   return [key]
 }
 
+/** English → the Japanese key, made when first asked (the table is the other way round) */
+let toJa: Map<string, string> | null = null
+/**
+ * A label built from translated parts ("表示: 大アイコン", "Sort: Date modified") in the other language, part by part:
+ * a choice of view or sort was found by its group's name only.
+ */
+export function otherWords(label: string): string[] {
+  const parts = label.split(/:\s*/).filter(Boolean)
+  if (getLang() === 'ja') return parts.map((p) => en[p]).filter((x): x is string => typeof x === 'string')
+  toJa ??= new Map(Object.entries(en).flatMap(([k, v]): Array<[string, string]> => (typeof v === 'string' ? [[v, k]] : [])))
+  return parts.map((p) => toJa!.get(p)).filter((x): x is string => !!x)
+}
+
 const MRU_KEY = 'explore-me:palette-mru'
 /** rows drawn at most (the commands alone are over 80; tabs, pins, places and drives come on top) */
 const SHOW_MAX = 200
@@ -115,7 +128,7 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
 
   // the names as they are compared (textmatch.ts fold: ﾌｫﾙﾀﾞｰ finds フォルダー), once per opening
   const foldedAll = all.map((it) => ({ label: fold(it.label), keys: (it.keywords ?? []).map((k) => fold(k)) }))
-  const render = (): void => {
+  const render = (fresh = false): void => {
     const q = fold(input.value.trim())
     const scored: Array<{ it: PaletteItem; s: number }> = []
     all.forEach((it, n) => {
@@ -134,13 +147,20 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
     })
     const rank = (it: PaletteItem): number => {
       const r = mru.indexOf(it.id)
-      return (r < 0 ? 0 : 60 - r) + (it.boost ?? 0)
+      // (one used lately that cannot run now does not come first: Enter on it did nothing)
+      return it.disabled ? -1 : (r < 0 ? 0 : 60 - r) + (it.boost ?? 0)
     }
     scored.sort((a, b) => b.s + rank(b.it) - (a.s + rank(a.it)))
     shown = scored.slice(0, SHOW_MAX).map((x) => x.it)
     const p = src.pathItem(input.value.trim())
     if (p) shown.unshift(p)
     sel = Math.min(sel, Math.max(0, shown.length - 1))
+    // the highlight on one that can run (a dimmed one first: Enter did nothing) — as the list is made, not when the
+    // arrows go onto a dimmed one on purpose
+    if (fresh && shown[sel]?.disabled) {
+      const ok = shown.findIndex((x) => !x.disabled)
+      if (ok >= 0) sel = ok
+    }
     list.replaceChildren()
     if (!shown.length) list.append(el('div', 'pal-empty', t('一致するものがありません')))
     shown.forEach((it, i) => {
@@ -206,11 +226,13 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
     else if (e.key === 'ArrowUp') move(-1)
     else if (e.key === 'PageDown') move(8)
     else if (e.key === 'PageUp') move(-8)
+    // Tab / Shift+Tab move through the list as ↓ ↑ do (Tab left the box, and nothing typed went in any more)
+    else if (e.key === 'Tab' && !e.ctrlKey && !e.altKey) move(e.shiftKey ? -1 : 1)
     else e.stopPropagation() // typing goes to the box, not to the window's shortcuts
   }
   input.addEventListener('input', () => {
     sel = 0
-    render()
+    render(true)
   })
   overlay.addEventListener('mousedown', (e) => {
     if (e.target === overlay) close()
@@ -218,7 +240,7 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
   document.addEventListener('keydown', onKey, true)
   document.body.append(overlay)
   current = { close }
-  render()
+  render(true)
   input.focus()
   input.select()
 }

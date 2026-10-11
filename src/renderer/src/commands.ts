@@ -7,14 +7,15 @@ import { G } from './glyphs'
 import { iconEl } from './icons'
 import { alert } from './dialog'
 import type { PaneView } from './pane'
-import { openPalette, otherLanguage, type PaletteItem, type PaletteSource } from './palette'
+import { openPalette, otherLanguage, otherWords, type PaletteItem, type PaletteSource } from './palette'
 import { frequentFolders, visitScore } from './frecency'
-import { COLUMN_ORDER, COLUMNS, feature, GROUP_KEYS, settings, VIEW_KEY, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
+import { COLUMN_ORDER, COLUMNS, feature, GROUP_KEYS, settings, shownRecent, VIEW_KEY, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
 import type { FeatureKey } from './prefs'
 import { keyLabel } from './keys'
 import { apps, openInCode, shareFiles } from './apps'
 import { stubEntry } from './format'
-import { LABEL_COLORS, LABEL_NAME, setLabel, type LabelColor } from './labels'
+import { LABEL_COLORS, LABEL_NAME, type LabelColor } from './labels'
+import { labelWithUndo } from './undo'
 import { workspaces, workspaceSummary } from './workspaces'
 import { networkDriveDialog } from './eject'
 import { findDuplicates } from './dupes-panel'
@@ -65,6 +66,8 @@ interface Cmd {
   key: string
   /** a label built from several translated parts (view / sort choices) */
   label?: string
+  /** more words it answers to in the palette (「日付」 for 更新日時) */
+  words?: string[]
   icon?: string
   shortcut?: string
   /** false: shown dimmed (needs a folder, a selection, two panes …) */
@@ -118,12 +121,12 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'invert', key: '選択の切り替え', icon: G.invert, shortcut: 'Ctrl+I', when: folder, run: () => a().invertSelection() },
     { id: 'deselect', key: '選択の解除', icon: G.clear, shortcut: 'Ctrl+Shift+A', when: sel, run: () => a().deselectAll() },
     // 0.14: F3, F2, E5
-    { id: 'selectPattern', key: 'パターンで選択…', icon: G.selectAll, when: folder, run: () => void a().selectByPattern() },
+    { id: 'selectPattern', key: 'パターンで選択…', icon: G.pattern, when: folder, run: () => void a().selectByPattern() },
     { id: 'newFolderSel', key: '選択した項目を新しいフォルダーにまとめる', icon: G.newFolder, when: writable(sel), run: () => void a().newFolderWithSelection() },
     // 0.14: F4, F5, F6
     { id: 'rotateRight', key: '右に回転', icon: G.rotate, when: writable(sel), run: () => void a().rotateSelected(true) },
-    { id: 'rotateLeft', key: '左に回転', icon: G.rotate, when: writable(sel), run: () => void a().rotateSelected(false) },
-    { id: 'convertImage', key: '画像を変換…', icon: G.rotate, when: writable(sel), run: () => void a().convertSelected() },
+    { id: 'rotateLeft', key: '左に回転', icon: G.rotateLeft, when: writable(sel), run: () => void a().rotateSelected(false) },
+    { id: 'convertImage', key: '画像を変換…', icon: G.convert, when: writable(sel), run: () => void a().convertSelected() },
     { id: 'unblock', key: 'ブロックの解除…', icon: G.unblock, when: writable(sel), run: () => void a().unblockSelected() },
     { id: 'dupes', key: '中身が同じファイルを探す…', icon: G.twins, when: writable(folder), run: () => void findDuplicates(a()) },
     { id: 'mapDrive', key: 'ネットワーク ドライブの割り当て…', icon: G.drive, run: () => void networkDriveDialog('map') },
@@ -131,7 +134,7 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'undo', key: '元に戻す', icon: G.undo, shortcut: 'Ctrl+Z', run: () => c.undo() },
     { id: 'redo', key: 'やり直す', icon: G.redo, shortcut: 'Ctrl+Y', run: () => c.redo() },
     { id: 'history', key: '操作の履歴', icon: G.history, shortcut: 'Ctrl+Shift+H', feature: 'history', run: () => c.openHistory('steps') },
-    { id: 'deletedHere', key: 'このフォルダーで削除した項目', icon: G.delete, feature: 'history', when: writable(folder), run: () => c.openHistory('deleted') },
+    { id: 'deletedHere', key: 'このフォルダーで削除した項目', icon: G.binRestore, feature: 'history', when: writable(folder), run: () => c.openHistory('deleted') },
     { id: 'toOtherCopy', key: '反対側へコピー', icon: G.toOtherCopy, shortcut: 'Shift+F5', when: () => sel() && dual(), run: () => void a().transferToOther('copy') },
     { id: 'toOtherMove', key: '反対側へ移動', icon: G.toOtherMove, shortcut: 'Shift+F6', when: () => sel() && dual(), run: () => void a().transferToOther('move') },
     { id: 'copyTo', key: 'コピー先…', icon: G.copy, when: cursor, run: () => c.sendTo('copy') },
@@ -154,7 +157,7 @@ export function commandList(c: CommandContext): Cmd[] {
     },
     { id: 'size', key: 'フォルダーのサイズを計算', icon: G.size, shortcut: 'Alt+S', when: writable(() => sel() && need(a().selectedEntries.some((e) => e.isDir), () => t('フォルダーを選んでいるときに使えます'))), run: () => a().computeSelectedSizes() },
     { id: 'properties', key: 'プロパティ', icon: G.properties, shortcut: 'Alt+Enter', when: writable(folder), run: () => a().showProperties() },
-    { id: 'hash', key: 'ハッシュ (SHA-256) を計算', icon: G.properties, when: writable(() => cursor() && need(!a().cursorEntry!.isDir, () => t('ファイルを選んでいるときに使えます'))), run: () => void a().computeHash() },
+    { id: 'hash', key: 'ハッシュ (SHA-256) を計算', icon: G.hash, when: writable(() => cursor() && need(!a().cursorEntry!.isDir, () => t('ファイルを選んでいるときに使えます'))), run: () => void a().computeHash() },
     { id: 'terminal', key: 'ターミナルで開く', icon: G.terminal, shortcut: 'Ctrl+`', when: writable(folder), run: () => void api.shell.openTerminal(a().tab.path) },
     { id: 'vscode', key: 'VS Code で開く', icon: G.code, when: writable(() => folder() && !!apps.code), run: () => openInCode(a().selectedPaths.length === 1 ? a().selectedPaths[0] : a().tab.path) },
     { id: 'share', key: '共有', icon: G.share, when: writable(() => sel() && need(a().selectedEntries.every((e) => !e.isDir), () => t('ファイルだけを選んでいるときに使えます'))), run: () => shareFiles(a().selectedPaths) },
@@ -162,7 +165,7 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'address', key: 'アドレス バーに移動', icon: G.link, shortcut: 'Alt+D', run: () => a().beginPathEdit() },
     { id: 'filter', key: 'このフォルダーを絞り込み', icon: G.view, shortcut: 'Ctrl+E', when: folder, run: () => a().focusFilter() },
     { id: 'searchSub', key: 'サブフォルダーも検索', icon: G.view, shortcut: 'Ctrl+Shift+F', when: writable(folder), run: () => a().toggleSearchMode() },
-    { id: 'refresh', key: '最新の情報に更新', icon: G.refresh, shortcut: 'F5', run: () => void a().refresh() },
+    { id: 'refresh', key: '最新の情報に更新', icon: G.refresh, shortcut: 'F5', run: () => void a().refreshOrSearch() },
     { id: 'back', key: '戻る', shortcut: 'Alt+←', run: () => a().back() },
     { id: 'forward', key: '進む', shortcut: 'Alt+→', run: () => a().forward() },
     { id: 'up', key: '上のフォルダーへ', shortcut: 'Alt+↑', when: folder, run: () => a().up() },
@@ -176,7 +179,7 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'jump', key: 'よく使うフォルダーへ移動…', icon: G.jump, shortcut: 'Ctrl+G', feature: 'palette', run: () => openPalette(jumpSource(c), '', t('よく使うフォルダー・ピン留め・最近のフォルダーから探す')) },
     { id: 'hidden', key: '隠しファイルの表示を切り替え', icon: G.hidden, shortcut: 'Ctrl+H', run: () => c.setShowHidden(!settings.showHidden) },
     { id: 'preview', key: 'プレビュー ウィンドウの表示を切り替え', icon: G.preview, shortcut: 'Alt+P', run: () => c.togglePreview() },
-    { id: 'layout', key: '2 画面と 1 画面を切り替え', icon: G.otherPane, shortcut: 'Ctrl+Shift+D', run: () => c.setSingle(c.dual()) },
+    { id: 'layout', key: '1 画面 / 2 画面の切り替え', icon: G.otherPane, shortcut: 'Ctrl+Shift+D', run: () => c.setSingle(c.dual()) },
     { id: 'swap', key: '左右のペインを入れ替え', icon: G.otherPane, shortcut: 'Ctrl+U', when: dual, run: () => c.swapPanes() },
     { id: 'sync', key: 'ペインの同期ナビゲーション', icon: G.link, shortcut: 'Ctrl+Shift+S', feature: 'syncNav', when: dual, run: () => c.setSyncNav(!settings.syncNav) },
     // フォルダーの比較: on / off, then what it offers while on
@@ -188,7 +191,7 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'revealNav', key: 'ナビゲーション ウィンドウで表示', shortcut: 'Ctrl+Shift+E', when: folder, run: () => c.revealInNav(a().tab.path) },
     { id: 'theme', key: 'テーマを切り替え（システム → ライト → ダーク）', icon: G.theme, shortcut: 'Ctrl+Shift+L', run: () => c.cycleTheme() },
     { id: 'settings', key: '設定', icon: G.settings, shortcut: 'Ctrl+,', run: () => c.openSettings() },
-    { id: 'help', key: 'キーボードショートカット', shortcut: 'F1', run: () => c.toggleHelp() }
+    { id: 'help', key: 'キーボード ショートカット', shortcut: 'F1', run: () => c.toggleHelp() }
   ]
   list.push({ id: 'wsSave', key: 'ワークスペースとして保存…', icon: G.newTab, feature: 'workspaces', run: () => c.saveWorkspace() })
   list.push({ id: 'usage', key: '容量の内訳', icon: G.size, feature: 'usage', when: writable(folder), run: () => a().toggleUsage() })
@@ -199,10 +202,10 @@ export function commandList(c: CommandContext): Cmd[] {
       id: 'label-' + col,
       key: 'ラベル',
       label: `${t('ラベル')}: ${LABEL_NAME[col]}`,
-      icon: G.star,
+      icon: G.label,
       feature: 'labels',
       when: writable(sel),
-      run: () => setLabel(a().selectedPaths, col)
+      run: () => labelWithUndo(a().selectedPaths, col)
     })
     list.push({
       id: 'labelled-' + col,
@@ -213,7 +216,7 @@ export function commandList(c: CommandContext): Cmd[] {
       run: () => c.showLabel(col)
     })
   }
-  list.push({ id: 'label-clear', key: 'ラベルを外す', icon: G.clear, feature: 'labels', when: writable(sel), run: () => setLabel(a().selectedPaths, null) })
+  list.push({ id: 'label-clear', key: 'ラベルを外す', icon: G.clear, feature: 'labels', when: writable(sel), run: () => labelWithUndo(a().selectedPaths, null) })
   // one entry per view mode and per sort column, so "large" / "日付" find them directly
   for (const m of VIEW_MODES) {
     list.push({
@@ -231,6 +234,8 @@ export function commandList(c: CommandContext): Cmd[] {
       id: 'sort-' + k,
       key: '並べ替え',
       label: `${t('並べ替え')}: ${COLUMNS[k].label}`,
+      // (the comment above promised 「日付」: the column is 更新日時, and it found nothing)
+      words: k === 'mtime' || k === 'birthtime' || k === 'taken' ? ['日付', 'date'] : [],
       icon: G.sort,
       when: folder,
       run: () => a().sortBy(k, k !== 'mtime' && k !== 'birthtime' && k !== 'size' && k !== 'taken' && k !== 'dims' && k !== 'duration')
@@ -286,7 +291,7 @@ function folderItems(c: CommandContext): PaletteItem[] {
   }
   for (const f of settings.favorites) go(f.path, f.name, f.path, 'pin')
   for (const p of c.places()) go(p.path, p.name, p.path, 'place', true)
-  for (const r of settings.recent) go(r, baseName(r) || r, `${t('最近のフォルダー')} · ${parentOf(r) ?? ''}`, 'recent')
+  for (const r of shownRecent()) go(r, baseName(r) || r, `${t('最近のフォルダー')} · ${parentOf(r) ?? ''}`, 'recent')
   for (const v of frequentFolders(40)) go(v.path, baseName(v.path) || v.path, `${t('よく使うフォルダー')} · ${parentOf(v.path) ?? ''}`, 'freq')
   for (const d of c.drives()) go(d.path, `${d.label} (${d.path.slice(0, 2)})`, t('ドライブ'), 'drive', true)
   return out
@@ -312,7 +317,8 @@ export function paletteSource(c: CommandContext): PaletteSource {
           label: cmd.label ?? t(cmd.key),
           icon: cmd.icon,
           shortcut: keyLabel(cmd.id, cmd.shortcut) || undefined,
-          keywords: [...otherLanguage(cmd.key), cmd.id],
+          // (the parts of a built label in the other language too: "large", "medium" found no view on a Japanese screen)
+          keywords: [...otherLanguage(cmd.key), cmd.id, ...(cmd.label ? otherWords(cmd.label) : []), ...(cmd.words ?? [])],
           disabled: !!why,
           ...(why ? { hint: why } : {}),
           // asked again when it runs: the palette may have stayed open while things changed (a feature switched off in

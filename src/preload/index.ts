@@ -124,7 +124,8 @@ const api: ExploreApi = {
     confirmRecycle: () => invoke('win:confirmRecycle'),
     onMica: on<boolean>('win:mica'),
     accent: () => invoke('win:accent'),
-    onAccent: on<string>('win:accent')
+    onAccent: on<string>('win:accent'),
+    onHiding: on<void>('win:hiding')
   },
   archive: {
     create: (req) => invoke('archive:create', req),
@@ -149,6 +150,8 @@ const api: ExploreApi = {
   app: {
     launchPaths: () => invoke('app:launchPaths'),
     onOpenPath: on<string>('app:openPath'),
+    helperDown: () => invoke('app:helperDown'),
+    onHelperDown: on<void>('app:helperDown'),
     setLang: (lang) => ipcRenderer.send('app:setLang', lang),
     version: () => invoke('app:version'),
     isDefaultFileManager: () => invoke('app:isDefaultFileManager'),

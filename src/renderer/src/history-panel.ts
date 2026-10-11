@@ -11,7 +11,7 @@ import { G } from './glyphs'
 import { dateSlot } from './groups'
 import { iconEl } from './icons'
 import { clearJournal, conflictsAfter, forgetRestored, journalDays, journalRecords, onJournalChanged, touchedPaths, type JournalRecord } from './journal'
-import { batchLabelChanges, setLabel, type LabelColor } from './labels'
+import { batchLabelChanges, LABEL_NAME, setLabel, type LabelColor } from './labels'
 import { svgIcon } from './menu'
 import { shownPath } from './opreport'
 import { liveEntry, undoStep, type UndoEntry } from './undo'
@@ -93,7 +93,16 @@ function describe(e: UndoEntry): Described {
     case 'rotate': {
       const n = e.paths.length
       const turn = e.cw ? t('右に回転') : t('左に回転')
-      return { title: n === 1 ? `${turn}: ${baseName(e.paths[0])}` : t('{turn} {n} 件', { turn, n }), detail: dir(e.paths[0]), icon: G.rotate }
+      return { title: n === 1 ? `${turn}: ${baseName(e.paths[0])}` : t('{turn} {n} 件', { turn, n }), detail: dir(e.paths[0]), icon: e.cw ? G.rotate : G.rotateLeft }
+    }
+    case 'convert': {
+      const n = e.items.length
+      return { title: n === 1 ? t('変換: {name}', { name: baseName(e.items[0].to) }) : t('変換 {n} 件', { n }), detail: dir(e.items[0].to), icon: G.convert }
+    }
+    case 'label': {
+      const n = e.items.length
+      const what = e.color ? t('ラベル: {color}', { color: LABEL_NAME[e.color] }) : t('ラベルを外す')
+      return { title: n === 1 ? `${what}: ${baseName(e.items[0][0])}` : t('{what} {n} 件', { what, n }), detail: dir(e.items[0][0]), icon: G.label }
     }
   }
 }
@@ -124,6 +133,10 @@ function placeOf(r: JournalRecord): { dir: string; name?: string } | null {
       return stands ? folder(e.paths[0]) : item(e.paths[0])
     case 'rotate':
       return item(e.paths[0])
+    case 'convert':
+      return stands ? item(e.items[0].to) : item(e.items[0].from)
+    case 'label':
+      return item(e.items[0][0])
   }
 }
 
@@ -308,7 +321,7 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
   const count = h('span', 'muted')
   const clear = h('button', 'btn-link', t('履歴を消去'))
   clear.addEventListener('click', () => {
-    void confirm(t('履歴を消去'), t('記録された操作の一覧を消去します。ファイルは変わりません（このセッションの操作は、これまでどおり Ctrl+Z で元に戻せます）。'), t('消去'), true).then(
+    void confirm(t('履歴を消去'), t('記録された操作の一覧を消去します。ファイルは変わりません（アプリを起動してからの操作は、これまでどおり Ctrl+Z で元に戻せます）。'), t('消去'), true).then(
       (ok) => ok && clearJournal()
     )
   })

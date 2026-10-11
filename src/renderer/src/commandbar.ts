@@ -2,7 +2,8 @@ import { G } from './glyphs'
 import { closeMenu, isMenuOpen, showMenu, svgIcon, type MenuItem } from './menu'
 import { canPaste } from './ops'
 import type { PaneView } from './pane'
-import { COLUMNS, feature, GROUP_KEYS, settings, VIEW_KEY, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
+import { COLUMNS, feature, GROUP_KEYS, settings, type ColumnKey } from './state'
+import { viewMenuItems } from './viewmenu'
 import { keyLabel, withKey } from './keys'
 import { apps, openInCode } from './apps'
 import { api } from './api'
@@ -18,6 +19,8 @@ export interface CommandHost {
   setShowHidden(on: boolean): void
   previewVisible(): boolean
   togglePreview(): void
+  /** ファイル名拡張子 / 項目チェック ボックス from 「表示」, as 設定 changes them */
+  setListPrefs(patch: { extensions?: 'show' | 'hide'; checkboxes?: boolean }): void
   openSettings(): void
   openHistory(page: 'steps' | 'deleted'): void
   /** フォルダーの比較 (comparemode.ts) */
@@ -30,7 +33,6 @@ export interface CommandHost {
   setSyncNav(on: boolean): void
 }
 
-const VIEW_ICON = { details: G.details, list: G.list, icons: G.icons, large: G.large, xlarge: G.xlarge, tiles: G.tiles } as const
 const SORT_KEYS: ColumnKey[] = ['name', 'mtime', 'ext', 'size', 'birthtime', 'taken', 'dims', 'duration']
 
 /**
@@ -51,7 +53,7 @@ export class CommandBar {
     const p = (): PaneView => host.active()
     this.menuButton('new', G.add, t('新規作成'), t('新規作成'), () => [
       { label: t('フォルダー'), icon: G.newFolder, shortcut: keyLabel('newFolder', 'Ctrl+Shift+N'), action: () => void p().createFolder() },
-      { label: t('テキスト ドキュメント'), icon: G.newFile, action: () => void p().createFile() },
+      { label: t('テキスト ドキュメント'), icon: G.newFile, shortcut: keyLabel('newFile', ''), action: () => void p().createFile() },
       // Windows' own 「新規作成」 kinds on this PC (Word, Excel…)
       ...(newFileTypes().length ? [{ separator: true }] : []),
       ...newFileTypes().map((k) => ({ label: k.name, icon: G.newFile, action: () => void p().createFile(k) }))
@@ -79,16 +81,14 @@ export class CommandBar {
     this.menuButton('view', G.view, t('表示'), t('表示'), () => {
       const tab = p().tab
       return [
-        ...[...VIEW_MODES].reverse().map((m) => ({
-          label: VIEW_LABEL[m],
-          icon: VIEW_ICON[m],
-          checked: tab.view === m ? true : undefined,
-          shortcut: keyLabel('view-' + m, `Ctrl+Shift+${VIEW_KEY[m]}`),
-          action: () => p().setView(m)
-        })),
-        { separator: true },
-        { label: t('隠しファイル'), checked: settings.showHidden, shortcut: keyLabel('hidden', 'Ctrl+H'), action: () => host.setShowHidden(!settings.showHidden) },
-        { label: t('プレビュー ウィンドウ'), checked: host.previewVisible(), shortcut: keyLabel('preview', 'Alt+P'), action: () => host.togglePreview() },
+        ...viewMenuItems({
+          view: () => p().tab.view,
+          setView: (m) => p().setView(m),
+          setShowHidden: (on) => host.setShowHidden(on),
+          previewVisible: () => host.previewVisible(),
+          togglePreview: () => host.togglePreview(),
+          setListPrefs: (patch) => host.setListPrefs(patch)
+        }),
         // Bipane's own ways of looking at a folder (設定 → 機能 can switch them off)
         ...(feature('flat') || feature('usage') ? [{ separator: true }] : []),
         ...(feature('flat') ? [{ label: t('フラット表示'), checked: !!tab.search?.flat, disabled: p().inArchive, action: () => void p().toggleFlat() }] : []),
@@ -114,25 +114,26 @@ export class CommandBar {
         { separator: true },
         { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), disabled: home, action: () => pane.copyPaths(sel.join('\r\n') || pane.tab.path) },
         ...(ro ? [{ label: t('書庫と同じフォルダーに取り出す'), icon: G.zip, action: () => void pane.unzipSelected(false) }] : []),
-        { label: t('圧縮して zip にする'), icon: G.zip, disabled: !sel.length || ro, action: () => void pane.zipSelected() },
-        { label: t('その他の形式で圧縮…'), icon: G.zip, disabled: !sel.length || ro, action: () => void pane.packSelected() },
-        { label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: keyLabel('size', 'Alt+S'), disabled: !sel.length || ro, action: () => pane.computeSelectedSizes() },
+        { label: t('圧縮して zip にする'), icon: G.zip, shortcut: keyLabel('zip', ''), disabled: !sel.length || ro, action: () => void pane.zipSelected() },
+        { label: t('その他の形式で圧縮…'), icon: G.zip, shortcut: keyLabel('pack', ''), disabled: !sel.length || ro, action: () => void pane.packSelected() },
+        // (folders only: with files alone picked it could be pressed and did nothing)
+        { label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: keyLabel('size', 'Alt+S'), disabled: !pane.selectedEntries.some((e) => e.isDir) || ro, action: () => pane.computeSelectedSizes() },
         { label: t('中身が同じファイルを探す…'), icon: G.twins, shortcut: keyLabel('dupes', ''), disabled: home || ro, action: () => void findDuplicates(pane) },
         { label: t('ターミナルで開く'), icon: G.terminal, shortcut: keyLabel('terminal', 'Ctrl+`'), disabled: home || ro, action: () => void api.shell.openTerminal(pane.tab.path) },
-        ...(apps.code ? [{ label: t('{app} で開く', { app: apps.code }), icon: G.code, disabled: home || ro, action: () => openInCode(pane.tab.path) }] : []),
+        ...(apps.code ? [{ label: t('{app} で開く', { app: apps.code }), icon: G.code, shortcut: keyLabel('vscode', ''), disabled: home || ro, action: () => openInCode(pane.tab.path) }] : []),
         ...(feature('history')
           ? [
               { separator: true },
               { label: t('操作の履歴…'), icon: G.history, shortcut: keyLabel('history', 'Ctrl+Shift+H'), action: () => host.openHistory('steps') },
-              { label: t('このフォルダーで削除した項目…'), icon: G.delete, disabled: home || ro, action: () => host.openHistory('deleted') }
+              { label: t('このフォルダーで削除した項目…'), icon: G.binRestore, shortcut: keyLabel('deletedHere', ''), disabled: home || ro, action: () => host.openHistory('deleted') }
             ]
           : []),
         // the home page is this app's この PC: Explorer's …　there has these two (E5)
         ...(home
           ? [
               { separator: true },
-              { label: t('ネットワーク ドライブの割り当て…'), icon: G.drive, action: () => void networkDriveDialog('map') },
-              { label: t('ネットワーク ドライブの切断…'), icon: G.drive, action: () => void networkDriveDialog('disconnectDialog') }
+              { label: t('ネットワーク ドライブの割り当て…'), icon: G.drive, shortcut: keyLabel('mapDrive', ''), action: () => void networkDriveDialog('map') },
+              { label: t('ネットワーク ドライブの切断…'), icon: G.drive, shortcut: keyLabel('disconnectDrive', ''), action: () => void networkDriveDialog('disconnectDialog') }
             ]
           : []),
         { separator: true },
@@ -202,25 +203,18 @@ export class CommandBar {
       this.overflowed.push(id)
     }
   }
-  /** The buttons in … : a button runs as it would from the bar, a menu button opens its menu there. */
+  /** The buttons in … : a button runs as it would from the bar, a menu button opens its menu beside it (a submenu). */
   private overflowItems(): MenuItem[] {
-    const more = this.btns.get('more')!
     return [...this.overflowed].reverse().map((id): MenuItem => {
       const b = this.btns.get(id)!
       const [label, key] = b.title.split('  ')
       const items = this.menus.get(id)
       return {
-        label: items ? label + '…' : label,
+        label,
         icon: this.icons.get(id),
-        shortcut: key || undefined,
+        shortcut: items ? undefined : key || undefined,
         disabled: b.disabled,
-        action: items
-          ? () => {
-              // (this menu closes first; the button's own menu opens where … is)
-              const r = more.getBoundingClientRect()
-              setTimeout(() => showMenu(r.left, r.bottom + 4, items()), 0)
-            }
-          : () => b.click()
+        ...(items ? { submenu: items } : { action: () => b.click() })
       }
     })
   }
@@ -276,10 +270,10 @@ export class CommandBar {
       }
       const r = b.getBoundingClientRect()
       for (const x of this.btns.values()) x.classList.remove('open')
-      showMenu(r.left, r.bottom + 4, items())
+      // pressed while its menu is up — and no longer once the menu goes, however it goes (Esc, an item chosen with
+      // Enter, another window: the button stayed pressed until the next click anywhere)
+      showMenu(r.left, r.bottom + 4, items(), undefined, { onClose: () => b.classList.remove('open') })
       b.classList.add('open')
-      const clear = (): void => b.classList.remove('open')
-      setTimeout(() => document.addEventListener('mousedown', clear, { once: true, capture: true }), 0)
     })
     this.root.append(b)
     this.btns.set(id, b)

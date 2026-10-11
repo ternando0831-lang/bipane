@@ -61,7 +61,6 @@ export const features: Record<string, Phrase> = {
   '{n} タブ': (v) => plural(v['n'] ?? '', 'tab'),
   '{a} + {b} タブ': (v) => `${v['a']} + ${v['b']} tabs`,
   // extensions, OneDrive status, access denied
-  ファイル名の拡張子: 'File name extensions',
   エクスプローラーの設定に合わせる: 'Same as File Explorer',
   常に表示する: 'Always show',
   オンライン時に利用可能: 'Available when online',
@@ -76,7 +75,6 @@ export const features: Record<string, Phrase> = {
   'フォルダーをエクスプローラーで開くように戻しました': 'Folders open with File Explorer again',
   既定のファイラーを変更できませんでした: "Couldn't change the default file manager",
   バージョン情報: 'About',
-  起動時に更新を確認する: 'Check for updates at startup',
   今すぐ確認: 'Check now',
   'この版は自動更新に対応していません（開発版・フォルダー版）': "This copy doesn't update itself (development or folder build)",
   '更新を確認しています…': 'Checking for updates…',
@@ -85,7 +83,8 @@ export const features: Record<string, Phrase> = {
   'ダウンロードしています…': 'Downloading…',
   'バージョン {version} の準備ができました。終了すると更新されます': 'Version {version} is ready and installs when you quit',
   '更新を確認できませんでした: {message}': "Couldn't check for updates: {message}",
-  '新しいバージョン {version} の準備ができました': 'Version {version} is ready',
+  '新しいバージョン {version} の準備ができました。［あとで］を選ぶと、次に終了したときに更新されます':
+    'Version {version} is ready. With Later, it is installed the next time the app closes',
   再起動して更新: 'Restart to update',
   あとで: 'Later',
   // 共有 / VS Code
@@ -120,14 +119,12 @@ export const features: Record<string, Phrase> = {
   閉じたタブを開き直す: 'Reopen closed tab',
   隠しファイルの表示を切り替え: 'Show / hide hidden items',
   'プレビュー ウィンドウの表示を切り替え': 'Show / hide preview pane',
-  '2 画面と 1 画面を切り替え': 'Switch between two panes and one',
   左右のペインを入れ替え: 'Swap panes',
   'ナビゲーション ウィンドウで表示': 'Show in navigation pane',
   'テーマを切り替え（システム → ライト → ダーク）': 'Switch theme (system → light → dark)',
   // the preview's viewers for more file types (viewers/*.ts)
-  既定のアプリで開く: 'Open in its app',
+  既定のアプリで開く: 'Open in default app',
   このアプリでは再生できない形式です: "This format can't be played here",
-  '映像はこのアプリでは再生できません（音声は再生できます）': "The picture can't be played here (the sound can)",
   この形式の画像を表示できませんでした: "This picture couldn't be shown",
   ページ: 'Pages',
   '{n} ページ（1 ページ目を表示）': (v) => `${plural(v['n'] ?? '', 'page')} (showing the first)`,
@@ -136,7 +133,7 @@ export const features: Record<string, Phrase> = {
   パスワード: 'Password',
   パスワード付きの項目があります: 'Some items are password-protected',
   空の書庫です: 'The archive is empty',
-  パスワード付き: 'password',
+  パスワード付き: 'Password-protected',
   大きすぎるため中身は表示しません: 'Too large to show its contents',
   この文書を読み込めませんでした: "Couldn't read this document",
   文字のない文書です: 'The document has no text',
@@ -203,8 +200,8 @@ export const features: Record<string, Phrase> = {
   '（{apps} が使用中）': (v) => ` (in use by ${v['apps']})`,
   '、': ', ',
   ファイルの操作が終わっていません: 'File operations are still running',
-  '今閉じると、コピー中・展開中のファイルが途中のまま残ります。操作を中止して閉じますか？':
-    'Closing now would leave the files being copied or extracted half-written. Stop the operations and close?',
+  '閉じると、実行中の操作を中止します。書きかけのファイルは削除し、済んだ分は残ります。':
+    'Closing stops the operations under way: the file being written is removed, what is done stays.',
   終わるまで待つ: 'Wait until they finish',
   中止して閉じる: 'Stop and close',
   新しい: 'Newer',
@@ -238,8 +235,6 @@ export const features: Record<string, Phrase> = {
 
   // new items (Windows' own kinds)
   '新規 {name}': (v) => `New ${v['name']}`,
-  'その他の新規作成…': 'More new items…',
-
   // grouping, 撮影日時
   撮影日時: 'Date taken',
   撮影日時なし: 'No date taken',
@@ -298,7 +293,6 @@ export const features: Record<string, Phrase> = {
   ファイルの場所を開く: 'Open file location',
   フォルダーの場所を開く: 'Open folder location',
   'ナビゲーション ウィンドウの幅（ダブルクリックで元に戻す）': 'Width of the navigation pane (double-click to reset)',
-  '1画面 / 2画面の切替': 'Switch between one pane and two',
   '隠しファイルを表示 / 隠す': 'Show / hide hidden items',
   仮置きをこのフォルダーへ移動: 'Move the Shelf into this folder',
   仮置きをこのフォルダーへコピー: 'Copy the Shelf into this folder',
@@ -347,8 +341,6 @@ export const features: Record<string, Phrase> = {
   一致する操作はありません: 'No matching activity',
   まだ記録された操作はありません: 'Nothing recorded yet',
   履歴を消去: 'Clear history',
-  '記録された操作の一覧を消去します。ファイルは変わりません（このセッションの操作は、これまでどおり Ctrl+Z で元に戻せます）。':
-    "Clears the list of recorded activity. Your files don't change (what you did in this session can still be undone with Ctrl+Z).",
   消去: 'Clear',
   '{n} 件（{days} 日分まで記録します）': (v) => `${plural(v['n'] ?? '', 'entry', 'entries')} (up to ${v['days']} days are kept)`,
   元の場所に同じ名前の項目があります: 'An item with the same name is at the original location',
@@ -362,8 +354,6 @@ export const features: Record<string, Phrase> = {
   コピーできませんでした: "Couldn't copy",
   移動できませんでした: "Couldn't move",
   // …and the report at its end: what failed, and a retry
-  '{n} 件の項目をコピーできませんでした': (v) => `Couldn't copy ${plural(v['n'] ?? '', 'item')}`,
-  '{n} 件の項目を移動できませんでした': (v) => `Couldn't move ${plural(v['n'] ?? '', 'item')}`,
   'ほかの項目は処理しました。原因（使用中のファイル、空き容量、ネットワークなど）を取り除いてから［再試行］を押すと、失敗した項目だけをもう一度処理します。':
     'Everything else went through. Once the cause is gone (a file in use, free space, the network…), Try again sends only the items that failed.',
   'ほかの項目は処理しました。次の項目は、そのままでは処理できません。': "Everything else went through. These items can't be handled as they are.",
@@ -376,12 +366,11 @@ export const features: Record<string, Phrase> = {
   'コピーの再試行: {n} 項目': (v) => `Copy again: ${plural(v['n'] ?? '', 'item')}`,
   '移動の再試行: {n} 項目': (v) => `Move again: ${plural(v['n'] ?? '', 'item')}`,
   'コピー先の空き容量が足りません（必要: {need}、空き: {free}）': 'Not enough free space at the destination (needed: {need}, free: {free})',
-  'ファイルが大きすぎて、コピー先のファイル システム ({fs}) に置けません（上限 4 GB）': 'Too large for the destination’s file system ({fs}: 4 GB at most)',
   'ディスクの空き容量が足りません（上書きでは、新しいファイルが書き終わるまで古いファイルも残すため、両方の容量が要ります）':
     'Not enough free space (a replaced file stays until the new one is complete, so both need room)',
   'ドライブやネットワークの共有そのものはコピー・移動できません: {name}': "A drive or a network share itself can't be copied or moved: {name}",
-  '今更新すると、コピー中・展開中のファイルが途中のまま残ります。操作を中止して更新しますか？':
-    'Updating now would leave the files being copied or extracted half-written. Stop the operations and update?',
+  '更新すると、実行中の操作を中止します。書きかけのファイルは削除し、済んだ分は残ります。':
+    'Updating stops the operations under way: the file being written is removed, what is done stays.',
   中止して更新: 'Stop and update',
   '{name}: 同じ名前のフォルダーがあるため展開しません': '{name}: not extracted — a folder of that name is there',
   '安全に展開できない名前の項目が含まれているため、展開しません: {name}': 'Not extracted: it holds an item whose name cannot be extracted safely: {name}',
@@ -397,12 +386,12 @@ export const features: Record<string, Phrase> = {
 
   // archives opened as folders
   '書庫の中は読み取り専用です。取り出すには「反対側へコピー」かコピー（Ctrl+C）を使ってください':
-    'The inside of an archive is read-only. To take items out, use Copy to other side or Copy (Ctrl+C)',
+    'The inside of an archive is read-only. To take items out, use Copy to other pane or Copy (Ctrl+C)',
   書庫と同じフォルダーに取り出す: 'Extract next to the archive',
   すべて書庫と同じフォルダーに取り出す: 'Extract all next to the archive',
   書庫のプロパティ: 'Archive properties',
   '書庫の中の項目はドラッグできません。「反対側へコピー」（Shift+F5）かコピー（Ctrl+C）で取り出してください':
-    "Items inside an archive can't be dragged. Take them out with Copy to other side (Shift+F5) or Copy (Ctrl+C)",
+    "Items inside an archive can't be dragged. Take them out with Copy to other pane (Shift+F5) or Copy (Ctrl+C)",
   '書庫の中の項目はコピーします（書庫はそのまま）': 'Items inside an archive are copied (the archive stays as it is)',
   '取り出し: {n} 項目': (v) => `Taking out ${plural(v['n'] ?? '', 'item')}`,
   書庫の中のフォルダーはピン留めできません: "A folder inside an archive can't be pinned",
@@ -440,8 +429,8 @@ export const features: Record<string, Phrase> = {
   '比較: すべて同じ': 'Compared: all the same',
   違いはありません: 'No differences',
   '比較するには、両方のペインでフォルダーを開いてください': 'To compare, open a folder in both panes',
-  '右上のレイアウトボタン{key}で2画面にすると、左右のフォルダーを比較できます。':
-    'Switch to two panes with the layout button at the top right{key} to compare their folders.',
+  '右上の［1 画面 / 2 画面の切り替え］{key}で 2 画面にすると、左右のフォルダーを比較できます。':
+    'Switch to two panes with “Switch between one and two panes” at the top right{key} to compare their folders.',
   コピーする項目がありません: 'Nothing to copy',
   '左右のフォルダーを比較（こちらだけ・新しい・古い・大きさ違いに印。もう一度押すと終わる）':
     'Compare the two folders (marks what is only on one side, newer, older or another size; press again to stop)',
@@ -469,7 +458,7 @@ export const features: Record<string, Phrase> = {
   'パスワード付きの 7z は AES-256 で暗号化します。開くには 7-Zip などが要ります（エクスプローラーでは開けません）。':
     "A 7z with a password is encrypted with AES-256. Opening it takes 7-Zip or the like (File Explorer can't).",
   '7z は zip より小さくなりますが、作るのに時間がかかります（標準で 1 GB あたり約 4 分、高速なら約 1 分）。':
-    '7z comes out smaller than zip but takes longer to make (about 4 minutes per GB with Normal, about 1 with Fast).',
+    '7z comes out smaller than zip but takes longer to make (about 4 minutes per GB with Standard, about 1 with Fast).',
   'tar は項目をまとめるだけで、圧縮しません。': "tar only puts the items together; it doesn't compress them.",
   'tar.gz は Linux や Mac でよく使われる形式です。': 'tar.gz is the format Linux and Mac users often use.',
   パスワードを表示: 'Show password',
@@ -535,7 +524,7 @@ export const features: Record<string, Phrase> = {
   "そのフォルダーは見つかりません": "That folder wasn't found",
   "・{title}（{date}）": "• {title} ({date})",
   "すべて選ぶ": "Select all",
-  "選んだ {n} 項目を元に戻す": "Restore {n} selected items",
+  "選んだ {n} 項目を元に戻す": (v) => `Restore ${plural(v['n'] ?? '', 'selected item')}`,
   "選んだ項目を元に戻す": "Restore selected items",
   "{n} 項目を元に戻しました": "Restored {n} items",
   "一部を元に戻せませんでした": "Some items couldn't be restored",
@@ -549,12 +538,10 @@ export const features: Record<string, Phrase> = {
   "前の操作を処理しています。終わってからもう一度お試しください": "The previous operation is still running. Try again when it's done",
   "やり直せる操作はありません": "Nothing to redo",
   "元に戻せる操作はありません": "Nothing to undo",
-  "このセッションで元に戻せる操作はありません。前回までの操作は「操作の履歴」から戻せます": "Nothing to undo in this session. Earlier operations can be undone from Activity history",
   "操作の履歴を開く": "Open Activity history",
-  "（置き換えた {n} 件はごみ箱へ）": " ({n} replaced files went to the Recycle Bin)",
+  "（置き換えた {n} 件はごみ箱へ）": (v) => ` (${plural(v['n'] ?? '', 'replaced file')} went to the Recycle Bin)`,
   "元のタブに戻す": "Back to my tabs",
   "（キーなし）": "(no key)",
-  "パスワードは保存しません。アプリを閉じるか、15 分使わないと忘れます。": "The password isn't saved. It's forgotten when the app closes, or after 15 minutes unused.",
   "上書きの確認": "Confirm overwrite",
   "{dest} のドライブにはごみ箱がないため、上書きされる古いファイルは戻せません。続けますか？": "The drive {dest} is on has no Recycle Bin, so the older files replaced can't be brought back. Continue?",
   "このドライブにはごみ箱がないため、上書きした古いファイルは戻せません。": "This drive has no Recycle Bin, so files that are replaced can't be brought back.",
@@ -584,11 +571,10 @@ export const features: Record<string, Phrase> = {
   "Enter で検索します（フォルダーを順にたどります）": "Press Enter to search (the folders are walked one by one)",
   "「{terms}」は条件として読めないため、名前として探しました": "\"{terms}\" couldn't be read as a condition, so it was looked for in names",
   "比較: ファイルはすべて同じ": "Compare: all files are the same",
-  "（フォルダー {n} 個は中を比べていません）": " ({n} folders not compared inside)",
+  "（フォルダー {n} 個は中を比べていません）": (v) => ` (${plural(v['n'] ?? '', 'folder')} not compared inside)`,
   "・違いだけ表示": " · differences only",
   "（Enter でフォルダーをたどって検索）": " (press Enter to search by walking the folders)",
   "カラーラベル「{name}」": "Color label: {name}",
-  "Shift キーを押しながらで完全に削除": "Hold Shift to delete permanently",
   "等倍で表示": "Actual size",
   "カラーラベルはオフになっています（設定 → 機能）": "Color labels are turned off (Settings → Features)",
   "Delete でごみ箱へ・1〜7 でカラーラベル（0 で外す）・Ctrl+Z で元に戻す・Z で等倍": "Delete: to the Recycle Bin · 1–7: color label (0 removes it) · Ctrl+Z: undo · Z: actual size",
@@ -596,12 +582,12 @@ export const features: Record<string, Phrase> = {
   "日時の形は {date:YYYYMMDD_HHmmss} のように書けます（YYYY YY MM DD HH mm ss）": "The date's form can be given, as in {date:YYYYMMDD_HHmmss} (YYYY YY MM DD HH mm ss)",
   "並べ替え・名前の変更（エクスプローラーで）": "Reorder or rename (in File Explorer)",
   "フォルダーをここにドロップしてピン留め": "Drop a folder here to pin it",
-  "仮置きを空にしました（{n} 件）": "Cleared the shelf ({n} items)",
+  "仮置きを空にしました（{n} 件）": (v) => `Cleared the Shelf (${plural(v['n'] ?? '', 'item')})`,
   "一部を元に戻しました": "Partly undone",
   "クイックルックに選別のボタン（カラーラベル・ごみ箱へ）と等倍表示（クリックか Z、ドラッグで移動）": "Quick Look has culling buttons (color labels, to the Recycle Bin) and actual size (click or Z, drag to move)",
   "書庫のスマート展開: 中身が 1 つのフォルダーなら、同じ名前のフォルダーを二重に作りません": "Smart extract: an archive holding a single folder no longer ends up inside a folder of the same name",
   "新しいフォルダー・新しいテキスト文書は、その場で名前を入力できます": "New folders and text documents are named right where they appear",
-  "Ctrl+D でごみ箱へ（エクスプローラーと同じ。これまでのピン留めのキーはそのまま残ります）": "Ctrl+D moves items to the Recycle Bin, as in File Explorer (if you pinned with it, that stays)",
+  "Ctrl+D でごみ箱へ（エクスプローラーと同じ。これまでのピン留めのキーはそのまま残ります）": "Ctrl+D moves items to the Recycle Bin, as in File Explorer (where Ctrl+D pinned before, it still does)",
   "同じフォルダーへのコピーは「名前 - コピー」になります": "Copies into the same folder are named \"name - Copy\"",
   "削除の確認は、エクスプローラーの設定に合わせます": "Delete confirmation follows File Explorer's setting",
   "ごみ箱のないドライブ（USB メモリ・SD カード）での削除は、完全に削除されることを先に伝えます": "On drives without a Recycle Bin (USB sticks, SD cards), you're told first that deleting is permanent",

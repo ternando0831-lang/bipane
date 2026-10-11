@@ -2,12 +2,12 @@ import type { DriveInfo, QuickPlace } from '@shared/types'
 import { t } from '@shared/i18n'
 import { api } from './api'
 import { existsCached, forgetExists, noteDrives } from './exists'
-import { HOME_PATH, isHomePath, isInsideOf, isSamePath, joinPath, stubEntry } from './format'
+import { HOME_PATH, isHomePath, isInsideOf, isSamePath, joinPath, parentOf, stubEntry } from './format'
 import { iconEl } from './icons'
 import { G } from './glyphs'
 import { showMenu, type MenuItem } from './menu'
 import { dropEffectFor } from './pane'
-import { confirm, prompt } from './dialog'
+import { confirm, infoToast, prompt } from './dialog'
 import { driveMenu, probeEject } from './eject'
 import { settings } from './state'
 import type { TrayPanel } from './tray'
@@ -16,10 +16,13 @@ import { deleteWorkspace, onWorkspacesChanged, renameWorkspace, workspaceNameTak
 
 const ICON_SPACE = 'M2 4.5h8.5v7H2zM5.5 2.5H14v7h-1.5'
 
-export type NavWhere = 'active' | 'other' | 'tab'
+/** where a place opens: this pane, the other one, a new tab in front, or one behind (a middle / Ctrl click, as in the list) */
+export type NavWhere = 'active' | 'other' | 'tab' | 'bgtab'
 
 export interface SidebarHost {
   navigate(path: string, where: NavWhere): void
+  /** two panes shown (「反対側のペインで開く」 means nothing with one: it opened in the pane out of sight) */
+  otherVisible(): boolean
   /** files dropped onto a folder item */
   drop(paths: string[], dest: string, forceCopy: boolean): void
   /** folders dropped onto the pinned section */
@@ -115,6 +118,8 @@ export class Sidebar {
     this.renderLabels()
     onWorkspacesChanged(() => this.renderWorkspaces())
     onLabelsChanged(() => this.renderLabels())
+    // a folder on show changed: the tree's branch for it follows (folders made, renamed, deleted in the list)
+    api.fs.onChanged((dir) => this.branchChanged(dir))
     this.top.append(this.item(t('ホーム'), HOME_PATH, icon(PLACE_ICONS.home)))
     // dropping folders on the pinned list pins them
     this.pinned.addEventListener('dragover', (e) => {
@@ -209,21 +214,29 @@ export class Sidebar {
       pin.classList.add('side-pin')
       row.append(pin)
     }
+    // (a Ctrl or middle click: a new tab behind the current one, as from the list — here it came to the front)
     row.addEventListener('click', (e) => {
       if (path === PC_PATH) return opts.onToggle?.()
-      this.host.navigate(path, e.ctrlKey ? 'tab' : 'active')
+      this.host.navigate(path, e.ctrlKey ? 'bgtab' : 'active')
     })
     row.addEventListener('dblclick', () => opts.onToggle?.())
-    row.addEventListener('auxclick', (e) => e.button === 1 && path !== PC_PATH && this.host.navigate(path, 'tab'))
+    row.addEventListener('auxclick', (e) => e.button === 1 && path !== PC_PATH && this.host.navigate(path, 'bgtab'))
     row.addEventListener('contextmenu', (e) => {
       e.preventDefault()
       if (path === PC_PATH) return
       showMenu(e.clientX, e.clientY, [
         { label: t('開く'), action: () => this.host.navigate(path, 'active') },
         { label: t('新しいタブで開く'), action: () => this.host.navigate(path, 'tab') },
-        { label: t('反対側のペインで開く'), action: () => this.host.navigate(path, 'other') },
+        ...(this.host.otherVisible() ? [{ label: t('反対側のペインで開く'), action: () => this.host.navigate(path, 'other') }] : []),
         ...(opts.menu ? [{ separator: true } as MenuItem, ...opts.menu] : []),
-        ...(path === HOME_PATH ? [] : [{ separator: true } as MenuItem, { label: t('プロパティ'), action: () => void api.shell.properties([path]) }])
+        // (as from the list, the home page and the tabs: it had no パスのコピー here)
+        ...(path === HOME_PATH
+          ? []
+          : [
+              { separator: true } as MenuItem,
+              { label: t('パスのコピー'), action: () => void api.shell.copyText(path).then(() => infoToast(t('パスをコピーしました'), 1500)) },
+              { label: t('プロパティ'), action: () => void api.shell.properties([path]) }
+            ])
       ])
     })
     if (opts.folderDrop) {
@@ -418,7 +431,7 @@ export class Sidebar {
     const used = LABEL_COLORS.filter((c) => counts[c] > 0)
     this.labelGroup.hidden = !used.length
     if (!used.length) return this.labelGroup.replaceChildren()
-    const rows: HTMLElement[] = [el('side-head', t('ラベル'))]
+    const rows: HTMLElement[] = [el('side-head', t('カラーラベル'))]
     for (const c of used) {
       const dot = el('side-swatch')
       dot.style.setProperty('--sw', LABEL_HEX[c])
@@ -534,6 +547,43 @@ export class Sidebar {
         rows.push(more)
       }
     }
+  }
+
+  /**
+   * A folder changed (a pane's watch, or the app moved / renamed something there): its branch, when the tree has read
+   * it, is read again — a folder made, renamed or deleted in the list stayed as it was in the tree until the branch was
+   * closed and opened, and the old name led to 「パスが見つかりません」.
+   */
+  branchChanged(dir: string): void {
+    const key = dir.toLowerCase()
+    if (!this.children.has(key)) return
+    const was = this.branchTimers.get(key)
+    if (was) clearTimeout(was)
+    this.branchTimers.set(
+      key,
+      setTimeout(() => {
+        this.branchTimers.delete(key)
+        const before = JSON.stringify(this.children.get(key) ?? null)
+        void api.fs
+          .subdirs(dir, settings.showHidden)
+          .then(
+            (names) => void this.children.set(key, names),
+            () => void this.children.set(key, [])
+          )
+          .then(() => {
+            if (JSON.stringify(this.children.get(key)) !== before) this.renderTree()
+          })
+      }, 300)
+    )
+  }
+  private branchTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Folders moved or renamed: the branches open (and read) under the old paths go with them, and the folders on both
+   *  sides are read again. */
+  followMoves(map: (p: string) => string, pairs: Array<{ from: string; to: string }>): void {
+    const re = (k: string): string => (k === PC_PATH ? k : map(k).toLowerCase())
+    this.expanded = new Set([...this.expanded].map(re))
+    this.children = new Map([...this.children].map(([k, v]) => [re(k), v]))
+    for (const p of pairs) for (const d of [parentOf(p.from), parentOf(p.to)]) if (d) this.branchChanged(d)
   }
 
   /** 隠しファイル shown / hidden: the open branches are read again (hidden folders come or go with it). */

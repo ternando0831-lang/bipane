@@ -26,6 +26,8 @@ export async function docx(ctx: ViewCtx): Promise<void> {
   if (!main?.text) return unreadable(ctx, main?.tooBig)
   const page = el('div', 'pv-doc pv-page')
   const doc = parseXml(main.text)
+  /** the text stopped at TEXT_MAX: said at the end (it stopped with nothing to tell) */
+  let cut = false
   if (!doc) {
     // too big for DOMParser: the paragraphs' text only
     let length = 0 // (the page's textContent, rebuilt for every paragraph, made this quadratic)
@@ -33,14 +35,20 @@ export async function docx(ctx: ViewCtx): Promise<void> {
       const s = [...m.body.matchAll(/<w:t(?:\s[^<>]*)?>([^<]*)<\/w:t>/g)].map((x) => unescapeXml(x[1])).join('')
       if (s) page.append(el('p', '', s))
       length += s.length
-      if (length > TEXT_MAX) break
+      if (length > TEXT_MAX) {
+        cut = true
+        break
+      }
     }
   } else {
     const headings = headingStyles(parts['word/styles.xml']?.text)
     const body = find(doc, 'body')
     let budget = TEXT_MAX
     const block = (e: Element, into: HTMLElement): void => {
-      if (budget <= 0) return
+      if (budget <= 0) {
+        cut = true
+        return
+      }
       if (e.localName === 'p') {
         const text = runText(e)
         const style = attr(kid(kid(e, 'pPr') ?? e, 'pStyle') ?? e, 'val') ?? ''
@@ -67,6 +75,7 @@ export async function docx(ctx: ViewCtx): Promise<void> {
     if (body) for (const c of body.children) block(c, page)
   }
   if (!page.textContent!.trim()) return ctx.fallback(t('文字のない文書です'))
+  if (cut) page.append(el('div', 'pv-more', t('… 文書の先頭だけを表示しています')))
   ctx.stage.append(page)
 }
 
@@ -152,6 +161,21 @@ export function showSheets(ctx: ViewCtx, sheets: Sheet[]): void {
     if (rows === 'tooBig') return void grid.replaceChildren(el('div', 'pv-empty', t('大きすぎるため中身は表示しません')))
     if (!rows || !rows.length) return void grid.replaceChildren(el('div', 'pv-empty', t('空のシートです')))
     grid.replaceChildren(table(rows))
+    // read up to a limit: said (a sheet of 5,000 rows ended at 200 with nothing to tell there was more)
+    const cut = rows.length >= SHEET_ROWS
+    const wide = rows.some(([, cells]) => cells.length >= SHEET_COLS)
+    if (cut || wide)
+      grid.append(
+        el(
+          'div',
+          'pv-more',
+          cut && wide
+            ? t('… 先頭 {rows} 行・{cols} 列までを表示しています', { rows: SHEET_ROWS, cols: SHEET_COLS })
+            : cut
+              ? t('… 先頭 {rows} 行までを表示しています', { rows: SHEET_ROWS })
+              : t('… {cols} 列目までを表示しています', { cols: SHEET_COLS })
+        )
+      )
   }
   // a sheet that cannot be read (the file changed or went away, a damaged part) says so instead of 読み込み中… forever
   const open = (i: number): void =>

@@ -92,14 +92,20 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opt
     let n = Number(f.start.value) || 0
     const digits = Math.max(0, Math.min(8, Number(f.digits.value) || 0))
     let re: RegExp | null = null
+    // a pattern that is not a regular expression is said as that, at the box (it was "0 件変更 ／ 1 件に問題" with no row
+    // marked: nothing told which)
+    let badPattern = false
     if (mode === 'replace' && f.search.value) {
       try {
         re = new RegExp(f.regex.checked ? f.search.value : f.search.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), f.caseSensitive.checked ? 'g' : 'gi')
       } catch {
         re = null
+        badPattern = true
         problems++
       }
     }
+    if (badPattern) f.search.setAttribute('aria-invalid', 'true')
+    else f.search.removeAttribute('aria-invalid')
     // 連番: a number (and {date}) per item — per picture with 写真の組, whose raw file and sidecars take its new name
     /** item → its new name without the extension (the ones that go with a picture are not in it) */
     const seqBase = new Map<Entry, string>()
@@ -182,7 +188,9 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opt
     waiting = unread
     summary.textContent = unread
       ? t('撮影日時を読んでいます…')
-      : problems
+      : badPattern
+        ? t('正規表現が正しくありません')
+        : problems
         ? t('{n} 件変更 ／ {p} 件に問題', { n: out.length, p: problems })
         : t('{n} 件変更', { n: out.length })
     summary.classList.toggle('bad', problems > 0 && !unread)
@@ -248,7 +256,7 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opt
         numbers
       )
       panels.replace.append(
-        field(t('検索'), f.search),
+        field(t('検索する文字列'), f.search),
         field(t('置換'), f.replace),
         check(t('正規表現'), f.regex),
         check(t('大文字と小文字を区別'), f.caseSensitive),

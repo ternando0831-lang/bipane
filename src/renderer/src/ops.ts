@@ -7,6 +7,8 @@ import { alert, confirm, conflict, infoToast, modal, passwordPrompt, ProgressToa
 import { PACK_EXT, type PackFormat, type PackLevel } from './pack-dialog'
 import { baseName, isSamePath, parentOf, uid } from './format'
 import { failureText, retryRequest, shownPath } from './opreport'
+import { forgetSize, staleSizes } from './dirsize'
+import { forgetVisitsUnder } from './frecency'
 import { confirmsTrash, settings } from './state'
 
 const toasts = new Map<string, ProgressToast>()
@@ -43,8 +45,15 @@ export function notifyRenamed(pairs: Pairs): void {
  * "使用中"). Called once the user has confirmed, so cancelling a dialog leaves the player alone; `after`
  * tells the holder whether the operation went through.
  */
-let holder: { release(): void; resume(): void } = { release: () => undefined, resume: () => undefined }
-export function setFileHolder(h: { release(): void; resume(): void }): void {
+interface FileHolder {
+  release(): void
+  /** the operation did not go through: play it again */
+  resume(): void
+  /** it went through: play it again if its file is still there */
+  present(): void
+}
+let holder: FileHolder = { release: () => undefined, resume: () => undefined, present: () => undefined }
+export function setFileHolder(h: FileHolder): void {
   holder = h
 }
 async function whileReleased<T>(run: () => Promise<T>, ok: (r: T) => boolean): Promise<T> {
@@ -54,7 +63,10 @@ async function whileReleased<T>(run: () => Promise<T>, ok: (r: T) => boolean): P
     r = await run()
     return r
   } finally {
+    // failed: the file is where it was. Done: it may have been another file that went (a drop from Explorer, a delete of
+    // the item next to it) — the player comes back when its own file is still there (it stayed an empty player)
     if (r === undefined || !ok(r)) holder.resume()
+    else holder.present()
   }
 }
 
@@ -156,8 +168,8 @@ async function reportOutcome(req: OpRequest, r: OpProgress, journal: boolean): P
   const v = await modal({
     title: n
       ? req.kind === 'copy'
-        ? t('{n} 件の項目をコピーできませんでした', { n })
-        : t('{n} 件の項目を移動できませんでした', { n })
+        ? t('{n} 個の項目をコピーできませんでした', { n: n.toLocaleString() })
+        : t('{n} 個の項目を移動できませんでした', { n: n.toLocaleString() })
       : t('一部の項目を処理できませんでした'),
     wide: true,
     body: (c) => {
@@ -237,6 +249,9 @@ async function runJob(id: string, title: string, start: () => Promise<void>): Pr
   }
   // left out, renamed or damaged items: the toast only counts them, the reasons are here
   showNotes(t('次の項目は、そのままでは処理できませんでした'), result.errors)
+  // a job that failed outright says so in a dialog too, as a copy or a move does: the toast's 6 seconds passed unseen,
+  // and nothing seemed to have happened (a zip into a folder that refuses it, a damaged archive)
+  if (result.error && !result.cancelled && !result.needPassword) void alert(t('できませんでした: {title}', { title }), result.error)
   return result
 }
 
@@ -310,7 +325,7 @@ export function unlockArchive(file: string): Promise<boolean> {
       }
     },
     // (where it goes: asked whether it is written down somewhere — R4)
-    t('パスワードは保存しません。アプリを閉じるか、15 分使わないと忘れます。')
+    t('パスワードは保存しません。アプリを閉じるか、{min} 分使わないと忘れます。', { min: settings.tuning.passwordMin })
   )
 }
 
@@ -333,10 +348,24 @@ export async function unzipInto(zip: string, destDir: string): Promise<{ folder:
   let folder = `${destDir.endsWith('\\') ? destDir : destDir + '\\'}${base}`
   let overwrite = false
   if (await api.fs.exists(folder)) {
-    const c = await conflict([baseName(folder)], destDir)
-    if (!c || c === 'skip') return null
+    // what each answer does, said: Enter overwrote files in it with no word that they would not go to the recycle bin
+    // nor come back with 元に戻す, and スキップ did what キャンセル did. The safe one is the default now
+    const c = await modal({
+      title: t('同じ名前のフォルダーがあります'),
+      body: (b) =>
+        b.append(
+          h('p', 'dialog-text', t('「{name}」は既にあります。', { name: base })),
+          h('p', 'dialog-note', t('［中に展開］は、同じ名前のファイルを置き換えます（置き換えたファイルはごみ箱に入らず、元に戻せません）。'))
+        ),
+      buttons: [
+        { label: t('別の名前で展開'), value: 'rename', primary: true },
+        { label: t('中に展開'), value: 'overwrite', danger: true },
+        { label: t('キャンセル'), value: 'cancel' }
+      ]
+    })
     if (c === 'rename') folder = await uniquePath(destDir, base, '')
-    else overwrite = true
+    else if (c === 'overwrite') overwrite = true
+    else return null
   }
   for (let tries = 0; tries < 3; tries++) {
     const id = uid()
@@ -434,6 +463,11 @@ export async function copyOrMove(
       return !result.error && !result.cancelled
     } catch {
       return false
+    } finally {
+      // the folder totals counted before are from before now (a folder not on show — a drop on a folder's row — tells
+      // no watcher)
+      if (kind === 'move') for (const s of sources) forgetSize(s)
+      staleSizes([destDir, ...(kind === 'move' ? sources.map((s) => parentOf(s) ?? s) : [])])
     }
   }
   return kind === 'move' ? whileReleased(run, (ok) => ok) : run()
@@ -442,16 +476,38 @@ export async function copyOrMove(
 /** The question before the recycle bin. `more`: a line after it (クイックルック says what goes along, and that it asks
  *  once). */
 export function askTrash(paths: string[], more = ''): Promise<boolean> {
-  const message = paths.length === 1 ? t('"{name}" をごみ箱に移動しますか？', { name: baseName(paths[0]) }) : t('{n} 項目をごみ箱に移動しますか？', { n: paths.length })
+  const message = paths.length === 1 ? t('「{name}」をごみ箱に移動しますか？', { name: baseName(paths[0]) }) : t('{n} 個の項目をごみ箱に移動しますか？', { n: paths.length.toLocaleString() })
   return confirm(t('ごみ箱に移動'), more ? message + '\n' + more : message, t('ごみ箱へ'))
 }
 /** The question before deleting for good (always asked). */
 export function askRemovePermanent(paths: string[], more = ''): Promise<boolean> {
   const message =
     paths.length === 1
-      ? t('"{name}" を完全に削除します。この操作は元に戻せません。', { name: baseName(paths[0]) })
-      : t('{n} 項目を完全に削除します。この操作は元に戻せません。', { n: paths.length })
+      ? t('「{name}」を完全に削除します。この操作は元に戻せません。', { name: baseName(paths[0]) })
+      : t('{n} 個の項目を完全に削除します。この操作は元に戻せません。', { n: paths.length.toLocaleString() })
   return confirm(t('完全に削除'), more ? message + '\n' + more : message, t('完全に削除'), true)
+}
+
+/**
+ * A delete that takes a while says so: after a moment, a toast with a sweeping bar until it is through (a folder of tens
+ * of thousands of files went with nothing on screen, and Delete pressed again did nothing — it looked stuck). No 中止:
+ * Windows' operation cannot be stopped from outside. Gone when it ends: the list and the 元に戻す toast tell the rest.
+ */
+function whileDeleting(label: string): () => void {
+  let toast: ProgressToast | null = null
+  const timer = window.setTimeout(() => {
+    toast = new ProgressToast(label, null)
+    toast.busy(t('しばらくお待ちください…'))
+  }, 600)
+  return () => {
+    clearTimeout(timer)
+    toast?.dismiss()
+  }
+}
+const deleteLabel = (paths: string[], permanent: boolean): string => {
+  const one = paths.length === 1 ? baseName(paths[0]) : null
+  if (permanent) return one ? t('「{name}」を完全に削除しています', { name: one }) : t('{n} 個の項目を完全に削除しています', { n: paths.length })
+  return one ? t('「{name}」をごみ箱に移動しています', { name: one }) : t('{n} 個の項目をごみ箱に移動しています', { n: paths.length })
 }
 
 /** To the recycle bin. `ask`: 設定 → 操作 can switch the question off; クイックルック asks once while it is up. */
@@ -459,15 +515,29 @@ export async function trash(paths: string[], ask = confirmsTrash()): Promise<boo
   if (!paths.length) return false
   if (ask && !(await askTrash(paths))) return false
   return whileReleased(async () => {
+    const done = whileDeleting(deleteLabel(paths, false))
     try {
       // false: cancelled in Windows' own confirmation (too big for the bin) — no error, and the watcher shows
       // whatever went before the cancel
       return await api.fs.trash(paths)
     } catch (e) {
+      done()
       await alert(t('削除できませんでした'), (e as Error).message)
       return false
+    } finally {
+      done()
+      gone(paths)
     }
   }, (ok) => ok)
+}
+
+/** Items deleted (some of them, maybe): what was counted for them goes, and the folders they were in count again. */
+function gone(paths: string[]): void {
+  for (const p of paths) {
+    forgetSize(p)
+    forgetVisitsUnder(p)
+  }
+  staleSizes(paths.map((p) => parentOf(p) ?? p))
 }
 
 /** Delete for good. `ask` false only when the question was asked already (always asked before this). */
@@ -475,12 +545,17 @@ export async function removePermanent(paths: string[], ask = true): Promise<bool
   if (!paths.length) return false
   if (ask && !(await askRemovePermanent(paths))) return false
   return whileReleased(async () => {
+    const done = whileDeleting(deleteLabel(paths, true))
     try {
       await api.fs.remove(paths)
       return true
     } catch (e) {
+      done()
       await alert(t('削除できませんでした'), (e as Error).message)
       return false
+    } finally {
+      done()
+      gone(paths)
     }
   }, (ok) => ok)
 }
@@ -547,16 +622,20 @@ export async function renameAll(pairs: Array<{ from: string; to: string }>): Pro
 // and 貼り付け is off when there is nothing to paste) ----
 let cutPaths = new Set<string>()
 let clipHasFiles = false
+/** a picture or text there instead of files: Ctrl+V makes a file of it (0.14), so 貼り付け is on for it too — the
+ *  command bar's button stayed off while Ctrl+V worked */
+let clipHasOther = false
 const clipListeners = new Set<() => void>()
 /** Called when the cut items or "anything to paste" changed: redraw what shows them. */
 export function onClipboardState(cb: () => void): void {
   clipListeners.add(cb)
 }
-function setClip(paths: string[], cut: boolean): void {
+function setClip(paths: string[], cut: boolean, other = false): void {
   const next = new Set(cut ? paths.map((p) => p.toLowerCase()) : [])
-  const same = next.size === cutPaths.size && [...next].every((p) => cutPaths.has(p)) && clipHasFiles === paths.length > 0
+  const same = next.size === cutPaths.size && [...next].every((p) => cutPaths.has(p)) && clipHasFiles === paths.length > 0 && clipHasOther === other
   cutPaths = next
   clipHasFiles = paths.length > 0
+  clipHasOther = other
   if (!same) for (const cb of clipListeners) cb()
 }
 /** The item is waiting on the clipboard to be moved (cut). */
@@ -564,13 +643,14 @@ export function isCut(path: string): boolean {
   return cutPaths.size > 0 && cutPaths.has(path.toLowerCase())
 }
 export function canPaste(): boolean {
-  return clipHasFiles
+  return clipHasFiles || clipHasOther
 }
 /** Look at the clipboard again (the window came back: another program may have put something else there). */
 export async function checkClipboard(): Promise<void> {
   try {
     const clip = await api.shell.readFiles()
-    setClip(clip.paths, clip.cut)
+    const other = clip.paths.length ? false : !!(await api.shell.clipKind().catch(() => null))
+    setClip(clip.paths, clip.cut, other)
   } catch {
     /* unreadable: leave it */
   }
@@ -598,7 +678,10 @@ export async function pasteInto(destDir: string, landed?: (paths: string[]) => v
     await alert(t('クリップボードを読めませんでした'), (e as Error).message)
     return false
   }
-  setClip(clip.paths, clip.cut)
+  setClip(clip.paths, clip.cut, clip.paths.length ? false : clipHasOther)
+  // cut, then pasted back where the items are (a change of mind): nothing to do — as in Explorer, no question. Every
+  // item came up in 「同じ名前の項目があります」 with the same size and date on both sides, and the cut was gone after
+  if (clip.cut && clip.paths.length && clip.paths.every((p) => isSamePath(parentOf(p) ?? '', destDir))) return false
   if (!clip.paths.length) {
     if (noFiles) return noFiles()
     // (a picture or text copied: nothing happened, and nothing said why — R4)

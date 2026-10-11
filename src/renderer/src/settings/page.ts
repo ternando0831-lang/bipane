@@ -3,14 +3,14 @@
 // and sends changes (api.prefs, relayed by the main process).
 // first: the UI language is fixed before any other module builds its labels
 import { applyStaticText, langSetting } from '../lang'
-import { getLang, t } from '@shared/i18n'
+import { getLang, resolveLang, t } from '@shared/i18n'
 import type { UpdateState } from '@shared/types'
 import { COPYRIGHT, FEEDBACK_EMAIL, type FeedbackKind } from '@shared/app-info'
 import '../styles.css'
 import './settings.css'
 import { api } from '../api'
 import { commandList, type Command, type CommandContext } from '../commands'
-import { confirm, modal } from '../dialog'
+import { confirm, isDialogOpen, modal } from '../dialog'
 import { showNotes } from '../whatsnew'
 import { fileUrl } from '../format'
 import licenseJa from '../../../../build/license_ja.txt?raw'
@@ -22,7 +22,7 @@ import { DEFAULT_PREFS, FEATURE_KEYS, sanitizePatch, sanitizePrefs, type Feature
 import { clampTuning, sanitizeSkipDirs, TUNING, TUNING_KEYS, type TuningGroup, type TuningKey, type TuningSpec, type TuningUnit } from '@shared/tuning'
 
 applyStaticText()
-document.title = `${t('設定')} - Bipane`
+document.title = `${t('設定')} — Bipane`
 
 // ---------------------------------------------------------------- window: theme, accent, Mica
 let prefs: Prefs | null = null
@@ -101,9 +101,12 @@ function toggle(get: (p: Prefs) => boolean, set: (on: boolean) => void, disabled
 
 function select<T extends string>(options: Array<[T, string]>, get: (p: Prefs) => T, set: (v: T) => void): HTMLElement {
   const s = el('select', 's-select')
+  // the default one says so: after trying another, which it was could not be told
+  const def = get(DEFAULT_PREFS)
   for (const [value, label] of options) {
-    const o = el('option', '', label)
+    const o = el('option', '', value === def ? t('{label}（既定）', { label }) : label)
     o.value = value
+    o.dataset['label'] = label // (what the search reads: not "既定", which every list has)
     s.append(o)
   }
   s.addEventListener('change', () => set(s.value as T))
@@ -117,8 +120,10 @@ interface CardOpts {
   /** extra words the search matches */
   keywords?: string
   control?: HTMLElement
-  /** shown only while this holds */
+  /** usable only while this holds: dimmed with its controls off otherwise, and `whenNote` says what makes it usable —
+   *  hidden, the search found its page's heading and nothing under it (「自動起動」 with 常駐 off) */
   when?: (p: Prefs) => boolean
+  whenNote?: string
   /** a block under the title row (radio lists, the shortcut table) */
   body?: HTMLElement
 }
@@ -152,8 +157,24 @@ function card(o: CardOpts): HTMLElement {
   }
   c.append(row)
   if (o.body) c.append(o.body)
-  c.dataset['search'] = fold([o.title, o.desc ?? '', o.keywords ?? ''].join(' '), true)
-  if (o.when) syncers.push((p) => (c.hidden = !o.when!(p)))
+  // a wide control (a folder box, three buttons) on a line of its own under the text: beside it, the description was
+  // squeezed into a column of seven characters a line
+  if (o.control && (o.control.classList.contains('s-folder') || (o.control.classList.contains('s-actions') && o.control.querySelectorAll('button').length >= 3)))
+    c.classList.add('s-card-wide')
+  // the choices and the buttons are found too (「前回のタブ」, 「すべて既定に戻す」 found nothing)
+  const words = o.control ? [...o.control.querySelectorAll<HTMLElement>('option, button')].map((x) => x.dataset['label'] ?? x.textContent ?? '') : []
+  if (o.control?.matches('button')) words.push(o.control.textContent ?? '')
+  c.dataset['search'] = fold([o.title, o.desc ?? '', o.keywords ?? '', ...words].join(' '), true)
+  if (o.when) {
+    const note = el('div', 's-card-off-note', o.whenNote ?? '')
+    text.append(note)
+    syncers.push((p) => {
+      const on = o.when!(p)
+      c.classList.toggle('s-off', !on)
+      note.hidden = on || !o.whenNote
+      for (const x of c.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement | HTMLTextAreaElement>('input, select, button, textarea')) x.disabled = !on
+    })
+  }
   return c
 }
 function group(title: string): HTMLElement {
@@ -190,7 +211,7 @@ const sections: Section[] = [
         card({
           title: t('テーマ'),
           desc: t('Windows の設定に合わせるか、ライト／ダークに固定します'),
-          keywords: 'theme dark light',
+          keywords: 'theme dark light mode ダークモード ライトモード 外観 色',
           control: select(
             [
               ['system', t('Windows の設定に合わせる')],
@@ -261,7 +282,7 @@ const sections: Section[] = [
         card({
           title: t('起動時に開くもの'),
           desc: t('アプリを起動したときに、左右のペインに何を開くか'),
-          keywords: 'startup',
+          keywords: 'startup スタートアップ 起動 復元',
           control: select(
             [
               ['home', t('ホーム画面')],
@@ -276,12 +297,13 @@ const sections: Section[] = [
           title: t('起動時に開くフォルダー'),
           desc: t('左のペインに開きます（右のペインはホーム画面）。見つからないときはホーム画面になります'),
           control: folder,
-          when: (p) => p.startup === 'folder'
+          when: (p) => p.startup === 'folder',
+          whenNote: t('「起動時に開くもの」を「指定したフォルダー」にすると使えます')
         }),
         card({
           title: t('起動時の画面'),
           desc: t('2 画面で始めるか 1 画面で始めるか（あとでいつでも切り替えられます）'),
-          keywords: 'layout single dual pane',
+          keywords: 'layout single dual pane ペイン 二画面 一画面',
           control: select(
             [
               ['last', t('前回と同じ')],
@@ -308,8 +330,10 @@ const sections: Section[] = [
         group(t('常駐')),
         card({
           title: t('閉じても通知領域に残す'),
-          desc: t('× で閉じてもバックグラウンドで待機し、次に開くのがすぐになります。終了するときは、通知領域のアイコンを右クリックして「終了」を選びます'),
-          keywords: 'resident tray background notification area 常駐 タスクトレイ',
+          desc: t(
+            '× で閉じてもバックグラウンドで待機し、次に開くのがすぐになります。終了するときは、通知領域のアイコンを右クリックして「終了」を選びます。オンにすると、サインイン時に起動するかも選べます'
+          ),
+          keywords: 'resident tray background notification area 常駐 タスクトレイ バックグラウンド',
           control: toggle(
             (p) => p.resident,
             (on) => update({ resident: on })
@@ -328,16 +352,16 @@ const sections: Section[] = [
         card({
           title: t('隠しファイルを表示する'),
           desc: t('Windows の保護されたファイルは表示しません'),
-          keywords: 'hidden',
+          keywords: 'hidden 隠し 隠しファイル',
           control: toggle(
             (p) => p.showHidden,
             (on) => update({ showHidden: on })
           )
         }),
         card({
-          title: t('ファイル名の拡張子'),
-          desc: t('名前の変更では、表示しない設定でも拡張子を編集できます'),
-          keywords: 'extension',
+          title: t('ファイル名拡張子'),
+          desc: t('表示しないときは、名前の変更でも拡張子はそのまま残ります（エクスプローラーと同じ）。拡張子を変えるときは表示にしてください'),
+          keywords: 'extension 拡張子 ファイル名拡張子',
           control: select(
             [
               ['auto', t('エクスプローラーの設定に合わせる')],
@@ -351,7 +375,7 @@ const sections: Section[] = [
         card({
           title: t('行の間隔'),
           desc: t('詳細表示と一覧表示の行の高さ'),
-          keywords: 'density compact',
+          keywords: 'density compact コンパクト 行間',
           control: select(
             [
               ['normal', t('標準')],
@@ -399,7 +423,7 @@ const sections: Section[] = [
         card({
           title: t('項目チェック ボックス'),
           desc: t('項目にチェック ボックスを出して、マウスだけで複数の項目を選べるようにします'),
-          keywords: 'checkbox select',
+          keywords: 'checkbox select チェックボックス',
           control: toggle(
             (p) => p.checkboxes,
             (on) => update({ checkboxes: on })
@@ -414,7 +438,9 @@ const sections: Section[] = [
     title: t('操作'),
     icon: ICONS.behavior,
     build(into) {
+      // (in groups, as 全般 and 起動とウィンドウ are: eleven cards in one column read as one list)
       into.append(
+        group(t('削除とコピー')),
         card({
           title: t('ごみ箱に移動する前に確認する'),
           desc: t(
@@ -449,6 +475,7 @@ const sections: Section[] = [
             (on) => update({ verifyCopies: on })
           )
         }),
+        group(t('写真と書庫')),
         card({
           title: t('写真の RAW と JPEG を組にする'),
           desc: t(
@@ -482,6 +509,7 @@ const sections: Section[] = [
             (on) => update({ smartExtract: on })
           )
         }),
+        group(t('マウスとキーボード')),
         card({
           title: t('シングルクリックで開く'),
           desc: t('クリックでフォルダーやファイルを開きます。選ぶときは Ctrl か Shift を押しながらクリック'),
@@ -561,7 +589,7 @@ const sections: Section[] = [
       const keyed: Partial<Record<FeatureKey, (p: Prefs | null) => string>> = { history: historyDesc, compare: compareDesc }
       const FEATURES: Record<FeatureKey, [string, string]> = {
         quickLook: [t('クイックルック'), t('Space で大きなプレビュー。オフにすると Space は項目の選択になります')],
-        palette: [t('コマンドパレット'), t('操作・タブ・フォルダーを名前で探して実行')],
+        palette: [t('コマンドパレット'), t('操作・タブ・フォルダーを名前で探して実行（よく使うフォルダーへ移動 Ctrl+G も含みます）')],
         labels: [t('カラーラベル'), t('項目に色を付けて、ナビゲーションから色ごとに一覧できます')],
         workspaces: [t('ワークスペース'), t('開いているタブ一式に名前を付けて保存し、あとで丸ごと開き直せます')],
         tray: [t('仮置き'), t('項目を集めておき、あとでまとめて移動・コピーできます')],
@@ -573,7 +601,10 @@ const sections: Section[] = [
           t('Everything（voidtools）が動いていれば、サブフォルダーの検索にそのデータベースを使います。ドライブ全体でもすぐに見つかります')
         ],
         indexSearch: [t('Windows のインデックスで検索'), t('対象の場所はすぐに見つかり、ファイルの中身も検索できます。オフにすると毎回フォルダーをたどります')],
-        thumbnails: [t('サムネイル'), t('中／大アイコンで、画像や動画の縮小版を表示します。オフにするとアイコンだけ')],
+        thumbnails: [
+          t('サムネイル'),
+          t('アイコン表示（中・大・特大）と並べて表示で、画像や動画の縮小版と、フォルダーの中身の絵を表示します。オフにするとアイコンだけ')
+        ],
         history: [t('操作の履歴'), historyDesc(prefs)],
         compare: [t('フォルダーの比較'), compareDesc(prefs)]
       }
@@ -618,33 +649,36 @@ const sections: Section[] = [
 ]
 
 // ---------------------------------------------------------------- 高度な設定
-/** The unit after a number box */
-function unitLabel(u: TuningUnit): string {
-  return {
+/** The unit after a number box (`n`: the value — one of them is "1 item", not "1 items") */
+function unitLabel(u: TuningUnit, n?: number): string {
+  const s = {
     ms: t('ミリ秒'),
     s: t('秒'),
     px: 'px',
     '%': '%',
     items: t('件'),
+    photos: t('枚'),
     days: t('日'),
     times: t('回'),
     KB: 'KB',
     min: t('分'),
-    jobs: t('本')
+    jobs: t('個')
   }[u]
+  // (English counts: the words above end in "s" there; Japanese has no plural)
+  return n === 1 && getLang() === 'en' && ['items', 'photos', 'days', 'times'].includes(u) ? s.replace(/s$/, '') : s
 }
 
 /** What each number is, in words (@shared/tuning has the numbers) */
 function tuningText(k: TuningKey): [string, string] {
   switch (k) {
     case 'tabMax':
-      return [t('タブの幅'), t('ゆとりがあるときのタブの幅です。エクスプローラーと同じ 240 px が既定です')]
+      return [t('タブの幅'), t('ゆとりがあるときのタブの幅です（既定はエクスプローラーと同じ）')]
     case 'tabMin':
-      return [t('タブの最小の幅'), t('タブが増えたとき、ここまで縮みます。その先は帯がスクロールします')]
+      return [t('タブの最小の幅'), t('タブが増えたとき、ここまで縮みます。その先はタブの並びがスクロールします（タブの幅より大きくはできません）')]
     case 'driveWarn':
       return [t('ドライブの残りが少ない印'), t('使用量がこの割合を超えたドライブの棒を赤くします')]
     case 'typeAheadMs':
-      return [t('名前ジャンプの入力の区切り'), t('文字を打って項目へ移動するとき、この時間を空けると新しい名前の入力になります')]
+      return [t('文字を打って項目へ移動するときの区切り'), t('一覧で文字を打って項目へ移動するとき、この時間を空けると新しい名前の入力になります')]
     case 'renameClickMs':
       return [t('クリックで名前の変更に入るまで'), t('選んである項目の名前をもう一度クリックしてから、名前の変更になるまでの時間')]
     case 'dragHoverMs':
@@ -658,7 +692,7 @@ function tuningText(k: TuningKey): [string, string] {
     case 'historyDays':
       return [t('操作の履歴を残す日数'), t('これより古い操作は履歴から消えます（1,000 件を超えた分も古い順に消えます）')]
     case 'undoMax':
-      return [t('Ctrl+Z で戻せる回数'), t('このセッションの中で、続けて元に戻せる操作の数')]
+      return [t('Ctrl+Z で戻せる回数'), t('アプリを起動してから、続けて元に戻せる操作の数')]
     case 'closedTabsMax':
       return [t('閉じたタブを覚える数'), t('Ctrl+Shift+T で開き直せるタブの数（ペインごと）')]
     case 'searchMax':
@@ -670,17 +704,17 @@ function tuningText(k: TuningKey): [string, string] {
     case 'qlPrefetch':
       return [t('クイックルックの先読み'), t('前後この数の写真をあらかじめ読み込んでおきます（0 で読みません）')]
     case 'thumbWorkers':
-      return [t('サムネイルを作る作業の数'), t('写真のサムネイルを同時に作る数。自動は CPU の半分（3〜6）。次の起動から反映します')]
+      return [t('サムネイルを同時に作る数'), t('写真のサムネイルをいくつ同時に作るか。自動は CPU の半分（3〜6）。次の起動から反映します')]
     case 'dirSizeJobs':
-      return [t('フォルダーの大きさを同時に数える数'), t('容量の内訳などで、同時に大きさを数えるフォルダーの数')]
+      return [t('大きさを同時に数えるフォルダーの数'), t('容量の内訳などで、いくつのフォルダーの大きさを同時に数えるか')]
     case 'netListS':
       return [t('一覧の応答を待つ時間'), t('ネットワーク上のフォルダーの一覧を待つ時間。過ぎると「応答がありません」になります')]
     case 'netItemS':
-      return [t('小さな問い合わせの応答を待つ時間'), t('ネットワーク上の項目 1 つについての問い合わせ（あるかどうか・大きさなど）')]
+      return [t('項目 1 つの確認の応答を待つ時間'), t('ネットワーク上の項目 1 つについての確認（あるかどうか・大きさなど）を待つ時間')]
     case 'netDownS':
       return [t('応答しないサーバーを休ませる時間'), t('応答しなかったサーバーへは、この時間だけ問い合わせを止めます')]
     case 'pollS':
-      return [t('裏にある間に変更を見に行く間隔'), t('ウィンドウが前面にない間、開いているフォルダーの変更をこの間隔で確かめます')]
+      return [t('ウィンドウが後ろにある間に変更を確かめる間隔'), t('ウィンドウが前面にない間、開いているフォルダーの変更をこの間隔で確かめます（ネットワーク上に限りません）')]
     case 'mtimeSlackS':
       return [
         t('同じ時刻とみなす差'),
@@ -718,16 +752,18 @@ function numberBox(k: TuningKey): HTMLElement {
   reset.append(icon('M3 8a5 5 0 1 0 1.5-3.5M3 2.5v2.5h2.5'))
   reset.title = t('既定に戻す')
   reset.setAttribute('aria-label', t('既定に戻す'))
-  wrap.append(input, unit, auto, reset)
-  wrap.title = t('{min}〜{max} {unit}（既定 {def}）', {
-    min: spec.auto && spec.min === 0 ? t('自動') : spec.min,
-    max: spec.max,
-    unit: unitLabel(spec.unit),
-    def: spec.auto && spec.def === 0 ? t('自動') : spec.def
-  })
+  // what a value out of range was made: said where it was typed (1000 became 400 with nothing to tell why)
+  const said = el('div', 's-num-note')
+  said.setAttribute('role', 'status')
+  wrap.append(input, unit, auto, reset, said)
+  wrap.title = rangeText(k)
   const commit = (): void => {
     if (!prefs) return
-    const v = clampTuning(k, input.value === '' ? spec.def : Number(input.value))
+    const typed = input.value === '' ? spec.def : Number(input.value)
+    let v = clampTuning(k, typed)
+    // (the tabs' least width above their width was set back silently by the main window: here, and said)
+    if (k === 'tabMin' && v > prefs.tuning.tabMax) v = prefs.tuning.tabMax
+    said.textContent = v !== typed && input.value !== '' ? t('{value} にしました（{range}）', { value: v, range: rangeText(k) }) : ''
     input.value = String(v)
     if (v !== prefs.tuning[k]) update({ tuning: { ...prefs.tuning, [k]: v } })
   }
@@ -735,32 +771,51 @@ function numberBox(k: TuningKey): HTMLElement {
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') commit()
   })
+  // the wheel over a focused box scrolls the page (it changed the value, applied at once: the tabs grew as the page was
+  // scrolled)
+  input.addEventListener('wheel', () => {
+    if (document.activeElement === input) input.blur()
+  }, { passive: true })
   reset.addEventListener('click', () => {
+    said.textContent = ''
     if (prefs) update({ tuning: { ...prefs.tuning, [k]: spec.def } })
   })
   syncers.push((p) => {
     if (document.activeElement !== input) input.value = String(p.tuning[k])
+    unit.textContent = unitLabel(spec.unit, p.tuning[k])
     auto.hidden = !(spec.auto && p.tuning[k] === 0)
     reset.hidden = p.tuning[k] === spec.def
   })
   return wrap
 }
 
+/** A number's range and default, in words: "160〜400 px（既定 240）" */
+function rangeText(k: TuningKey): string {
+  const spec: TuningSpec = TUNING[k]
+  return t('{min}〜{max} {unit}（既定 {def}）', {
+    min: spec.auto && spec.min === 0 ? t('自動') : spec.min,
+    max: spec.max,
+    unit: unitLabel(spec.unit),
+    def: spec.auto && spec.def === 0 ? t('自動') : spec.def
+  })
+}
+
 /** 背景の画像's finer points: where it shows, a blur, the frame's own strength */
 function backgroundAdvanced(): HTMLElement[] {
   const scope = card({
     title: t('背景の画像の範囲'),
-    desc: t('「窓全体」はタブ・アドレス・ナビゲーション・プレビューの後ろにも敷きます'),
+    desc: t('「ウィンドウ全体」はタブ・アドレス・ナビゲーション・プレビューの後ろにも敷きます'),
     keywords: 'background wallpaper scope 背景 壁紙',
     control: select<Prefs['bgScope']>(
       [
-        ['window', t('窓全体')],
+        ['window', t('ウィンドウ全体')],
         ['list', t('一覧とホームだけ')]
       ],
       (p) => p.bgScope,
       (v) => update({ bgScope: v })
     ),
-    when: (p) => !!p.bgImage
+    when: (p) => !!p.bgImage,
+    whenNote: t('背景の画像を選ぶと使えます（一覧の見た目 → 背景の画像）')
   })
   const slider = (min: number, max: number, step: number, get: (p: Prefs) => number, set: (v: number) => void, show: (v: number) => string, label: string): HTMLElement => {
     const row = el('label', 's-bg-row')
@@ -787,7 +842,8 @@ function backgroundAdvanced(): HTMLElement[] {
     desc: t('画像をぼかして、上の文字を読みやすくします'),
     keywords: 'background blur 背景 ぼかし',
     control: slider(0, 40, 2, (p) => p.bgBlur, (v) => update({ bgBlur: v }), (v) => (v ? `${v} px` : t('なし')), t('ぼかし')),
-    when: (p) => !!p.bgImage
+    when: (p) => !!p.bgImage,
+    whenNote: t('背景の画像を選ぶと使えます（一覧の見た目 → 背景の画像）')
   })
   const frame = card({
     title: t('枠の画像の濃さ'),
@@ -802,7 +858,8 @@ function backgroundAdvanced(): HTMLElement[] {
       (v) => (v ? `${Math.max(5, v)}%` : t('一覧と同じ')),
       t('枠の画像の濃さ')
     ),
-    when: (p) => !!p.bgImage && p.bgScope === 'window'
+    when: (p) => !!p.bgImage && p.bgScope === 'window',
+    whenNote: t('背景の画像を選び、範囲を「ウィンドウ全体」にすると使えます')
   })
   const motion = card({
     title: t('このアプリだけ動きを減らす'),
@@ -850,7 +907,7 @@ function manageCard(): HTMLElement {
   const note = el('div', 's-card-note', '')
   const exportBtn = el('button', 's-button', t('書き出す…'))
   const importBtn = el('button', 's-button', t('読み込む…'))
-  const resetBtn = el('button', 's-button', t('すべて既定に戻す'))
+  const resetBtn = el('button', 's-button', t('すべての設定を既定に戻す'))
   const actions = el('div', 's-actions')
   actions.append(exportBtn, importBtn, resetBtn)
   exportBtn.addEventListener('click', () => {
@@ -893,17 +950,25 @@ function manageCard(): HTMLElement {
     )
   })
   resetBtn.addEventListener('click', () => {
-    void confirm(t('すべて既定に戻す'), t('すべての設定（ショートカットと高度な設定を含む）を既定に戻しますか？ タブ・ピン留め・ラベルはそのままです。'), t('戻す')).then((ok) => {
+    void confirm(
+      t('すべての設定を既定に戻す'),
+      t(
+        'すべての設定（ショートカットと高度な設定を含む）を既定に戻しますか？ タブ・ピン留め・ラベルと、Windows に関わる設定（クイック アクセスとの共有・常駐とサインイン時の起動・既定のファイラー・Win+E）はそのままです。'
+      ),
+      t('戻す')
+    ).then((ok) => {
       if (!ok || !prefs) return
-      const { bgImage: _bg, ...defaults } = DEFAULT_PREFS
+      // what reaches into Windows stays as it is: back to the default, the Bipane-only pins were written into Quick
+      // Access (and Explorer's), and the sign-in start was taken off, with nothing in the question to say so
+      const { bgImage: _bg, shareQuickAccess: _qa, resident: _res, ...defaults } = DEFAULT_PREFS
       update(JSON.parse(JSON.stringify(defaults)) as Partial<Prefs>)
       note.textContent = t('既定に戻しました')
     })
   })
   const c = card({
     title: t('設定の管理'),
-    desc: t('設定をファイルに書き出して、別の PC やあとで読み込めます（背景の画像は含みません）'),
-    keywords: 'export import backup reset 書き出し 読み込み バックアップ 初期化',
+    desc: t('設定をファイルに書き出して、別の PC やあとで読み込めます。ピン留め・カラーラベル・ワークスペース・列・フォルダーごとの表示方法と、背景の画像は含みません'),
+    keywords: 'export import backup reset 書き出し 読み込み バックアップ 初期化 リセット エクスポート インポート',
     control: actions
   })
   c.append(note)
@@ -918,7 +983,8 @@ function buildAdvanced(into: HTMLElement): void {
     for (const k of TUNING_KEYS) {
       if (TUNING[k].group !== g) continue
       const [title, desc] = tuningText(k)
-      into.append(card({ title, desc, keywords: k, control: numberBox(k) }))
+      // (the range and the default in the text: only the pointer's tooltip had them, never the keyboard)
+      into.append(card({ title, desc: `${desc} ${rangeText(k)}`, keywords: k, control: numberBox(k) }))
     }
     if (g === 'search') into.append(skipDirsCard())
   }
@@ -934,7 +1000,7 @@ function buildFeedback(into: HTMLElement): void {
   for (const [v, label] of [
     ['bug', t('不具合の報告')],
     ['idea', t('要望')],
-    ['other', t('その他')]
+    ['other', t('その他（質問・感想など）')]
   ] as Array<[FeedbackKind, string]>) {
     const o = el('option', '', label)
     o.value = v
@@ -1072,23 +1138,30 @@ function loginItemCard(): HTMLElement {
   const track = el('span', 's-toggle-track')
   wrap.append(text, input, track)
   const note = el('div', 's-card-note')
+  // (shown with 常駐 off too, switched off with what turns it on: hidden, a search for 自動起動 found nothing)
+  let resident: boolean | null = null
+  let last: { on: boolean; blocked: boolean; allowed: boolean } | null = null
   const show = (s: { on: boolean; blocked: boolean; allowed: boolean }): void => {
+    last = s
     input.checked = s.on
-    input.disabled = !s.allowed
+    input.disabled = !s.allowed || !resident
     text.textContent = s.on ? t('オン') : t('オフ')
     note.textContent = !s.allowed
       ? t('インストールした Bipane でだけ設定できます')
-      : s.blocked
-        ? t('Windows の設定（アプリ → スタートアップ）でオフになっているため、サインイン時には起動しません')
-        : ''
+      : !resident
+        ? t('「閉じても通知領域に残す」をオンにすると選べます')
+        : s.blocked
+          ? t('Windows の設定（アプリ → スタートアップ）でオフになっているため、サインイン時には起動しません')
+          : ''
   }
   const read = (): void => void api.app.loginItem().then(show)
   read()
   // (turning 常駐 off takes this off too, in the main process)
-  let resident: boolean | null = null
   syncers.push((p) => {
-    if (resident !== null && resident !== p.resident) setTimeout(read, 300)
+    const was = resident
     resident = p.resident
+    if (was !== null && was !== p.resident) setTimeout(read, 300)
+    else if (last) show(last)
   })
   input.addEventListener('change', () => {
     const on = input.checked
@@ -1106,8 +1179,7 @@ function loginItemCard(): HTMLElement {
     title: t('サインイン時に起動する'),
     desc: t('Windows にサインインしたとき、ウィンドウを出さずに起動して通知領域で待機します'),
     keywords: 'startup login sign in background スタートアップ 自動起動',
-    control: wrap,
-    when: (p) => p.resident
+    control: wrap
   })
   c.append(note)
   return c
@@ -1135,8 +1207,8 @@ const BUILTIN_KEYS: Array<[string, () => string]> = [
   ['Tab', () => t('もう一方のペインへ')],
   ['Alt+1', () => t('左のペインへ')],
   ['Alt+2', () => t('右のペインへ')],
-  ['Ctrl+L', () => t('アドレスバー')],
-  ['F4', () => t('アドレスバー')],
+  ['Ctrl+L', () => t('アドレス バー')],
+  ['F4', () => t('アドレス バー')],
   ['Ctrl+F', () => t('検索')],
   ['F3', () => t('検索')],
   ['Enter', () => t('開く')],
@@ -1150,7 +1222,7 @@ const BUILTIN_KEYS: Array<[string, () => string]> = [
   ['Ctrl+Enter', () => t('反対側のペインで開く')],
   ['Ctrl+Shift+Enter', () => t('新しいタブで開く')],
   ['Ctrl+Alt+Enter', () => t('プロパティ')],
-  ['Ctrl+Space', () => t('選択の切り替え')],
+  ['Ctrl+Space', () => t('この項目の選択と解除')],
   ['Shift+F10', () => t('Windows 本来のメニュー')],
   ['Alt+Home', () => t('ユーザー フォルダーへ')],
   ['Alt+O', () => t('反対側のペインで同じフォルダーを開く')],
@@ -1181,7 +1253,14 @@ function backgroundCard(): HTMLElement {
       (err: unknown) => (note.textContent = t('この画像は使えません: {message}', { message: (err as Error).message }))
     )
   })
-  clear.addEventListener('click', () => update({ bgImage: '' }))
+  // (the copy in the app goes with it: asked — one whose original was deleted since cannot be picked again)
+  clear.addEventListener(
+    'click',
+    () =>
+      void confirm(t('背景の画像をなしにする'), t('背景の画像を外しますか？ アプリの中の写しも削除します（元の画像はそのままです）。'), t('外す')).then((ok) => {
+        if (ok) update({ bgImage: '' })
+      })
+  )
   // the picture, small; its strength (5–100 %) and fit
   const thumb = el('div', 's-bg-thumb')
   thumb.setAttribute('aria-hidden', 'true')
@@ -1290,12 +1369,15 @@ let stopRecording: (() => void) | null = null
 function buildShortcuts(into: HTMLElement): void {
   const cmds = commands()
   const head = el('div', 's-keys-head')
+  // (「ショートカットキー」「キー割り当て」 found nothing: the rows are named for what they do)
+  head.dataset['search'] = fold('shortcut keys keyboard ショートカット ショートカットキー キー割り当て キーボード キーの変更', true)
   head.append(el('p', 's-lead', t('変えたい操作の「変更」を押してから、新しいキーを押します（Esc でやめる）。')))
-  const resetAll = el('button', 's-button', t('すべて既定に戻す'))
+  // (named for what it resets: two buttons were 「すべて既定に戻す」, one of them for every setting)
+  const resetAll = el('button', 's-button', t('ショートカットをすべて既定に戻す'))
   resetAll.addEventListener(
     'click',
     () =>
-      void confirm(t('すべて既定に戻す'), t('変更したショートカットをすべて既定のキーに戻しますか？'), t('戻す')).then((ok) => {
+      void confirm(t('ショートカットをすべて既定に戻す'), t('変更したショートカットをすべて既定のキーに戻しますか？'), t('戻す')).then((ok) => {
         if (ok) update({ keymap: {} })
       })
   )
@@ -1309,6 +1391,11 @@ function buildShortcuts(into: HTMLElement): void {
     const row = el('div', 's-key-row')
     row.dataset['search'] = fold(`${label} ${cmd.id}`, true)
     const name = el('div', 's-key-name', label)
+    name.title = label // (a long name is cut in a narrow window)
+    // what the key just pressed cannot be (a letter alone): its own line under the row — in the key's box it was cut
+    // short, and squeezed the name to a few characters
+    const hint = el('div', 's-key-hint')
+    hint.hidden = true
     const chip = el('kbd', 's-key-chip')
     const change = el('button', 's-button small', t('変更'))
     // (each row's buttons say which command they are for: read out, they were all just 変更)
@@ -1321,10 +1408,12 @@ function buildShortcuts(into: HTMLElement): void {
     reset.title = t('既定に戻す')
     reset.setAttribute('aria-label', `${t('既定に戻す')}: ${label}`)
     reset.append(icon('M3 8a5 5 0 1 0 1.5-3.6M3 2.5v2.5h2.5', 14))
-    row.append(name, chip, change, clear, reset)
+    row.append(name, chip, change, clear, reset, hint)
     table.append(row)
     syncers.push((p) => {
       const key = effectiveKey(cmd, p)
+      // (found by its key too: what Ctrl+G does could not be looked up)
+      row.dataset['search'] = fold(`${label} ${cmd.id} ${key}`, true)
       if (recording?.id !== cmd.id) chip.textContent = key || t('なし')
       chip.classList.toggle('none', !key)
       row.classList.toggle('changed', cmd.id in p.keymap)
@@ -1351,7 +1440,8 @@ function buildShortcuts(into: HTMLElement): void {
         const combo = comboOf(e)
         if (!combo) return
         if (!assignable(combo)) {
-          chip.textContent = t('Ctrl か Alt と組み合わせるか、F キーなどを使ってください')
+          hint.textContent = t('{key} は使えません。Ctrl か Alt と組み合わせるか、F キーなどを使ってください', { key: combo })
+          hint.hidden = false
           return
         }
         stop()
@@ -1366,6 +1456,7 @@ function buildShortcuts(into: HTMLElement): void {
         window.removeEventListener('keydown', onKey, true)
         window.removeEventListener('pointerdown', onPointer, true)
         window.removeEventListener('blur', stop)
+        hint.hidden = true
         chip.classList.remove('recording')
         recording = null
         stopRecording = null
@@ -1453,12 +1544,14 @@ function buildAbout(into: HTMLElement): void {
   const updates = card({
     title: t('アプリの更新'),
     desc: t('新しいバージョンは裏でダウンロードし、アプリを終了したときに更新します'),
-    keywords: 'update',
+    keywords: 'update アップデート 更新',
     control: check
   })
   const auto = card({
-    title: t('起動時に更新を確認する'),
-    keywords: 'update auto',
+    // (it checks at the start and every 12 hours, and downloads what it finds: 「起動時に」 said less than it does)
+    title: t('更新を自動的に確認する'),
+    desc: t('起動したときと、その後 12 時間ごとに確認し、新しいバージョンを裏でダウンロードします'),
+    keywords: 'update auto アップデート 自動更新',
     control: toggle(
       (p) => p.autoUpdate,
       (on) => update({ autoUpdate: on }),
@@ -1467,6 +1560,9 @@ function buildAbout(into: HTMLElement): void {
   })
   const notesBtn = el('button', 's-button', t('この版の新しい点'))
   notesBtn.addEventListener('click', () => void showNotes())
+  // (in the card's body as the other cards' controls below their text: it sat on the card's edge, in its round corner)
+  const notesBody = el('div', 's-card-body')
+  notesBody.append(notesBtn)
   const whatsNew = card({
     title: t('更新後に新しい点を表示する'),
     desc: t('更新した後の最初の起動で、その版で変わったことを 1 回だけお知らせします'),
@@ -1475,19 +1571,24 @@ function buildAbout(into: HTMLElement): void {
       (p) => p.whatsNew,
       (on) => update({ whatsNew: on })
     ),
-    body: notesBtn
+    body: notesBody
   })
   updates.append(status)
   let unavailable = false
+  let ready = false
   const show = (s: UpdateState): void => {
     unavailable = s.status === 'unavailable'
+    // downloaded: the button installs it (今すぐ確認 did nothing then, and the main window's offer may have been put off)
+    ready = s.status === 'ready'
+    check.textContent = ready ? t('再起動して更新') : t('今すぐ確認')
+    check.classList.toggle('primary', ready)
     check.disabled = unavailable || s.status === 'checking' || s.status === 'downloading'
     status.textContent = updateText(s)
     syncAll()
   }
   void api.app.updateState().then(show)
   api.app.onUpdateState(show)
-  check.addEventListener('click', () => void api.app.checkForUpdates().then(show))
+  check.addEventListener('click', () => (ready ? api.app.installUpdate() : void api.app.checkForUpdates().then(show)))
 
   // the terms (free to use; no redistribution or modification) and what the bundled packages are licensed under
   const terms = el('button', 's-button', t('利用規約'))
@@ -1535,6 +1636,7 @@ for (const s of sections) {
   pages.set(s.id, page)
   const item = el('button', 's-nav-item')
   item.setAttribute('role', 'tab')
+  item.dataset['id'] = s.id
   item.append(icon(s.icon), el('span', '', s.title))
   item.addEventListener('click', () => {
     search.value = ''
@@ -1543,6 +1645,25 @@ for (const s of sections) {
   nav.append(item)
   navItems.set(s.id, item)
 }
+// the categories are one stop for Tab, and ↑ ↓ Home End go through them (as in Windows' Settings): Tab went through
+// all nine before the page
+nav.setAttribute('role', 'tablist')
+nav.setAttribute('aria-orientation', 'vertical')
+nav.addEventListener('keydown', (e) => {
+  const items = [...navItems.values()]
+  const at = items.indexOf(document.activeElement as HTMLElement)
+  if (at < 0) return
+  const to = e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowUp' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : null
+  if (to === null) return
+  e.preventDefault()
+  const next = items[(to + items.length) % items.length]
+  next.focus()
+  search.value = ''
+  show(next.dataset['id']!)
+})
+
+/** the page last shown: the next opening of this window starts there (it started on 全般 every time) */
+const PAGE_KEY = 'explore-me:settings-page'
 
 function show(id: string): void {
   stopRecording?.()
@@ -1556,23 +1677,38 @@ function show(id: string): void {
   for (const [k, item] of navItems) {
     item.classList.toggle('on', k === id)
     item.setAttribute('aria-selected', String(k === id))
+    item.tabIndex = k === id ? 0 : -1
   }
+  empty.hidden = true
+  clearSearch.hidden = !search.value
   main.scrollTop = 0
+  try {
+    localStorage.setItem(PAGE_KEY, id)
+  } catch {
+    /* a convenience only */
+  }
 }
 
-/** Search: every page at once, only the cards (and shortcut rows) that match, each under its page's title. */
+/**
+ * Search: every page at once, only the cards (and shortcut rows) that match, each under its page's title. Each word
+ * must be there (in any order); spaces do not count — the app writes 「2 画面」「チェック ボックス」, and 「2画面」
+ * found nothing.
+ */
 function runSearch(): void {
   stopRecording?.()
   // (hiragana and katakana, full and half width alike — ゴミ箱 finds ごみ箱 — whatever the list's own setting: R4)
-  const q = fold(search.value.trim(), true)
-  if (!q) return show(current)
+  const words = fold(search.value, true).split(/\s+/).filter(Boolean)
+  if (!words.length) return show(current)
   content.classList.add('searching')
   for (const item of navItems.values()) item.classList.remove('on')
+  const bare = (s: string): string => s.replace(/\s+/g, '')
   let any = false
   for (const page of pages.values()) {
     let hits = 0
+    const title = bare(fold(page.querySelector('.s-title')?.textContent ?? '', true))
     for (const c of page.querySelectorAll<HTMLElement>('[data-search]')) {
-      const hit = c.dataset['search']!.includes(q) || fold(page.querySelector('.s-title')?.textContent ?? '', true).includes(q)
+      const text = bare(c.dataset['search']!)
+      const hit = !c.hidden && words.every((w) => text.includes(w) || title.includes(w))
       c.classList.toggle('miss', !hit)
       if (hit) hits++
     }
@@ -1585,17 +1721,55 @@ function runSearch(): void {
 const empty = el('p', 's-empty', t('一致する設定がありません'))
 empty.hidden = true
 content.append(empty)
-search.addEventListener('input', runSearch)
+// × in the box while it has words (there was none: the built-in one is hidden under the magnifier)
+const clearSearch = el('button', 's-search-clear')
+clearSearch.type = 'button'
+clearSearch.title = t('検索をクリア')
+clearSearch.setAttribute('aria-label', t('検索をクリア'))
+clearSearch.append(icon('M3 3l10 10M13 3 3 13', 10))
+clearSearch.hidden = true
+clearSearch.addEventListener('mousedown', (e) => e.preventDefault())
+clearSearch.addEventListener('click', () => {
+  search.value = ''
+  clearSearch.hidden = true
+  show(changedOn ?? current)
+  changedOn = null
+  search.focus()
+})
+search.parentElement?.append(clearSearch)
+search.addEventListener('input', () => {
+  clearSearch.hidden = !search.value
+  runSearch()
+})
+/** the page of the setting last changed from the search's results: Esc goes there (it went back to the page the
+ *  search started on, not to the setting just changed) */
+let changedOn: string | null = null
+content.addEventListener('change', (e) => {
+  if (!content.classList.contains('searching')) return
+  const page = (e.target as HTMLElement).closest<HTMLElement>('.s-page')
+  if (page?.dataset['id']) changedOn = page.dataset['id']
+})
 search.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && search.value) {
     e.preventDefault()
     search.value = ''
-    show(current)
+    show(changedOn ?? current)
+    changedOn = null
+  }
+  // Enter: to the first setting found (it did nothing)
+  if (e.key === 'Enter' && content.classList.contains('searching')) {
+    e.preventDefault()
+    const first = [...content.querySelectorAll<HTMLElement>('.s-page:not([hidden]) [data-search]:not(.miss)')]
+      .map((c) => c.querySelector<HTMLElement>('input:not([disabled]), select:not([disabled]), button:not([disabled]), textarea:not([disabled])'))
+      .find((x) => !!x)
+    first?.focus()
   }
 })
-// Ctrl+F / Ctrl+E: the search box, as in Windows' Settings
+// Ctrl+F / Ctrl+E: the search box, as in Windows' Settings — not under a dialog (the keys went into the box behind the
+// shade, and Enter then pressed the dialog's button)
 window.addEventListener('keydown', (e) => {
   if (e.ctrlKey && !e.altKey && (e.key === 'f' || e.key === 'e')) {
+    if (isDialogOpen()) return
     e.preventDefault()
     search.focus()
     search.select()
@@ -1603,7 +1777,14 @@ window.addEventListener('keydown', (e) => {
 })
 
 // ---------------------------------------------------------------- start
-show(decodeURIComponent(location.hash.slice(1)) || sections[0].id)
+const lastPage = ((): string | null => {
+  try {
+    return localStorage.getItem(PAGE_KEY)
+  } catch {
+    return null
+  }
+})()
+show(decodeURIComponent(location.hash.slice(1)) || lastPage || sections[0].id)
 api.prefs.onSection((id) => {
   search.value = ''
   show(id)
@@ -1612,12 +1793,16 @@ api.prefs.onSection((id) => {
 function receive(raw: unknown): void {
   if (!raw) return
   const next = sanitizePrefs(raw)
-  // a language switch reloads the main window; this one follows (its labels are built in the old language)
-  if (next.lang !== langSetting) {
+  // a language switch reloads the main window; this one follows (its labels are built in the old language) — not for a
+  // choice that comes to the language already on show
+  if (next.lang !== langSetting && resolveLang(next.lang, navigator.language) !== getLang()) {
     location.reload()
     return
   }
   prefs = next
+  // 高度な設定 → このアプリだけ動きを減らす: this window too (only the main window took it; the bars and toggles here
+  // went on moving)
+  document.documentElement.classList.toggle('reduce-motion', prefs.reduceMotion)
   document.body.classList.add('ready')
   syncAll()
 }

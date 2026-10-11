@@ -38,7 +38,10 @@ export async function odf(ctx: ViewCtx): Promise<void> {
       const s = unescapeXml(m.body.replace(/<[^<>]+>/g, '')) // (not [^>]+: from every "<" to the end when none closes)
       if (s.trim()) page.append(el('p', '', s))
       length += s.length
-      if (length > TEXT_MAX) break
+      if (length > TEXT_MAX) {
+        page.append(el('div', 'pv-more', t('… 文書の先頭だけを表示しています')))
+        break
+      }
     }
     return void ctx.stage.append(page)
   }
@@ -68,8 +71,12 @@ export async function odf(ctx: ViewCtx): Promise<void> {
   } else {
     const body = find(doc, 'text')
     let budget = TEXT_MAX
+    let cut = false
     const block = (e: Element, into: HTMLElement): void => {
-      if (budget <= 0) return
+      if (budget <= 0) {
+        cut = true
+        return
+      }
       switch (e.localName) {
         case 'h': {
           const level = Number(attr(e, 'outline-level') ?? 1) || 1
@@ -104,6 +111,8 @@ export async function odf(ctx: ViewCtx): Promise<void> {
       }
     }
     if (body) for (const c of body.children) block(c, page)
+    // (stopped at TEXT_MAX: said, as for Word)
+    if (cut) page.append(el('div', 'pv-more', t('… 文書の先頭だけを表示しています')))
   }
   if (!page.textContent!.trim() && !thumb) return ctx.fallback(t('文字のない文書です'))
   ctx.stage.append(page)

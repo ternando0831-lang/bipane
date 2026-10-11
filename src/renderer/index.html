@@ -23,7 +23,7 @@
         <div id="cmdbar" class="cmdbar"></div>
         <div id="title" class="title-path"></div>
         <div class="title-actions">
-          <button id="btn-layout" class="tbtn" title="1画面 / 2画面の切替  Ctrl+Shift+D" data-i18n-title="1画面 / 2画面の切替  Ctrl+Shift+D">
+          <button id="btn-layout" class="tbtn" title="1 画面 / 2 画面の切り替え  Ctrl+Shift+D" data-i18n-title="1 画面 / 2 画面の切り替え  Ctrl+Shift+D">
             <svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path class="divider" d="M8 2.5v11"/></svg>
           </button>
           <button id="btn-sync" class="tbtn" title="ペインの同期ナビゲーション  Ctrl+Shift+S" data-i18n-title="ペインの同期ナビゲーション  Ctrl+Shift+S">
@@ -39,7 +39,7 @@
           <button id="btn-settings" class="tbtn" title="設定  Ctrl+," data-i18n-title="設定  Ctrl+,">
             <svg viewBox="0 0 16 16"><path d="M6.63 2.88L6.9 1.09L9.1 1.09L9.37 2.88L10.65 3.41L12.11 2.34L13.66 3.89L12.59 5.35L13.12 6.63L14.91 6.9L14.91 9.1L13.12 9.37L12.59 10.65L13.66 12.11L12.11 13.66L10.65 12.59L9.37 13.12L9.1 14.91L6.9 14.91L6.63 13.12L5.35 12.59L3.89 13.66L2.34 12.11L3.41 10.65L2.88 9.37L1.09 9.1L1.09 6.9L2.88 6.63L3.41 5.35L2.34 3.89L3.89 2.34L5.35 3.41ZM10.2 8a2.2 2.2 0 1 1-4.4 0 2.2 2.2 0 0 1 4.4 0Z"/></svg>
           </button>
-          <button id="btn-help" class="tbtn" title="キーボードショートカット  F1" data-i18n-title="キーボードショートカット  F1">
+          <button id="btn-help" class="tbtn" title="キーボード ショートカット  F1" data-i18n-title="キーボード ショートカット  F1">
             <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M6 6.5a2 2 0 1 1 3 1.7c-.7.4-1 .8-1 1.6M8 12h.01"/></svg>
           </button>
         </div>
@@ -53,7 +53,7 @@
     <div id="toasts" role="status" aria-live="polite"></div>
     <div id="help" role="dialog" aria-modal="true" aria-labelledby="help-title">
       <div class="help-box">
-        <h2 id="help-title" data-i18n>キーボードショートカット</h2>
+        <h2 id="help-title" data-i18n>キーボード ショートカット</h2>
         <div class="help-grid">
         <h3 data-i18n>Bipane の機能</h3>
           <b>Ctrl+K / Ctrl+Shift+P</b><span data-i18n>コマンドパレット（操作・タブ・フォルダーを名前で探して実行。パスを入力すると移動）</span>
@@ -67,7 +67,7 @@
           <b>Alt+→ / <span data-i18n>マウスの進むボタン</span></b><span data-i18n>進む</span>
           <b data-cmd="up" data-key="Alt+↑">Alt+↑</b><span data-i18n>上のフォルダーへ</span>
           <b>Alt+Home</b><span data-i18n>ユーザー フォルダーへ</span>
-          <b>Alt+D / Ctrl+L / F4</b><span data-i18n>アドレスバー（Tab / ↑↓ で候補を補完。%ENV% や ~、相対パス可。ファイルならそれを開く）</span>
+          <b>Alt+D / Ctrl+L / F4</b><span data-i18n>アドレス バー（Tab / ↑↓ で候補を補完。%ENV% や ~、相対パス可。ファイルならそれを開く）</span>
           <b>F5 / Ctrl+R</b><span data-i18n>最新の情報に更新</span>
           <b data-i18n>文字キー</b><span data-i18n>その名前の項目へジャンプ（同じ文字の連打で順に送る）</span>
         <h3 data-i18n>検索</h3>
@@ -89,10 +89,10 @@
         <h3 data-i18n>タブと 2 画面</h3>
           <b>Ctrl+T / Ctrl+N / Ctrl+W</b><span data-i18n>新しいタブ（ホーム）/ 今のフォルダーを新しいタブで / タブを閉じる</span>
           <b data-i18n>中クリック（フォルダー）</b><span data-i18n>新しいタブで開く</span>
-          <b>Ctrl+Tab / Ctrl+PgDn / PgUp</b><span data-i18n>次 / 前のタブ</span>
+          <b>Ctrl+Tab / Ctrl+Shift+Tab</b><span data-i18n>次 / 前のタブ（Ctrl+PgDn / PgUp でも。一覧の中ではカーソルを 1 ページ移動）</span>
           <b>Ctrl+1 〜 8 / Ctrl+9</b><span data-i18n>N 番目のタブ / 最後のタブ</span>
           <b data-cmd="reopenTab" data-key="Ctrl+Shift+T">Ctrl+Shift+T</b><span data-i18n>閉じたタブを開き直す</span>
-          <b data-cmd="layout" data-key="Ctrl+Shift+D">Ctrl+Shift+D</b><span data-i18n>1 画面 / 2 画面の切替</span>
+          <b data-cmd="layout" data-key="Ctrl+Shift+D">Ctrl+Shift+D</b><span data-i18n>1 画面 / 2 画面の切り替え</span>
           <b>Tab / Alt+1 / Alt+2</b><span data-i18n>ペインの切替 / 左 / 右</span>
           <b>Shift+F5 / Shift+F6</b><span data-i18n>選択項目を反対側へコピー / 移動</span>
           <b data-cmd="compare" data-key="Shift+F2">Shift+F2</b><span data-i18n>左右のフォルダーを比較（こちらだけ・新しい・古い・大きさ違いに印。もう一度押すと終わる）</span>
@@ -104,14 +104,14 @@
         <h3 data-i18n>選択</h3>
           <b>Shift+↑↓ / Shift+<span data-i18n>クリック</span></b><span data-i18n>範囲選択</span>
           <b data-i18n>空白からドラッグ</b><span data-i18n>四角で囲んで範囲選択（Ctrl で追加・解除、Esc で取消）</span>
-          <b>Ctrl+<span data-i18n>クリック</span> / Ctrl+Space</b><span data-i18n>選択の切替</span>
+          <b>Ctrl+<span data-i18n>クリック</span> / Ctrl+Space</b><span data-i18n>この項目の選択と解除</span>
           <b>Ctrl+A / Ctrl+Shift+A / Ctrl+I</b><span><span data-i18n>すべて選択</span> / <span data-i18n>選択の解除</span> / <span data-i18n>選択の切り替え</span></span>
           <b data-cmd="size" data-key="Alt+S">Alt+S</b><span data-i18n>選択したフォルダーのサイズを集計</span>
         <h3 data-i18n>ファイル操作</h3>
           <b>Ctrl+C / X / V</b><span data-i18n>コピー / 切り取り / 貼り付け（エクスプローラーと共有）</span>
           <b>F2 / <span data-i18n>選択済みの名前をクリック</span></b><span data-i18n>名前の変更（その場で編集、Tab で次へ）。複数選択は連番・置換・前後追加のまとめて変更</span>
           <b data-cmd="newFolder" data-key="Ctrl+Shift+N">Ctrl+Shift+N</b><span data-i18n>新しいフォルダー</span>
-          <b>Delete / Ctrl+D</b><span data-i18n>ごみ箱へ</span>
+          <b data-builtin="Delete / Ctrl+D">Delete / Ctrl+D</b><span data-i18n>ごみ箱へ</span>
           <b data-cmd="deletePermanent" data-key="Shift+Delete">Shift+Delete</b><span data-i18n>完全に削除</span>
           <b>Ctrl+Z / Ctrl+Y</b><span data-i18n>元に戻す / やり直す（移動・コピー・名前変更・新規作成・圧縮・展開・ごみ箱への削除）</span>
           <b data-cmd="history" data-key="Ctrl+Shift+H">Ctrl+Shift+H</b><span data-i18n>操作の履歴（アプリを閉じる前の操作も、一覧から元に戻す。このフォルダーで削除した項目）</span>

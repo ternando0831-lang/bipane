@@ -71,7 +71,9 @@ export function modal(opts: ModalOpts): Promise<string> {
       const at = stack.indexOf(box)
       if (at >= 0) stack.splice(at, 1)
       document.removeEventListener('keydown', onKey, true)
-      if (prevFocus?.isConnected && !prevFocus.closest('.dialog')) prevFocus.focus({ preventScroll: true })
+      // (also into a dialog still open under this one: a question over 操作の履歴 gave the keyboard to <body>, and the
+      // next Tab went to the panel's first tab, far from the row it was on)
+      if (prevFocus?.isConnected) prevFocus.focus({ preventScroll: true })
       resolve(v)
     }
     const close = (v: string): void => {
@@ -299,7 +301,10 @@ export async function alert(title: string, message: string): Promise<void> {
  */
 export async function conflict(items: Array<string | ConflictInfo>, destDir: string, note = ''): Promise<ConflictPolicy | null> {
   const infos = items.map((x) => (typeof x === 'string' ? null : x))
-  const anyFile = infos.some((x) => x && !x.src.isDir)
+  // 新しい方だけ上書き for folders too: they merge, and the files inside are compared by date (fsops.ts does that) — it
+  // was offered only when a file met a file, and a backup copied again to a USB stick could not use it
+  const anyInfo = infos.some(Boolean)
+  const anyFolder = infos.some((x) => x?.src.isDir && x.dest.isDir)
   const r = await modal({
     title: t('同じ名前の項目があります'),
     wide: infos.some(Boolean),
@@ -307,6 +312,7 @@ export async function conflict(items: Array<string | ConflictInfo>, destDir: str
       c.append(el('p', 'dialog-text', t('{dest} に既に存在します:', { dest: destDir })))
       // (a drive without a recycle bin: what 上書き replaces is gone for good there — 上書きした側をごみ箱へ can't keep it)
       if (note) c.append(el('p', 'dialog-note', note))
+      if (anyFolder) c.append(el('p', 'dialog-note', t('フォルダーは中身を統合します。［新しい方だけ上書き］は、中のファイルを日時で比べます。')))
       const ul = el('ul', 'dialog-list conflict-list')
       items.slice(0, 8).forEach((x, i) => {
         const info = infos[i]
@@ -330,7 +336,7 @@ export async function conflict(items: Array<string | ConflictInfo>, destDir: str
     },
     buttons: [
       { label: t('上書き'), value: 'overwrite', primary: true, danger: true },
-      ...(anyFile ? [{ label: t('新しい方だけ上書き'), value: 'newer' }] : []),
+      ...(anyInfo ? [{ label: t('新しい方だけ上書き'), value: 'newer' }] : []),
       { label: t('両方残す'), value: 'rename' },
       { label: t('スキップ'), value: 'skip' },
       { label: t('キャンセル'), value: 'cancel' }
@@ -340,15 +346,30 @@ export async function conflict(items: Array<string | ConflictInfo>, destDir: str
 }
 
 /** Short non-modal notice (no progress bar), e.g. 「元に戻しました」. */
-export function infoToast(message: string, ms = tune.doneToastS * 1000): void {
+export function infoToast(message: string, ms?: number): void {
   const root = el('div', 'toast acrylic info')
   root.append(el('div', 'toast-label', message))
   document.getElementById('toasts')!.prepend(root) // (the stack is column-reverse: first = drawn last, at the bottom)
-  setTimeout(() => root.remove(), ms)
+  // long enough to read (a sentence of 30 characters went in 1.8 s), and held while the pointer is on it, as the
+  // 元に戻す toast is
+  const time = ms ?? Math.min(6000, Math.max(tune.doneToastS * 1000, 1200 + [...message].length * 70))
+  let timer = window.setTimeout(() => root.remove(), time)
+  root.addEventListener('mouseenter', () => clearTimeout(timer))
+  root.addEventListener('mouseleave', () => {
+    clearTimeout(timer)
+    timer = window.setTimeout(() => root.remove(), 1500)
+  })
 }
 
 /** A notice that stays until acted on or dismissed (e.g. an update ready to install) — or, with `ms`, goes after that
  *  long (a hint). The same notice again takes the old one's place rather than piling up under it. */
+// a press on a toast's button (元に戻す, 中止, 再起動して更新…) leaves the keyboard where it was — the list, クイックルック:
+// the button took it, and as it went away with its toast the focus fell to <body>, where no key reached the list (nor
+// クイックルック: Esc no longer closed it)
+document.getElementById('toasts')?.addEventListener('mousedown', (e) => {
+  if ((e.target as HTMLElement).closest('button')) e.preventDefault()
+})
+
 export function actionToast(message: string, actionLabel: string, onAction: () => void, ms?: number): void {
   for (const old of document.querySelectorAll<HTMLElement>('#toasts > .toast.action')) if (old.dataset['msg'] === message) old.remove()
   const root = el('div', 'toast acrylic info action')
@@ -417,12 +438,15 @@ export class ProgressToast {
   private bar = el('div', 'toast-bar')
   private label = el('div', 'toast-label')
   private sub = el('div', 'toast-sub')
-  constructor(title: string, onCancel: () => void) {
+  /** `onCancel` null: no 中止 (the recycle bin's own operation cannot be stopped from outside) */
+  constructor(title: string, onCancel: (() => void) | null) {
     const head = el('div', 'toast-head')
     head.append(el('span', '', title))
-    const x = el('button', 'toast-cancel', t('中止'))
-    x.addEventListener('click', onCancel)
-    head.append(x)
+    if (onCancel) {
+      const x = el('button', 'toast-cancel', t('中止'))
+      x.addEventListener('click', onCancel)
+      head.append(x)
+    }
     const track = el('div', 'toast-track')
     track.append(this.bar)
     this.root.append(head, this.label, track, this.sub)
@@ -442,6 +466,12 @@ export class ProgressToast {
     const byBytes = bytesDone !== undefined && !!bytesTotal && bytesTotal > 0
     const frac = byBytes ? bytesDone / bytesTotal : total ? done / total : 0
     this.bar.style.width = Math.min(100, Math.round(frac * 1000) / 10) + '%'
+    // still counting what there is: words, not "0 / 0" (a big folder over the network showed that for tens of seconds)
+    if (!total && !done) {
+      this.label.textContent = t('項目を数えています…')
+      this.sub.textContent = current
+      return
+    }
     let text = `${done.toLocaleString()} / ${total.toLocaleString()}`
     if (byBytes) {
       text += ` · ${formatSize(bytesDone)} / ${formatSize(bytesTotal)}`
@@ -465,7 +495,17 @@ export class ProgressToast {
     this.label.textContent = label
     this.sub.textContent = sub
   }
+  /** No count to show (a delete runs as one operation): the bar sweeps, the words say what is happening */
+  busy(label: string): void {
+    this.root.classList.add('indeterminate')
+    this.label.textContent = label
+  }
+  /** Gone without a word (what comes next says how it ended: the list, the 元に戻す toast) */
+  dismiss(): void {
+    this.root.remove()
+  }
   finish(message: string, isError = false): void {
+    this.root.classList.remove('indeterminate')
     this.root.removeAttribute('aria-busy')
     this.root.classList.add(isError ? 'error' : 'done')
     this.bar.style.width = isError ? this.bar.style.width : '100%'

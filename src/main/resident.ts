@@ -90,7 +90,7 @@ function buildMenu(): void {
     { label: t('新しいタブ'), click: () => a.newTab() },
     { label: t('設定'), click: () => a.settings() }
   ]
-  if (updateVersion) items.push({ type: 'separator' }, { label: t('再起動して更新 ({version})', { version: updateVersion }), click: () => a.installUpdate() })
+  if (updateVersion) items.push({ type: 'separator' }, { label: t('再起動して更新（{version}）', { version: updateVersion }), click: () => a.installUpdate() })
   items.push({ type: 'separator' }, { label: t('終了'), click: () => a.quit() })
   const menu = Menu.buildFromTemplate(items)
   tray.setContextMenu(menu)

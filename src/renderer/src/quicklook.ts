@@ -24,7 +24,7 @@ import { tune } from './tune'
  * 写真の選別: Delete sends the item on show to the recycle bin and shows the next one, 1–7 put a カラーラベル on it (the
  * same one again takes it off, 0 too), Ctrl+Z undoes — the bar has the same as buttons. With 設定「写真の組」 a
  * picture's raw file, sidecars and Live Photo video (companions.ts) are no stops of their own: they go and get labelled
- * with it.
+ * with it. Space on one of them shows that file itself (← → then go on to the stops beside it).
  *
  * 等倍: a click on a picture (or Z) shows it one pixel of it to one of the screen, the point clicked staying under the
  * pointer; dragged, it pans; a click (Z, Esc) fits it again. A picture Windows decoded smaller to fit (RAW, HEIC) is
@@ -79,6 +79,13 @@ const lower = (p: string): string => p.toLowerCase()
 const FULL_PX = 8192
 /** the keys of 写真の選別 told once, the first time a picture is on show where they work */
 const TIPS_KEY = 'explore-me:ql-tips'
+/** the details under the stage shown or folded away (I), as it was left */
+const INFO_KEY = 'explore-me:ql-info'
+// the bar's arrows and ✕ drawn as the other icons are (they were text: smaller, and thicker than every other ×)
+const ICON_PREV = 'M10 3.5 5.5 8l4.5 4.5'
+const ICON_NEXT = 'M6 3.5 10.5 8 6 12.5'
+const ICON_CLOSE = 'M3.5 3.5l9 9M12.5 3.5l-9 9'
+const ICON_INFO = 'M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM8 7.2v4.3M8 4.8h.01'
 const isPicture = (e: Entry): boolean => !e.isDir && e.cloud !== 1 && ['image', 'wic'].includes(formatKind(e.ext) ?? '')
 
 export class QuickLook {
@@ -90,7 +97,11 @@ export class QuickLook {
   private stageRoot = el('div', 'ql-preview')
   private preview = new Preview(this.stageRoot)
   private host: QuickLookHost | null = null
+  /** the stop on show — or, with `loose`, the stop of the picture it goes with (the counter's number) */
   private index = -1
+  /** a companion on show by itself: the file Space was pressed on (a Live Photo's video, a raw file). No stop of its
+   *  own: ← → go on to the stops either side of it in the list */
+  private loose: Entry | null = null
   /** the item on show (lower-cased path): what sync() follows */
   private shownPath: string | null = null
   /** the stops for the pane's list as it stands (the same array from the pane: the groups are worked out once) */
@@ -109,6 +120,17 @@ export class QuickLook {
   private cull = el('div', 'ql-cull')
   private dots: HTMLButtonElement[] = []
   private zoomBtn: HTMLButtonElement
+  private infoBtn: HTMLButtonElement
+  /** the details under the stage are shown (I folds them away: a photo gets the whole box) */
+  private infoShown = ((): boolean => {
+    try {
+      return localStorage.getItem(INFO_KEY) !== '0'
+    } catch {
+      return true
+    }
+  })()
+  /** 整形 ↔ ソース of a document, in the bar (the stage has no header here: it could not be switched) */
+  private sourceSlot = el('div', 'ql-source')
   /** the keys, said once (TIPS_KEY) */
   private tips = el('div', 'ql-tips')
   /** 1–7 with カラーラベル switched off (設定 → 機能): said once while the viewer is up, not each press */
@@ -130,11 +152,13 @@ export class QuickLook {
       b.addEventListener('click', fn)
       return b
     }
-    const prev = btn('‹', t('前へ') + '  ←', () => this.step(-1))
-    const next = btn('›', t('次へ') + '  →', () => this.step(1))
+    const prev = btn(icon(ICON_PREV), t('前へ') + '  ←', () => this.step(-1))
+    const next = btn(icon(ICON_NEXT), t('次へ') + '  →', () => this.step(1))
     const open = btn(t('開く'), t('開く') + '  Enter', () => this.openCurrent())
-    const close = btn('✕', t('閉じる') + '  Esc', () => this.close())
+    const close = btn(icon(ICON_CLOSE), t('閉じる') + '  Esc', () => this.close())
     close.classList.add('ql-close')
+    this.infoBtn = btn(icon(ICON_INFO), withKey(t('詳細'), 'I'), () => this.toggleInfo())
+    this.infoBtn.classList.add('ql-info')
     // 写真の選別 for the mouse: the keys' names in the tooltips (1–7, Delete) teach them
     LABEL_COLORS.forEach((c, i) => {
       const d = btn('', withKey(LABEL_NAME[c], String(i + 1)), () => this.labelKey(i + 1))
@@ -145,17 +169,21 @@ export class QuickLook {
       d.setAttribute('aria-label', t('カラーラベル「{name}」', { name: LABEL_NAME[c] }))
       this.dots.push(d)
     })
-    const bin = btn(icon(G.delete), withKey(t('ごみ箱へ'), 'Delete') + '\n' + t('Shift キーを押しながらで完全に削除'), (e) => void this.remove(e.shiftKey))
+    const bin = btn(icon(G.delete), withKey(t('ごみ箱へ'), 'Delete') + '\n' + t('Shift キーを押しながらクリックすると完全に削除'), (e) => void this.remove(e.shiftKey))
     bin.classList.add('ql-bin')
     this.cull.append(...this.dots, bin)
     this.zoomBtn = btn('1:1', withKey(t('等倍で表示'), 'Z'), () => this.toggleZoom())
     this.zoomBtn.classList.add('ql-zoom')
     this.zoomBtn.setAttribute('aria-pressed', 'false')
     // (the buttons do not keep the focus: the keys stay the viewer's — Space on a focused button would press it)
-    for (const b of [prev, next, open, close, bin, this.zoomBtn, ...this.dots]) b.addEventListener('mousedown', (e) => e.preventDefault())
-    this.bar.append(prev, next, this.title, this.counter, this.cull, this.zoomBtn, open, close)
+    for (const b of [prev, next, open, close, bin, this.zoomBtn, this.infoBtn, ...this.dots]) b.addEventListener('mousedown', (e) => e.preventDefault())
+    this.bar.append(prev, next, this.title, this.counter, this.cull, this.sourceSlot, this.zoomBtn, this.infoBtn, open, close)
     this.tips.setAttribute('role', 'status')
     this.box.append(this.bar, this.stageRoot, this.tips)
+    this.applyInfo()
+    this.preview.toggleHost = this.sourceSlot
+    // a video or a song plays as it comes up here
+    this.preview.quickLook = true
     this.overlay.append(this.box)
     this.overlay.tabIndex = -1
     this.overlay.setAttribute('role', 'dialog')
@@ -195,6 +223,15 @@ export class QuickLook {
         if (this.isOpen && !this.overlay.contains(document.activeElement)) this.overlay.focus({ preventScroll: true })
       })
     })
+    // a click into a PDF or an HTML page took the keys into its frame (Esc and ← → went to the PDF viewer, and the
+    // viewer could only be closed with the mouse): they come back here once the pointer leaves the frame — this page
+    // hears the pointer only outside it
+    this.overlay.addEventListener('pointerover', (e) => {
+      const a = document.activeElement
+      if (a instanceof HTMLIFrameElement && this.overlay.contains(a) && e.target !== a) this.overlay.focus({ preventScroll: true })
+    })
+    // 等倍 only where it shows the picture bigger: whenever the picture on show changes
+    new MutationObserver(() => this.checkZoomable()).observe(this.stageRoot, { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'class'] })
     this.preview.onReveal = (p) => {
       const h = this.host // close() lets go of the host
       this.close()
@@ -219,19 +256,16 @@ export class QuickLook {
   open(host: QuickLookHost): void {
     this.host = host
     this.stops = null
-    const list = this.list()
     const at = host.cursorPath()
-    let i = at === null ? -1 : list.findIndex((x) => lower(x.path) === lower(at))
-    // on a picture's raw file (a companion is no stop of its own): the picture
-    if (i < 0 && at !== null) {
-      const main = this.groups().primaryOf.get(lower(at))
-      if (main) i = list.indexOf(main)
-    }
-    if (i < 0) {
+    // on a companion (a Live Photo's video, a raw file): that file — it showed the picture, and the video could not be
+    // watched without leaving the viewer (the user's choice, 2026-10-11)
+    const where = at === null ? null : this.locate(lower(at))
+    if (!where) {
       this.host = null
       return
     }
-    this.index = i
+    this.index = where.index
+    this.loose = where.loose
     this.asked = false
     this.askedNoBin = false
     this.toldNoLabels = false
@@ -244,8 +278,6 @@ export class QuickLook {
     this.preview.setVisible(true, false, false)
     this.overlay.focus({ preventScroll: true })
     this.show()
-    // (on a companion: the pane's cursor goes to its picture, as it follows the viewer from here on)
-    if (at !== null && lower(list[i].path) !== lower(at)) host.moveTo(list[i].path)
     this.offerTips()
   }
 
@@ -259,6 +291,7 @@ export class QuickLook {
     const h = this.host
     this.host = null
     this.stops = null
+    this.loose = null
     h?.closed()
   }
 
@@ -269,15 +302,46 @@ export class QuickLook {
    */
   sync(): void {
     if (!this.isOpen || !this.host) return
-    const list = this.list()
-    const i = this.shownPath === null ? -1 : list.findIndex((x) => lower(x.path) === this.shownPath)
+    // (a companion on show stays on show — also one that became a companion meanwhile: a raw file on show when the
+    // camera's JPEG of it arrived)
+    const where = this.shownPath === null ? null : this.locate(this.shownPath)
     // (the item on show is being deleted from here: remove() moves on once it has gone)
-    if (i < 0 && this.removing !== null && this.removing === this.shownPath) return
-    if (i < 0) return this.close()
-    if (i !== this.index) this.index = i
+    if (!where && this.removing !== null && this.removing === this.shownPath) return
+    if (!where) return this.close()
+    this.index = where.index
+    this.loose = where.loose
     // (the count, and the title's label and "+RAW": the list and the labels can change under it)
-    this.counter.textContent = `${i + 1} / ${list.length}`
-    this.renderTitle(list[i])
+    this.counter.textContent = `${where.index + 1} / ${this.list().length}`
+    this.renderTitle(where.loose ?? this.list()[where.index])
+  }
+
+  /** Where the item `path` (lower-cased) is: its stop — or, a companion, its picture's stop and itself. null: gone. */
+  private locate(path: string): { index: number; loose: Entry | null } | null {
+    const list = this.list()
+    const i = list.findIndex((x) => lower(x.path) === path)
+    if (i >= 0) return { index: i, loose: null }
+    const main = this.groups().primaryOf.get(path)
+    const c = main && this.companions(main).find((x) => lower(x.path) === path)
+    return main && c ? { index: list.indexOf(main), loose: c } : null
+  }
+
+  /** the stop next to a companion on show, before it with `d` < 0, in the order of the pane's list (-1: none that way) */
+  private stopBeside(e: Entry, d: number): number {
+    const list = this.list()
+    const items = this.host?.items() ?? []
+    const g = this.groups()
+    const k = items.findIndex((x) => lower(x.path) === lower(e.path))
+    if (k < 0) return -1
+    const dir = d < 0 ? -1 : 1
+    for (let j = k + dir; j >= 0 && j < items.length; j += dir) if (!g.primaryOf.has(lower(items[j].path))) return list.indexOf(items[j])
+    return -1
+  }
+
+  /** what to show when the item on show leaves the list: the next stop, or the one before at the end */
+  private nextStop(): Entry | null {
+    const list = this.list()
+    if (this.loose) return list[this.stopBeside(this.loose, 1)] ?? list[this.stopBeside(this.loose, -1)] ?? null
+    return list[this.index + 1] ?? list[this.index - 1] ?? null
   }
 
   /** The stops: the pane's items, without the companions when pictures are grouped. */
@@ -302,7 +366,7 @@ export class QuickLook {
   }
 
   private get current(): Entry | undefined {
-    return this.list()[this.index]
+    return this.loose ?? this.list()[this.index]
   }
 
   private show(): void {
@@ -342,14 +406,54 @@ export class QuickLook {
       d.hidden = !labels
       d.setAttribute('aria-pressed', String(!!c && LABEL_COLORS[i] === c))
     })
-    this.zoomBtn.hidden = !isPicture(e)
+    this.checkZoomable()
+  }
+
+  /**
+   * 等倍 (the button, the zoom cursor, a click, Z) only where it would show the picture bigger than it is shown fitted:
+   * a small picture at 125 % got smaller, under a cursor that promised the opposite.
+   */
+  private checkZoomable(): void {
+    if (this.zoomed) return
+    const e = this.current
+    const img = e && isPicture(e) ? this.stageEl()?.querySelector<HTMLImageElement>(':scope > img.pv-image:not(.pv-placeholder):not(.pv-prev)') : null
+    let ok = false
+    if (img && (!img.complete || !img.naturalWidth)) img.addEventListener('load', () => this.checkZoomable(), { once: true })
+    else if (img) {
+      // its own size (a RAW decoded smaller to fit says it) at one pixel to one, against the size it is drawn at
+      const w = Number(img.dataset['w']) || img.naturalWidth
+      const r = img.getBoundingClientRect()
+      const drawn = img.naturalWidth * Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight)
+      ok = w / (window.devicePixelRatio || 1) > drawn + 1
+    }
+    img?.classList.toggle('ql-nozoom', !ok)
+    this.zoomBtn.hidden = !ok
+  }
+
+  /** I / the button: the details under the stage folded away or back, kept so for the next time. */
+  private toggleInfo(): void {
+    this.infoShown = !this.infoShown
+    try {
+      localStorage.setItem(INFO_KEY, this.infoShown ? '1' : '0')
+    } catch {
+      /* a convenience only */
+    }
+    this.applyInfo()
+    // (the picture has the room now: 等倍 may have become pointless, or worth it)
+    requestAnimationFrame(() => this.checkZoomable())
+  }
+  private applyInfo(): void {
+    this.box.classList.toggle('ql-noinfo', !this.infoShown)
+    this.infoBtn.setAttribute('aria-pressed', String(this.infoShown))
   }
 
   private step(d: number): void {
     const list = this.list()
     if (!list.length) return
-    const i = Math.max(0, Math.min(list.length - 1, this.index + d))
-    if (i === this.index) return
+    // (from a companion on show: the stop beside it in the list — Home / End: the first / last stop)
+    const i = this.loose && Number.isFinite(d) ? this.stopBeside(this.loose, d) : Math.max(0, Math.min(list.length - 1, this.index + d))
+    if (i < 0 || (i === this.index && !this.loose)) return
+    this.loose = null
     this.index = i
     // the item on show first, then the pane's cursor: moving the cursor calls sync(), which follows the item on show by
     // its path — with the old one still on show it put the viewer back there (→ moved the list and nothing else)
@@ -390,8 +494,7 @@ export class QuickLook {
       // it stays on show while it goes — Windows' own question (a drive without a recycle bin) is about the item on
       // show, not the next one. The player lets go of the file first (a video holds it open), and sync() leaves the
       // viewer open when it drops out of the list
-      const list = this.list()
-      const next = list[this.index + 1] ?? list[this.index - 1] ?? null
+      const next = this.nextStop()
       this.preview.releaseMedia()
       this.removing = lower(e.path)
       let ok = false
@@ -413,6 +516,7 @@ export class QuickLook {
       const at = next ? this.list().findIndex((x) => lower(x.path) === lower(next.path)) : -1
       if (at < 0) return this.close() // that was the last one
       this.index = at
+      this.loose = null
       this.show()
       h.moveTo(this.list()[at].path)
     } finally {
@@ -436,8 +540,7 @@ export class QuickLook {
     const next = color && labelOf(e.path) === color ? null : color
     // a list filtered by label (label:none while sorting): the item may leave it with its new label — the viewer stays
     // and goes on to the next one, as after a delete (it closed, and the list lost its place: R4)
-    const list = this.list()
-    const after = list[this.index + 1] ?? list[this.index - 1] ?? null
+    const after = this.nextStop()
     this.removing = lower(e.path)
     try {
       h.label([e.path, ...this.companions(e).map((c) => c.path)], next)
@@ -445,10 +548,11 @@ export class QuickLook {
       this.removing = null
     }
     if (this.host !== h) return
-    if (this.list().some((x) => lower(x.path) === lower(e.path))) return this.renderTitle(e)
+    if (this.locate(lower(e.path))) return this.sync()
     const at = after ? this.list().findIndex((x) => lower(x.path) === lower(after.path)) : -1
     if (at < 0) return this.close() // (it was the last one the filter let through)
     this.index = at
+    this.loose = null
     this.show()
     h.moveTo(this.list()[at].path)
   }
@@ -465,11 +569,12 @@ export class QuickLook {
       await h.undo(redo)
       if (this.host !== h) return
       if (!back) return void this.preview.resumeIfPresent()
-      // the item deleted here came back: show it again
-      const at = this.list().findIndex((x) => lower(x.path) === lower(back))
-      if (at < 0) return void this.preview.resumeIfPresent()
+      // the item deleted here came back: show it again (a companion deleted on show: by itself again)
+      const where = this.locate(lower(back))
+      if (!where) return void this.preview.resumeIfPresent()
       this.lastRemoved = null
-      this.index = at
+      this.index = where.index
+      this.loose = where.loose
       this.show()
       h.moveTo(back)
     } finally {
@@ -498,9 +603,10 @@ export class QuickLook {
   private stageEl(): HTMLElement | null {
     return this.stageRoot.querySelector<HTMLElement>('.pv-stage')
   }
-  /** the picture on show once it is drawn (not the soft stand-in while Windows decodes a RAW) */
+  /** the picture on show once it is drawn (not the soft stand-in while Windows decodes a RAW, nor the one before it
+   *  still on show while it is decoded) */
   private picture(): HTMLImageElement | null {
-    const img = this.stageEl()?.querySelector<HTMLImageElement>(':scope > img.pv-image:not(.pv-placeholder)')
+    const img = this.stageEl()?.querySelector<HTMLImageElement>(':scope > img.pv-image:not(.pv-placeholder):not(.pv-prev)')
     return img && img.naturalWidth > 0 ? img : null
   }
 
@@ -509,7 +615,7 @@ export class QuickLook {
     if (this.zoomed) return this.unzoom()
     const img = this.picture()
     const stage = this.stageEl()
-    if (!img || !stage) return
+    if (!img || !stage || img.classList.contains('ql-nozoom')) return
     // its own size, upright: a RAW / HEIC decoded smaller to fit says it (media.ts)
     const w = Number(img.dataset['w']) || img.naturalWidth
     const h = Number(img.dataset['h']) || img.naturalHeight
@@ -550,6 +656,14 @@ export class QuickLook {
       img.style.width = ''
       img.style.height = ''
     }
+  }
+
+  /** The stage when its content runs past it (a long text, a document, a sheet): what the page keys scroll. */
+  private scroller(): HTMLElement | null {
+    const stage = this.stageEl()
+    if (!stage) return null
+    for (const s of [stage.querySelector<HTMLElement>('.pv-sheet-grid'), stage]) if (s && s.scrollHeight > s.clientHeight + 1) return s
+    return null
   }
 
   /** The picture on show decoded at its own size by the helper (WIC), put in place of the one decoded to fit. */
@@ -631,6 +745,16 @@ export class QuickLook {
     // no longer came here (and Space pressed a button nobody could see: R4)
     if (k === 'Tab') return this.tabWithin(e)
     this.tips.classList.remove('on') // (the keys are known now)
+    // a control Tab reached (a button of the bar, a link in a document): Enter and Space press it — they opened the
+    // file and closed the viewer
+    const control = e.target instanceof Element && e.target !== this.overlay ? e.target.closest('button, a[href], input, select, textarea, [role="button"]') : null
+    if (control && (k === 'Enter' || k === ' ')) return void e.stopPropagation()
+    // a long document: the page keys read it (they went to the next file — ← → ↑ ↓ still do)
+    if ((k === 'PageDown' || k === 'PageUp') && !e.ctrlKey && !e.altKey) {
+      const s = this.scroller()
+      if (s) return done(), s.scrollBy({ top: (k === 'PageDown' ? 1 : -1) * Math.max(40, s.clientHeight - 40) })
+    }
+    if ((k === 'i' || k === 'I') && !e.ctrlKey && !e.altKey && !e.metaKey) return done(), isHeld(e) ? undefined : this.toggleInfo()
     // (a held Space would open and close it over and over, as the list opens it again)
     if (k === ' ' && !(e.target instanceof HTMLMediaElement) && isHeld(e)) return done()
     // Esc backs out of 等倍 first, then out of the viewer

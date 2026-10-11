@@ -204,7 +204,7 @@ export async function listArchive(p: string): Promise<DirListing | null> {
   }
   const node = find(tree.root, at.inner)
   if (!node) return { path: p, entries: [], error: t('パスが見つかりません'), archive }
-  if (!node.isDir) return { path: p, entries: [], error: t('フォルダではありません'), archive }
+  if (!node.isDir) return { path: p, entries: [], error: t('フォルダーではありません'), archive }
   const entries = [...node.kids!.values()].map((n) => toEntry(p, n))
   return { path: p, entries, types: await typeNamesFor(entries), archive }
 }
@@ -259,7 +259,7 @@ async function takeOut(
     const name = f.parts.join('/')
     if (f.encrypted && !password) notes.push(t('{name}: パスワード付きの項目は展開できません', { name }))
     else if (f.link) notes.push(t('{name}: シンボリック リンクは展開しません', { name }))
-    else if (f.size > maxFile.bytes) notes.push(`${name}: ${t('ファイルが大きすぎて、コピー先のファイル システム ({fs}) に置けません（上限 4 GB）', { fs: maxFile.fs })}`)
+    else if (f.size > maxFile.bytes) notes.push(`${name}: ${t('ファイルが大きすぎて、コピー先のファイル システム（{fs}）に置けません（上限 4 GB）', { fs: maxFile.fs })}`)
     else continue
     skip.add(f)
   }
