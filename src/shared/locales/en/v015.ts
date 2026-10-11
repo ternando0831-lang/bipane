@@ -151,5 +151,18 @@ export const v015: Record<string, Phrase> = {
   '{key} は使えません。Ctrl か Alt と組み合わせるか、F キーなどを使ってください': "{key} can't be used. Add Ctrl or Alt, or use a key like F2",
   '更新を自動的に確認する': 'Check for updates automatically',
   '起動したときと、その後 12 時間ごとに確認し、新しいバージョンを裏でダウンロードします': 'At startup and every 12 hours after; a new version downloads in the background',
-  '検索をクリア': 'Clear search'
+  '検索をクリア': 'Clear search',
+
+  // ---- what's new in 0.15.0 ----
+  'メニューを整理しました: 表示・並べ替え・新規作成などは › のサブメニューに。アドレス バーの補完の一覧も見えるようになりました':
+    'Tidier menus: View, Sort by, New and more open as submenus (›). The address bar’s completion list shows again',
+  'クイックルック: 動画と音声はすぐ再生、I で詳細欄を畳む、2 件以上選んでいれば選んだものだけを巡ります。写真を送っても画面が空になりません':
+    'Quick Look: video and sound play at once, I folds the details away, and with two or more items picked it goes through those only. Stepping through photos no longer blanks the picture',
+  'ホームのカードを選ぶとプレビューに出て、Space でクイックルックが開きます': 'A card picked on Home shows in the preview, and Space opens it in Quick Look',
+  '列見出し・メニュー・ボタンを押した後もキーボードが一覧に残ります。絞り込んでから ↓ を押すと最初の項目へ':
+    'The keyboard stays with the list after a column header, a menu or a button. Filter, then Down: the first match',
+  '設定の検索は言い換え・選択肢・キーでも見つかります。ほかの設定が要る項目は隠さず薄く表示します':
+    'Settings search also finds other words for a setting, its options and its keys. A setting that needs another one is shown dimmed, not hidden',
+  '拡張子を隠しているときは、名前の変更でも拡張子を出しません。1 画面から 2 画面に戻すと、右は前のタブのままです':
+    'With extensions hidden, Rename does not show the extension either. Back from one pane to two, the right pane shows the tab it had'
 }

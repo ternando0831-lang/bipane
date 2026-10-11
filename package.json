@@ -2,7 +2,7 @@
   "name": "explore-me",
   "productName": "Bipane",
   "legacyProductName": "Explore Me",
-  "version": "0.14.1",
+  "version": "0.15.0",
   "description": "A dual-pane, tabbed file explorer for Windows",
   "main": "./out/main/index.js",
   "author": "ternando0831-lang",
