@@ -1,5 +1,6 @@
 // English for 0.16's recycle bin page (2026-10-12): the page in a tab (its list, 元の場所に戻す, 完全に削除, ごみ箱を空にする),
-// its place in the navigation pane and the palette, and the main process's word when the helper is not there for it.
+// its place in the navigation pane and the palette, the main process's word when the helper is not there for it, and
+// what's new in 0.16.0.
 import type { Phrase } from '../../i18n'
 import { plural } from '../../plural'
 
@@ -34,5 +35,11 @@ export const v016: Record<string, Phrase> = {
     `This will permanently delete the ${plural(v['n'] ?? '', 'item')} (${v['size'] ?? ''}) in the Recycle Bin. This cannot be undone.`,
   ごみ箱を空にできませんでした: "Couldn't empty the Recycle Bin",
   '試験の実行のため、ごみ箱は空にしていません': 'Test run: the Recycle Bin was not emptied',
-  ごみ箱を空にしました: 'Emptied the Recycle Bin'
+  ごみ箱を空にしました: 'Emptied the Recycle Bin',
+
+  // ---- what's new in 0.16.0 ----
+  'ごみ箱を Bipane で開けるようになりました（ナビゲーション ウィンドウの「ごみ箱」）。すべてのドライブの項目を一覧し、元の場所に戻す・完全に削除・ごみ箱を空にするができます':
+    'The Recycle Bin opens in Bipane (Recycle Bin in the navigation pane): the items of every drive, to put back, delete permanently, or empty all at once',
+  'ほかのアプリから shell:RecycleBinFolder で渡されたときや、アドレス バーに「ごみ箱」と入力したときも、このページが開きます':
+    'It also opens when another app hands Bipane shell:RecycleBinFolder, or when you type Recycle Bin in the address bar'
 }
