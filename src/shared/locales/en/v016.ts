@@ -1,6 +1,6 @@
 // English for 0.16's recycle bin page (2026-10-12): the page in a tab (its list, 元の場所に戻す, 完全に削除, ごみ箱を空にする),
 // its place in the navigation pane and the palette, the main process's word when the helper is not there for it, and
-// what's new in 0.16.0.
+// what's new in 0.16.0; 0.16.1 drew the page as a folder (its columns, the command bar's two buttons) and said so.
 import type { Phrase } from '../../i18n'
 import { plural } from '../../plural'
 
@@ -43,5 +43,11 @@ export const v016: Record<string, Phrase> = {
   'ごみ箱を Bipane で開けるようになりました（ナビゲーション ウィンドウの「ごみ箱」）。すべてのドライブの項目を一覧し、元の場所に戻す・完全に削除・ごみ箱を空にするができます':
     'The Recycle Bin opens in Bipane (Recycle Bin in the navigation pane): the items of every drive, to put back, delete permanently, or empty all at once',
   'ほかのアプリから shell:RecycleBinFolder で渡されたときや、アドレス バーに「ごみ箱」と入力したときも、このページが開きます':
-    'It also opens when another app hands Bipane shell:RecycleBinFolder, or when you type Recycle Bin in the address bar'
+    'It also opens when another app hands Bipane shell:RecycleBinFolder, or when you type Recycle Bin in the address bar',
+
+  // ---- what's new in 0.16.1 ----
+  'ごみ箱のページを、ほかのフォルダーと同じ詳細表示の見た目にしました（列・選択・検索欄・ステータスバー）':
+    'The Recycle Bin page now looks like any folder in Details view (its columns, selection, search box and status bar)',
+  'ごみ箱の操作はコマンドバーと右クリックに移りました: ごみ箱を空にする・元の場所に戻す（何も選んでいなければすべて）':
+    'Its actions are in the command bar and the right-click menu: Empty Recycle Bin, and Put Back (everything when nothing is selected)'
 }
