@@ -2,7 +2,7 @@ import type { DriveInfo, QuickPlace } from '@shared/types'
 import { t } from '@shared/i18n'
 import { isArchiveExt } from '@shared/archives'
 import { api } from './api'
-import { baseName, isHomePath, HOME_PATH, parentOf } from './format'
+import { baseName, isPagePath, HOME_PATH, parentOf, TRASH_PATH } from './format'
 import { G } from './glyphs'
 import { iconEl } from './icons'
 import { alert } from './dialog'
@@ -95,7 +95,7 @@ export function commandList(c: CommandContext): Cmd[] {
     if (!ok) missing = why()
     return ok
   }
-  const folder = (): boolean => need(!a().isHome, () => t('フォルダーを開いているときに使えます'))
+  const folder = (): boolean => need(!a().isPage, () => t('フォルダーを開いているときに使えます'))
   const sel = (): boolean => folder() && need(a().selectedPaths.length > 0, () => t('項目を選んでいるときに使えます'))
   const cursor = (): boolean => folder() && need(!!a().cursorEntry, () => t('項目を選んでいるときに使えます'))
   const dual = (): boolean => need(c.dual(), () => t('2 画面のときに使えます'))
@@ -171,6 +171,17 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'up', key: '上のフォルダーへ', shortcut: 'Alt+↑', when: folder, run: () => a().up() },
     { id: 'openLocation', key: 'ファイルの場所を開く', icon: G.open, when: () => need(!!a().tab.search, () => t('検索の結果を表示しているときに使えます')) && cursor(), run: () => void a().openLocation(a().cursorEntry!.path) },
     { id: 'newTab', key: '新しいタブ', icon: G.newTab, shortcut: 'Ctrl+T', run: () => void a().openTab(HOME_PATH) },
+    // (0.16: the recycle bin's page, in a tab of its own — the one showing it already when there is one)
+    {
+      id: 'recycleBin',
+      key: 'ごみ箱を開く',
+      icon: G.delete,
+      run: () => {
+        const at = a().tabs.findIndex((x) => x.path === TRASH_PATH)
+        if (at >= 0) a().switchTab(at)
+        else void a().openTab(TRASH_PATH)
+      }
+    },
     { id: 'dupTab', key: 'このフォルダーを新しいタブで開く', icon: G.newTab, shortcut: 'Ctrl+N', when: folder, run: () => void a().openTab(a().tab.path) },
     // (the last tab closes into a home tab, as Ctrl+W does: only a lone home tab has nothing to close — R4 review)
     { id: 'closeTab', key: 'タブを閉じる', shortcut: 'Ctrl+W', when: () => need(a().tabs.length > 1 || !a().isHome, () => t('ホームのタブだけのときは使えません')), run: () => a().closeTab(a().active) },
@@ -343,11 +354,11 @@ export function paletteSource(c: CommandContext): PaletteSource {
       for (const p of [left, right]) {
         if (!c.dual() && p !== c.active()) continue
         p.tabs.forEach((tab, i) => {
-          const name = isHomePath(tab.path) ? t('ホーム') : baseName(tab.path) || tab.path
+          const name = baseName(tab.path) || tab.path
           out.push({
             id: 'tab:' + tab.path.toLowerCase(),
             label: name,
-            hint: `${t('タブ')} · ${c.dual() ? (p.index === 0 ? t('左') : t('右')) + ' · ' : ''}${isHomePath(tab.path) ? '' : tab.path}`,
+            hint: `${t('タブ')} · ${c.dual() ? (p.index === 0 ? t('左') : t('右')) + ' · ' : ''}${isPagePath(tab.path) ? '' : tab.path}`,
             icon: G.newTab,
             keywords: [tab.path],
             run: () => {
@@ -369,7 +380,7 @@ export function paletteSource(c: CommandContext): PaletteSource {
         label: t('移動: {path}', { path: text }),
         icon: G.open,
         run: () =>
-          void api.fs.resolve(text, c.active().isHome ? (c.places().find((p) => p.kind === 'home')?.path ?? 'C:\\') : c.active().tab.path).then((r) => {
+          void api.fs.resolve(text, c.active().isPage ? (c.places().find((p) => p.kind === 'home')?.path ?? 'C:\\') : c.active().tab.path).then((r) => {
             if (r.kind === 'dir') void c.active().navigate(r.path)
             else if (r.kind === 'file') {
               const parent = parentOf(r.path)

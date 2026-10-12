@@ -1,5 +1,7 @@
 // Undo of a delete to the recycle bin: find the items in the bin by their original path and let Windows restore them
-// (the bin's own 「元に戻す」 verb, "undelete"), so the bin's list and icon stay in step as if done in Explorer.
+// (the bin's own 「元に戻す」 verb, "undelete"), so the bin's list and icon stay in step as if done in Explorer. The
+// recycle bin page's 完全に削除 finds them the same way and deletes the bin's own pair of files (its "delete" verb, run
+// with FLAG_NO_UI, never came back in a test run); ごみ箱を空にする is Windows' SHEmptyRecycleBin.
 // Each item in a bin is a pair: $R<id><ext> (the file or folder itself) and $I<id><ext> (where it came from and when
 // it was deleted). The shell's bin folder gives the $R path of each of its items; the $I next to it is read here.
 using System;
@@ -249,6 +251,106 @@ namespace ShellHost {
       } catch {
         return false;
       }
+    }
+
+    /// <summary>
+    /// The recycle bin page's 完全に削除: items found as for a restore ([{path, since, until?}]), deleted from the bin with no
+    /// question (the page asked) → {deleted, missing, failed} (paths as asked).
+    /// </summary>
+    public static string Purge(List<Args> items, IntPtr owner) {
+      var wants = new List<Want>();
+      var asked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+      foreach (var a in items) {
+        string p = a.Str("path");
+        if (asked.Add(Norm(p) + "|" + a.Num("since", 0))) wants.Add(new Want { Path = p, Since = a.Num("since", 0), Until = a.Num("until", double.NaN) });
+      }
+      var deleted = new List<string>();
+      var missing = new List<string>();
+      var failed = new List<string>();
+      if (wants.Count > 0) {
+        IShellFolder bin = null;
+        var pidls = new List<IntPtr>();
+        try {
+          bin = BinFolder();
+          var records = bin == null ? new List<Record>() : Records(bin, pidls, MinSince(wants) - Slack);
+          foreach (var w in wants) {
+            Record best = null;
+            string key = Norm(w.Path);
+            foreach (var r in records) {
+              if (r.Used || r.Deleted < w.Since - Slack || r.Deleted > w.Until + Slack) continue;
+              if (!string.Equals(Norm(r.Original), key, StringComparison.OrdinalIgnoreCase)) continue;
+              if (best == null || Closer(r, best, w.Since)) best = r;
+            }
+            if (best == null) { missing.Add(w.Path); continue; }
+            best.Used = true;
+            w.Match = best;
+          }
+          // The bin's own pair of each, deleted here: the item ($R…) first, then its record ($I…) — kept while anything of
+          // the item is left, so a part that would not go stays listed. Not the bin's "delete" verb: with FLAG_NO_UI it
+          // still never came back in a test run (2026-10-12; Windows' own question waiting, most likely — not seen).
+          foreach (var w in wants) {
+            if (w.Match == null) continue;
+            string r = w.Match.RPath;
+            if (DeleteTree(r)) {
+              DeleteTree(Path.Combine(Path.GetDirectoryName(r), "$I" + Path.GetFileName(r).Substring(2)));
+              deleted.Add(w.Path);
+            } else failed.Add(w.Path);
+          }
+          if (deleted.Count > 0) SHUpdateRecycleBinIcon(); // full or empty, on the desktop and in Explorer
+        } finally {
+          foreach (var p in pidls) Win.CoTaskMemFree(p);
+          if (bin != null) Marshal.ReleaseComObject(bin);
+        }
+      }
+      return J.Obj("deleted", J.Arr(deleted.ConvertAll(J.Q)), "missing", J.Arr(missing.ConvertAll(J.Q)), "failed", J.Arr(failed.ConvertAll(J.Q)));
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool RemoveDirectoryW(string path);
+    [DllImport("shell32.dll")] static extern int SHUpdateRecycleBinIcon();
+
+    /// <summary>
+    /// A file, or a folder with all it holds (read-only ones too), deleted for good; a junction or a link inside is
+    /// removed, not followed. True when nothing of it is left.
+    /// </summary>
+    static bool DeleteTree(string path) {
+      string lp = Listing.LongPath(path);
+      uint a = Win.GetFileAttributesW(lp);
+      if (a == Win.INVALID_ATTRIBUTES) return true;
+      if ((a & Win.FILE_ATTRIBUTE_READONLY) != 0) Win.SetFileAttributesW(lp, a & ~Win.FILE_ATTRIBUTE_READONLY);
+      if ((a & Win.FILE_ATTRIBUTE_DIRECTORY) == 0) return Win.DeleteFileW(lp) || Win.GetFileAttributesW(lp) == Win.INVALID_ATTRIBUTES;
+      if ((a & Win.FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+        WIN32_FIND_DATAW fd;
+        IntPtr h = Win.FindFirstFileExW(Listing.LongPath(path + "\\*"), 1, out fd, 0, IntPtr.Zero, 0);
+        if (h != new IntPtr(-1)) {
+          try {
+            do {
+              if (fd.cFileName == "." || fd.cFileName == "..") continue;
+              DeleteTree(path + "\\" + fd.cFileName);
+            } while (Win.FindNextFileW(h, out fd));
+          } finally {
+            Win.FindClose(h);
+          }
+        }
+      }
+      return RemoveDirectoryW(lp) || Win.GetFileAttributesW(lp) == Win.INVALID_ATTRIBUTES;
+    }
+
+    const uint SHERB_NOCONFIRMATION = 0x1;
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHEmptyRecycleBinW(IntPtr hwnd, string root, uint flags);
+
+    /// <summary>
+    /// ごみ箱を空にする: every drive's bin, with Windows' progress for a big one and no question (the page asked) →
+    /// {ok, dryRun?, error?}. EXPLOREME_TRASH_DRYRUN=1 (the GUI tests): nothing is emptied, only said.
+    /// </summary>
+    public static string Empty(IntPtr owner) {
+      if (Environment.GetEnvironmentVariable("EXPLOREME_TRASH_DRYRUN") == "1") {
+        Program.Log("emptyTrash: dry run, nothing emptied");
+        return J.Obj("ok", J.B(true), "dryRun", J.B(true));
+      }
+      int hr = SHEmptyRecycleBinW(owner, null, SHERB_NOCONFIRMATION);
+      // E_UNEXPECTED (0x8000FFFF): the bin was empty already
+      if (hr == 0 || hr == unchecked((int)0x8000FFFF)) return J.Obj("ok", J.B(true));
+      return J.Obj("ok", J.B(false), "error", J.Q("0x" + hr.ToString("x8")));
     }
 
     /// <summary>The bin's own restore for these items, in one go (one progress window if it is slow). null when it ran.</summary>

@@ -148,8 +148,8 @@ function pathsOf(e: UndoEntry): string {
   return lines.join('\n') + (n > lines.length ? '\n' + t('…他 {n} 件', { n: n - lines.length }) : '')
 }
 
-/** The カラーラベル an item had when this app deleted it (its delete kept them in the journal). */
-function labelsOf(item: TrashItem): Array<[string, LabelColor]> {
+/** The カラーラベル an item had when this app deleted it (its delete kept them in the journal; the recycle bin page puts them back too). */
+export function labelsOf(item: TrashItem): Array<[string, LabelColor]> {
   for (const r of journalRecords()) {
     const e = r.entry
     if (e.kind !== 'trash' || item.deleted < e.since - 5000 || item.deleted > (e.until ?? e.since) + 5000) continue

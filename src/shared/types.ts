@@ -174,6 +174,15 @@ export interface RestoreResult {
   failed: string[]
 }
 
+/** ごみ箱 → 完全に削除: what went for good, or why not. */
+export interface PurgeResult {
+  deleted: string[]
+  /** not in the recycle bin any more (restored or emptied meanwhile) */
+  missing: string[]
+  /** found, but the bin did not let it go */
+  failed: string[]
+}
+
 /** An item in the recycle bin, from the bin's own record of it: where it was, when it went, how big it was. */
 export interface TrashItem {
   path: string
@@ -541,6 +550,10 @@ export interface ExploreApi {
     /** このフォルダーで削除した項目: what the recycle bin holds from `folder` and below it, newest first (at most `max`);
      *  none on a drive without a bin (a USB stick, a network drive) */
     trashList(folder: string, max: number): Promise<TrashItem[]>
+    /** ごみ箱 → 完全に削除: these items out of the recycle bin for good (`since` / `until`: when each was deleted, ms) */
+    purgeTrash(items: Array<{ path: string; since: number; until?: number }>): Promise<PurgeResult>
+    /** ごみ箱を空にする: every drive's bin (`dryRun`: a GUI test's run, nothing emptied) */
+    emptyTrash(): Promise<{ ok: boolean; dryRun?: boolean; error?: string }>
     remove(paths: string[]): Promise<void>
     checkConflicts(sources: string[], destDir: string): Promise<ConflictInfo[]>
     /** Online-only (1) or not (0) for each path, from its attributes alone (reads nothing); at most 2000 */

@@ -2,7 +2,7 @@ import type { DriveInfo, QuickPlace } from '@shared/types'
 import { t } from '@shared/i18n'
 import { api } from './api'
 import { existsCached, forgetExists, noteDrives } from './exists'
-import { HOME_PATH, isHomePath, isInsideOf, isSamePath, joinPath, parentOf, stubEntry } from './format'
+import { baseName, HOME_PATH, isInsideOf, isPagePath, isSamePath, joinPath, parentOf, stubEntry, TRASH_PATH } from './format'
 import { iconEl } from './icons'
 import { G } from './glyphs'
 import { showMenu, type MenuItem } from './menu'
@@ -120,7 +120,7 @@ export class Sidebar {
     onLabelsChanged(() => this.renderLabels())
     // a folder on show changed: the tree's branch for it follows (folders made, renamed, deleted in the list)
     api.fs.onChanged((dir) => this.branchChanged(dir))
-    this.top.append(this.item(t('ホーム'), HOME_PATH, icon(PLACE_ICONS.home)))
+    this.top.append(this.item(t('ホーム'), HOME_PATH, icon(PLACE_ICONS.home)), this.item(t('ごみ箱'), TRASH_PATH, icon(G.delete)))
     // dropping folders on the pinned list pins them
     this.pinned.addEventListener('dragover', (e) => {
       if (!e.dataTransfer?.types.includes('Files') || (e.target as HTMLElement).closest('.side-item')) return
@@ -184,7 +184,7 @@ export class Sidebar {
   private item(label: string, path: string, ic: Element, opts: ItemOpts = {}): HTMLElement {
     const row = document.createElement('div')
     row.className = 'side-item' + (opts.fill !== undefined ? ' drive' : '') + (isSamePath(path, this.currentPath) ? ' current' : '') + (opts.expanded ? ' expanded' : '')
-    row.title = path === HOME_PATH ? t('ホーム') : path === PC_PATH ? t('PC') : path
+    row.title = isPagePath(path) ? baseName(path) : path === PC_PATH ? t('PC') : path
     row.dataset['path'] = path
     if (opts.depth !== undefined) {
       // steps narrow past the fourth level: 14 px a level left a name 3 px wide at depth 10 in a 216 px pane
@@ -229,8 +229,8 @@ export class Sidebar {
         { label: t('新しいタブで開く'), action: () => this.host.navigate(path, 'tab') },
         ...(this.host.otherVisible() ? [{ label: t('反対側のペインで開く'), action: () => this.host.navigate(path, 'other') }] : []),
         ...(opts.menu ? [{ separator: true } as MenuItem, ...opts.menu] : []),
-        // (as from the list, the home page and the tabs: it had no パスのコピー here)
-        ...(path === HOME_PATH
+        // (as from the list, the home page and the tabs: it had no パスのコピー here; nor the recycle bin)
+        ...(isPagePath(path)
           ? []
           : [
               { separator: true } as MenuItem,
@@ -395,7 +395,7 @@ export class Sidebar {
       rows.push(
         this.actionItem(w.name, icon(ICON_SPACE), () => this.host.openWorkspace(w.id), {
           sub: workspaceSummary(w),
-          title: w.panes.flatMap((p) => p.tabs.map((x) => (isHomePath(x) ? t('ホーム') : x))).join('\n'),
+          title: w.panes.flatMap((p) => p.tabs.map((x) => (isPagePath(x) ? baseName(x) : x))).join('\n'),
           menu: [
             { label: t('開く'), action: () => this.host.openWorkspace(w.id) },
             { label: t('今のタブで上書き'), action: () => this.host.overwriteWorkspace(w.id) },
@@ -447,7 +447,7 @@ export class Sidebar {
   private markMissing(group: HTMLElement): void {
     for (const row of group.querySelectorAll<HTMLElement>('.side-item')) {
       const p = row.dataset['path']
-      if (!p || p === HOME_PATH) continue
+      if (!p || isPagePath(p)) continue
       void existsCached(p).then((ok) => row.classList.toggle('missing', !ok))
     }
   }

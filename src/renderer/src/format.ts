@@ -1,5 +1,6 @@
 import type { Entry } from '@shared/types'
 import { intlLocale, t } from '@shared/i18n'
+import { TRASH_PATH } from '@shared/trash'
 
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -140,7 +141,7 @@ export function sortEntries(entries: Entry[], key: SortKey, asc: boolean, folder
 }
 
 export function parentOf(p: string): string | null {
-  if (isHomePath(p)) return null
+  if (isPagePath(p)) return null
   const m = p.match(/^([A-Za-z]:\\)(.*)$/)
   if (!m) {
     // UNC: \\server\share\dir; a share's parent is its server (which lists the shares)
@@ -175,10 +176,23 @@ export const HOME_PATH = 'home:'
 export function isHomePath(p: string): boolean {
   return p === HOME_PATH
 }
+/** Virtual path of the recycle bin page (0.16): its items from every drive, to put back or delete for good. */
+export { TRASH_PATH }
+export function isTrashPath(p: string): boolean {
+  return p === TRASH_PATH
+}
+/**
+ * A page of the app's own in a tab (the home page, the recycle bin) — no folder: nothing is listed, made, pasted or
+ * dropped there, and it has no parent, size or properties.
+ */
+export function isPagePath(p: string): boolean {
+  return isHomePath(p) || isTrashPath(p)
+}
 
 export function breadcrumbs(p: string): Array<{ label: string; path: string }> {
   const out: Array<{ label: string; path: string }> = []
   if (isHomePath(p)) return [{ label: t('ホーム'), path: HOME_PATH }]
+  if (isTrashPath(p)) return [{ label: t('ごみ箱'), path: TRASH_PATH }]
   const m = p.match(/^([A-Za-z]:\\)(.*)$/)
   if (m) {
     out.push({ label: m[1].slice(0, 2), path: m[1] })
@@ -207,6 +221,7 @@ export function breadcrumbs(p: string): Array<{ label: string; path: string }> {
 
 export function baseName(p: string): string {
   if (isHomePath(p)) return t('ホーム')
+  if (isTrashPath(p)) return t('ごみ箱')
   const s = p.replace(/\\$/, '')
   const i = s.lastIndexOf('\\')
   return i >= 0 ? s.slice(i + 1) || s : s
@@ -246,7 +261,7 @@ export function pathMapper(pairs: Array<{ from: string; to: string }>): PathMap 
     if (k && !byFrom.has(k)) byFrom.set(k, x.to)
   }
   return (p) => {
-    if (isHomePath(p) || !byFrom.size) return p
+    if (isPagePath(p) || !byFrom.size) return p
     const n = normalizePath(p)
     const l = n.toLowerCase().replace(/\\+$/, '')
     for (let at = l.length; at > 0; at = l.lastIndexOf('\\', at - 1)) {

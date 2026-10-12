@@ -9,6 +9,7 @@ import { resolveLang, setLang, t } from '@shared/i18n'
 import { FEEDBACK_EMAIL, type FeedbackKind } from '@shared/app-info'
 import { DEFAULT_SKIP_DIRS, DEFAULT_TUNING, mainTuning, sanitizeMainTuning, type MainTuning } from '@shared/tuning'
 import { setTimeSlack } from '@shared/compare'
+import { isRecycleBinName, TRASH_PATH } from '@shared/trash'
 import type {
   ArchiveCreateRequest,
   DirListing,
@@ -73,7 +74,7 @@ import {
 } from './archivefs'
 import { forgetAllPasswords, keepPassword, setPasswordIdle, stampOf } from './passwords'
 import { ansiCodePage, codePageName, decoderLabel, loadCodePages } from './codepages'
-import { createFromTemplate, hashFile, newFileTypes, photoDates, photoDatesCancel, restoreTrash, trashList } from './fileextras'
+import { createFromTemplate, emptyTrash, hashFile, newFileTypes, photoDates, photoDatesCancel, purgeTrash, restoreTrash, trashList } from './fileextras'
 import { cancelSearch, everythingStatus, setSkipDirs, startSearch } from './search'
 import { listDeadline, NetDownError, netCall, noteDrives, serverDown, serverOf, setNetLimits } from './netguard'
 import { cancelThumbs, getIconDataUrl, getThumb } from './icons'
@@ -111,8 +112,13 @@ function pathFromArgv(argv: string[], cwd: string): string | null {
     // the shell runs `"exe" "%1"`, and for a drive `"C:\"` the backslash escapes the closing quote: `C:"` arrives
     .map((a) => a.replace(/"+$/, ''))
     .map((a) => (/^[A-Za-z]:$/.test(a) ? a + '\\' : a))
+    // the recycle bin by Windows' name for it (MacOS's Dock, another app, the Run box): its page — it was resolved as a
+    // file of that name in the current folder
+    .map((a) => (isRecycleBinName(a) ? TRASH_PATH : a))
     // `\\server` alone (its share list): path.resolve would read it as `\server` on the current drive
-    .map((a) => (/^[\\/]{2}[^\\/?.][^\\/]*[\\/]?$/.test(a) ? '\\\\' + a.replace(/^[\\/]+|[\\/]+$/g, '') : path.resolve(cwd, a)))
+    .map((a) =>
+      a === TRASH_PATH ? a : /^[\\/]{2}[^\\/?.][^\\/]*[\\/]?$/.test(a) ? '\\\\' + a.replace(/^[\\/]+|[\\/]+$/g, '') : path.resolve(cwd, a)
+    )
     .filter((a) => a.toLowerCase() !== appDir)
   return rest[0] ?? null
 }
@@ -844,6 +850,8 @@ function registerIpc(): void {
   ipc.handle('fs:hasRecycleBin', wrap((p: string) => (typeof p === 'string' && !serverOf(p) ? isFixedDrive(p) : false)))
   ipc.handle('fs:restoreTrash', wrap((items: Array<{ path: string; since: number; until?: number }>) => restoreTrash(items)))
   ipc.handle('fs:trashList', wrap((folder: string, max: number) => trashList(folder, max)))
+  ipc.handle('fs:purgeTrash', wrap((items: Array<{ path: string; since: number; until?: number }>) => purgeTrash(items)))
+  ipc.handle('fs:emptyTrash', wrap(() => emptyTrash()))
   ipc.handle('fs:remove', wrap((paths: string[]) => removePaths(paths)))
   ipc.handle('fs:checkConflicts', wrap((s: string[], d: string) => checkConflicts(s, d, archiveStat)))
   ipc.handle('fs:cloud', wrap((ps: string[]) => cloudStates(Array.isArray(ps) ? ps.filter((p) => typeof p === 'string') : [])))

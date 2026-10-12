@@ -1,0 +1,38 @@
+// English for 0.16's recycle bin page (2026-10-12): the page in a tab (its list, 元の場所に戻す, 完全に削除, ごみ箱を空にする),
+// its place in the navigation pane and the palette, and the main process's word when the helper is not there for it.
+import type { Phrase } from '../../i18n'
+import { plural } from '../../plural'
+
+export const v016: Record<string, Phrase> = {
+  // ---- the main process ----
+  '補助プロセスが動いていないため、ごみ箱を操作できません': "Can't change the Recycle Bin: the helper process isn't running",
+
+  // ---- the page, the navigation pane, the palette ----
+  ごみ箱: 'Recycle Bin',
+  ごみ箱を開く: 'Open the Recycle Bin',
+  反対側はごみ箱です: 'The other side shows the Recycle Bin',
+  ごみ箱は空です: 'The Recycle Bin is empty',
+  '{n} 項目・{size}': (v) => `${plural(v['n'] ?? '', 'item')} · ${v['size'] ?? ''}`,
+  元の場所に戻す: 'Put Back',
+  元の場所を開く: 'Open Original Location',
+  '選んだ {n} 項目を元の場所に戻す': (v) => `Put back the ${plural(v['n'] ?? '', 'selected item')}`,
+  選んだ項目を元の場所に戻す: 'Put back the selected items',
+  '選んだ {n} 項目を完全に削除': (v) => `Delete the ${plural(v['n'] ?? '', 'selected item')} permanently`,
+  選んだ項目を完全に削除: 'Delete the selected items permanently',
+  ごみ箱を空にする: 'Empty Recycle Bin',
+
+  // ---- what the actions say ----
+  '元の場所に戻しました: {label}': 'Put back: {label}',
+  '{n} 項目を元の場所に戻しました': (v) => `Put back ${plural(v['n'] ?? '', 'item')}`,
+  元の場所に戻せませんでした: "Couldn't put it back",
+  一部を元の場所に戻せませんでした: "Some items couldn't be put back",
+  '完全に削除しました: {label}': 'Deleted permanently: {label}',
+  '{n} 項目を完全に削除しました': (v) => `Deleted ${plural(v['n'] ?? '', 'item')} permanently`,
+  ごみ箱から削除できませんでした: "Couldn't delete it from the Recycle Bin",
+  一部を削除できませんでした: "Some items couldn't be deleted",
+  'ごみ箱の {n} 項目（{size}）を完全に削除します。この操作は元に戻せません。': (v) =>
+    `This will permanently delete the ${plural(v['n'] ?? '', 'item')} (${v['size'] ?? ''}) in the Recycle Bin. This cannot be undone.`,
+  ごみ箱を空にできませんでした: "Couldn't empty the Recycle Bin",
+  '試験の実行のため、ごみ箱は空にしていません': 'Test run: the Recycle Bin was not emptied',
+  ごみ箱を空にしました: 'Emptied the Recycle Bin'
+}

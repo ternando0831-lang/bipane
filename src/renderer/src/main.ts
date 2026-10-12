@@ -24,6 +24,9 @@ import {
   fileUrl,
   HOME_PATH,
   isHomePath,
+  isPagePath,
+  isTrashPath,
+  TRASH_PATH,
   isInsideOf,
   isSameFolderTransfer,
   isSamePath,
@@ -185,7 +188,7 @@ const host: PaneHost = {
     for (const p of panes) {
       p.invalidateView()
       p.render()
-      if (!p.isHome) void p.ensurePhotoDates(p.tab) // the 撮影日時 column just switched on
+      if (!p.isPage) void p.ensurePhotoDates(p.tab) // the 撮影日時 column just switched on
     }
     persist()
   },
@@ -236,21 +239,21 @@ const host: PaneHost = {
 /** コピー先… / 移動先…: the selection (or the item under the cursor) to a place picked from those at hand
  *  (dest-picker.ts): the other pane, the open tabs, the pins, the recent folders, the drives. */
 async function sendTo(p: PaneView, kind: 'copy' | 'move'): Promise<void> {
-  if (p.isHome) return
+  if (p.isPage) return
   const paths = p.selectedPaths.length ? p.selectedPaths : p.cursorEntry ? [p.cursorEntry.path] : []
   if (!paths.length) return
   // (nothing leaves an archive by a move: it is shown read-only)
   if (kind === 'move' && p.inArchive) return readOnlyNotice()
   const choices: DestChoice[] = []
   const add = (path: string | null | undefined, group: string, name?: string): void => {
-    if (!path || isHomePath(path) || inArchive(path)) return
+    if (!path || isPagePath(path) || inArchive(path)) return
     // (the folder they are in already is no place to send them: a move there does nothing, and a copy there is
     // Ctrl+C / Ctrl+V's "- コピー")
     if (paths.every((s) => isSamePath(parentOf(s) ?? '', path))) return
     choices.push({ path, name: name ?? (baseName(path) || path), group })
   }
   const other = panes[p.index === 0 ? 1 : 0]
-  if (!single && !other.isHome) add(other.tab.path, t('反対側のペイン'))
+  if (!single && !other.isPage) add(other.tab.path, t('反対側のペイン'))
   for (const x of panes) for (const tab of x.tabs) add(tab.path, t('開いているタブ'))
   for (const f of settings.favorites) add(f.path, settings.shareQuickAccess ? t('クイック アクセス') : t('ピン留め'), f.name)
   for (const r of shownRecent()) add(r, t('最近のフォルダー'))
@@ -258,11 +261,12 @@ async function sendTo(p: PaneView, kind: 'copy' | 'move'): Promise<void> {
   const dest = await pickDestination(kind, choices, p.tab.path)
   if (!dest) return
   if (!(await copyOrMove(kind, paths, dest))) return
-  for (const x of panes) if (!x.isHome && (isSamePath(x.tab.path, dest) || (kind === 'move' && x === p))) await x.refresh()
+  for (const x of panes) if (!x.isPage && (isSamePath(x.tab.path, dest) || (kind === 'move' && x === p))) await x.refresh()
 }
 
-/** The last session's tabs that had a folder (home tabs left out) — or the ones a start before it kept, when that one
- *  opened none. Checked: it comes from storage. */
+/** The last session's tabs that had a folder (the home page's and the recycle bin's left out: a session of those alone
+ *  offered 前回のタブ, which then opened nothing) — or the ones a start before it kept, when that one opened none.
+ *  Checked: it comes from storage. */
 function previousTabs(saved: PersistedState | null): NonNullable<PersistedState['lastTabs']> | null {
   const clean = (v: unknown): NonNullable<PersistedState['lastTabs']> | null => {
     if (!v || typeof v !== 'object') return null
@@ -272,7 +276,7 @@ function previousTabs(saved: PersistedState | null): NonNullable<PersistedState[
       const q = (p && typeof p === 'object' ? p : {}) as { tabs?: unknown; active?: unknown }
       const all = Array.isArray(q.tabs) ? q.tabs.filter((x): x is PersistedTab => !!x && typeof (x as PersistedTab).path === 'string' && !!(x as PersistedTab).path) : []
       const current = typeof q.active === 'number' ? all[q.active] : undefined
-      const tabs = all.filter((x) => !isHomePath(x.path)).slice(0, 50)
+      const tabs = all.filter((x) => !isPagePath(x.path)).slice(0, 50)
       return { tabs, active: Math.max(0, current ? tabs.indexOf(current) : 0) }
     })
     return out.some((p) => p.tabs.length) ? { panes: out, activePane: o.activePane === 1 ? 1 : 0 } : null
@@ -306,7 +310,7 @@ async function reopenLastSession(): Promise<void> {
 
 /** What is picked in a pane when it is more than one item: for the preview's line above the details. */
 function pickedOf(p: PaneView): { count: number; bytes: number; files: number } | null {
-  if (p.isHome || p.tab.selected.size < 2) return null
+  if (p.isPage || p.tab.selected.size < 2) return null
   let bytes = 0
   let files = 0
   for (const e of p.selectedEntries)
@@ -322,6 +326,8 @@ let quickLook: QuickLook | undefined
 function openQuickLook(): void {
   const p = active()
   if (!feature('quickLook')) return
+  // (the recycle bin page: its items are no files to look into where they are)
+  if (p.isTrash) return
   quickLook ??= new QuickLook()
   // the home page: the card picked (a recent file), alone
   if (p.isHome) {
@@ -455,9 +461,9 @@ function setSyncNav(on: boolean): void {
 }
 /** Mirror a step into a subfolder / up to the parent onto the other pane when it has the same structure. */
 async function syncOther(p: PaneView, from: string, to: string): Promise<void> {
-  if (!settings.syncNav || single || syncing || isHomePath(from) || isHomePath(to)) return
+  if (!settings.syncNav || single || syncing || isPagePath(from) || isPagePath(to)) return
   const other = host.other(p)
-  if (other.isHome) return
+  if (other.isPage) return
   const base = other.tab.path
   let target: string | null = null
   const parent = parentOf(from)
@@ -496,13 +502,13 @@ function toggleCompare(): void {
     return
   } else {
     setCompare(true)
-    if (panes.some((p) => p.isHome)) infoToast(t('比較するには、両方のペインでフォルダーを開いてください'), 3000)
+    if (panes.some((p) => p.isPage)) infoToast(t('比較するには、両方のペインでフォルダーを開いてください'), 3000)
   }
   commandBar?.update() // (the button shows it is on)
 }
 
 function doToggleFavorite(p: string): void {
-  if (isHomePath(p)) return
+  if (isPagePath(p)) return
   if (inArchive(p)) return infoToast(t('書庫の中のフォルダーはピン留めできません'))
   const name = baseName(p) || p
   const full = (): void =>
@@ -631,7 +637,7 @@ function openHistory(page: HistoryPage = 'steps'): void {
     {
       folder: () => {
         const p = active()
-        return p.isHome || p.inArchive ? null : p.tab.path
+        return p.isPage || p.inArchive ? null : p.tab.path
       },
       reveal: (dir, name) => {
         const p = active()
@@ -987,7 +993,7 @@ setEjectHooks({
   before: () => preview.releaseMedia(),
   after: (root, gone) => {
     forgetExists()
-    if (gone && root) for (const p of panes) if (!p.isHome && isInsideOf(p.tab.path, root)) void p.navigate(HOME_PATH)
+    if (gone && root) for (const p of panes) if (!p.isPage && isInsideOf(p.tab.path, root)) void p.navigate(HOME_PATH)
     void preview.resumeIfPresent()
     // (a network drive mapped or let go: Windows does not always tell the windows)
     sidebar.reloadDrives()
@@ -1036,7 +1042,7 @@ function persist(): void {
     keysV2: true,
     // 前回のタブ not reopened, and no folder opened since: kept for the next start (else it would offer this one's
     // home tabs, and the folders were lost by a start that only looked at the home page)
-    lastTabs: lastSession && !panes.some((p) => p.tabs.some((x) => !isHomePath(x.path))) ? lastSession : undefined,
+    lastTabs: lastSession && !panes.some((p) => p.tabs.some((x) => !isPagePath(x.path))) ? lastSession : undefined,
     recent: settings.recent,
     tray: settings.tray,
     syncNav: settings.syncNav,
@@ -1074,8 +1080,8 @@ function persist(): void {
 let sentJump = ''
 function sendJumpList(): void {
   const places = {
-    pinned: settings.favorites.filter((f) => !isHomePath(f.path)).map((f) => ({ name: f.name, path: f.path })),
-    recent: shownRecent().filter((p) => !isHomePath(p))
+    pinned: settings.favorites.filter((f) => !isPagePath(f.path)).map((f) => ({ name: f.name, path: f.path })),
+    recent: shownRecent().filter((p) => !isPagePath(p))
   }
   const json = JSON.stringify(places)
   if (json === sentJump) return
@@ -1101,7 +1107,7 @@ function updateTitle(): void {
   const n = document.createElement('span')
   n.className = 't-name'
   n.textContent = name
-  n.title = isHomePath(p) ? name : p // (the home page by its name, not "home:")
+  n.title = isPagePath(p) ? name : p // (the home page and the recycle bin by their names, not "home:")
   titleEl.append(n)
   if (parent) {
     // only the immediate parent, dimmed — the breadcrumb bar carries the full path
@@ -1157,12 +1163,12 @@ async function boot(): Promise<void> {
     if (system.hideExtensions === h) return
     system.hideExtensions = h
     // rows built for the other layout are redone (a pane may not have its tabs yet this early in the boot)
-    if (settings.extensions === 'auto') for (const p of panes) if (p.tabs.length && !p.isHome) p.renderList()
+    if (settings.extensions === 'auto') for (const p of panes) if (p.tabs.length && !p.isPage) p.renderList()
   })
   void api.win.compColor().then((on) => {
     if (system.compColor === on) return
     system.compColor = on
-    for (const p of panes) if (p.tabs.length && !p.isHome) p.renderList()
+    for (const p of panes) if (p.tabs.length && !p.isPage) p.renderList()
   })
   // Explorer's 「削除の確認メッセージを表示する」 (設定 → 操作 follows it by default): read now, and again whenever the
   // window comes back — it may have been changed in the Recycle Bin's properties meanwhile
@@ -1171,7 +1177,7 @@ async function boot(): Promise<void> {
   window.addEventListener('focus', readConfirmRecycle)
   // what the clipboard holds (cut items drawn faded, 貼り付け on or off), and again whenever the window comes back
   onClipboardState(() => {
-    for (const p of panes) if (p.tabs.length && !p.isHome) p.renderList()
+    for (const p of panes) if (p.tabs.length && !p.isPage) p.renderList()
     commandBar?.update()
   })
   void checkClipboard()
@@ -1190,7 +1196,7 @@ async function boot(): Promise<void> {
   else if (relaunch && saved) lastSession = previousTabs({ ...saved, panes: [] })
   // views used to be kept per tab: carry a non-default one over as that folder's own view
   for (const p of saved?.panes ?? [])
-    for (const t of p.tabs) if (t.view && t.view !== 'details' && !isHomePath(t.path) && !settings.folderViews[t.path.toLowerCase()]) rememberFolderView(t.path, t.view)
+    for (const t of p.tabs) if (t.view && t.view !== 'details' && !isPagePath(t.path) && !settings.folderViews[t.path.toLowerCase()]) rememberFolderView(t.path, t.view)
   document.getElementById('btn-sync')!.classList.toggle('on', settings.syncNav)
   applyColumnStyles()
   sidebar.renderFavorites()
@@ -1223,7 +1229,8 @@ async function boot(): Promise<void> {
   // starts on it — a home tab stayed beside it (and showed first). The rest, and a file, as when it is running
   const launch = await api.app.launchPaths()
   let launchDir: string | null = null
-  if (launch.length && !isHomePath(launch[0])) {
+  // (the recycle bin handed in — `Bipane.exe shell:RecycleBinFolder` — opens below, in place of the lone home tab)
+  if (launch.length && !isPagePath(launch[0])) {
     const r = await quickResolve(launch[0], true)
     if (r.kind === 'dir') {
       launchDir = normalizePath(r.path)
@@ -1248,7 +1255,7 @@ async function boot(): Promise<void> {
       const tabs = s?.tabs.filter((t) => t.path) ?? []
       // (resolved, not "exists": a folder inside an archive is no folder on the disk, and its tab went at every start, a
       // language switch, 開き直す)
-      const ok = await Promise.all(tabs.map((t) => (isHomePath(t.path) ? true : quickResolve(t.path, true).then((r) => r.kind === 'dir' || r.kind === 'denied'))))
+      const ok = await Promise.all(tabs.map((t) => (isPagePath(t.path) ? true : quickResolve(t.path, true).then((r) => r.kind === 'dir' || r.kind === 'denied'))))
       const kept = tabs.filter((_, k) => ok[k])
       if (kept.length) {
         valid = kept
@@ -1317,6 +1324,19 @@ async function openExternalPath(p: string, atStart = false): Promise<void> {
     await pane.openTab(HOME_PATH)
     return pane.focus()
   }
+  // the recycle bin (`shell:RecycleBinFolder`: MacOS's Dock, another app): its page — the tab showing it already, read
+  // again, else a new one (in place of the lone home tab of the start)
+  if (isTrashPath(p)) {
+    const at = pane.tabs.findIndex((x) => isTrashPath(x.path))
+    if (at >= 0) {
+      if (at !== pane.active) pane.switchTab(at)
+      void pane.refresh()
+    } else {
+      const lone = atStart && pane.tabs.filter((x) => !x.pinned).length === 1 && pane.isHome
+      await (lone ? pane.navigate(TRASH_PATH) : pane.openTab(TRASH_PATH))
+    }
+    return pane.focus()
+  }
   // resolve, not stat: a server's share list (`\\server`) is a place to open but has nothing to stat. Literally:
   // Windows hands over the real path, so a folder named "%TEMP%" or "~" is that folder, not what the text expands to
   const r = await api.fs.resolve(p, homePath, true)
@@ -1349,7 +1369,7 @@ const tray = new TrayPanel({
   transfer: (kind, paths) => {
     const dest = active().tab.path
     if (!paths.length) return
-    if (isHomePath(dest)) {
+    if (isPagePath(dest)) {
       void alert(t('移動先がありません'), t('アクティブなペインでフォルダーを開いてから、仮置きの「移動」「コピー」を押してください。'))
       return
     }
@@ -1458,7 +1478,7 @@ function snapshot(): Omit<Workspace, 'id' | 'name' | 'at'> {
 async function saveCurrentWorkspace(): Promise<void> {
   // a name to start from: the folder the active pane shows
   const cur = active().tab.path
-  const name = await prompt(t('ワークスペースとして保存'), isHomePath(cur) ? t('ワークスペース') : baseName(cur) || cur)
+  const name = await prompt(t('ワークスペースとして保存'), isPagePath(cur) ? t('ワークスペース') : baseName(cur) || cur)
   if (!name?.trim()) return
   const existing = workspaces().find((w) => w.name.toLowerCase() === name.trim().toLowerCase())
   if (existing && !(await confirm(t('同じ名前のワークスペースがあります'), t('「{name}」を今のタブで上書きしますか？', { name: existing.name }), t('上書き')))) return
@@ -1525,7 +1545,7 @@ onWorkspacesChanged(() => {
 onLabelsChanged(() => {
   persist()
   for (const p of panes) {
-    if (p.isHome) continue
+    if (p.isPage) continue
     // a list filtered by label: lets other items through now
     if (usesLabels(p.tab.filter)) {
       const at = p.tab.cursor

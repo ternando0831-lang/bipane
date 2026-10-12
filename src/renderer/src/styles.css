@@ -855,12 +855,14 @@ body.resizing * {
 #panes:not(.single) .pane:not(.active) .list,
 #panes:not(.single) .pane:not(.active) .list-header,
 #panes:not(.single) .pane:not(.active) .home,
+#panes:not(.single) .pane:not(.active) .trash,
 #panes:not(.single) .pane:not(.active) .statusbar {
   filter: brightness(0.94) saturate(0.9);
 }
 :root[data-theme='dark'] #panes:not(.single) .pane:not(.active) .list,
 :root[data-theme='dark'] #panes:not(.single) .pane:not(.active) .list-header,
 :root[data-theme='dark'] #panes:not(.single) .pane:not(.active) .home,
+:root[data-theme='dark'] #panes:not(.single) .pane:not(.active) .trash,
 :root[data-theme='dark'] #panes:not(.single) .pane:not(.active) .statusbar {
   filter: brightness(0.86);
 }
@@ -1305,6 +1307,7 @@ body.resizing * {
    query keep it fixed). Now both panes and the home page show one picture that only a window resize changes */
 html.has-bg .list,
 html.has-bg .home,
+html.has-bg .trash,
 html.bg-window #sidebar,
 html.bg-window #preview,
 html.bg-window #splitter,
@@ -2277,6 +2280,53 @@ html.has-bg .sb-view.on:hover {
 }
 .pane.on-home .home {
   display: block;
+}
+
+/* ---------- recycle bin page (0.16) ---------- */
+.pane.on-trash .list-header,
+.pane.on-trash .list,
+.pane.on-trash .statusbar {
+  display: none;
+}
+/* (it has a box of its own: the pane's keeps its room out of sight, as on the home page) */
+.pane.on-trash .filterwrap {
+  visibility: hidden;
+}
+.trash {
+  display: none;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 8px 24px 16px;
+  outline: none;
+  background: var(--surface);
+}
+.pane.on-trash .trash {
+  display: flex;
+}
+.trash-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 6px;
+  padding: 0 8px;
+}
+.trash-bar .btn {
+  flex: none;
+  height: 28px;
+}
+.trash-gap {
+  flex: 1;
+}
+.trash-filter.input {
+  width: 200px;
+  height: 28px;
+}
+.trash-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 .hgreet {
   padding: 16px 4px 4px;
@@ -4532,11 +4582,13 @@ html.bg-window #preview .pv-sheet th {
 /* two panes: the one not in use dims gradually */
 .pane .list,
 .pane .list-header,
-.pane .home {
+.pane .home,
+.pane .trash {
   transition: filter var(--t) var(--ease);
 }
-/* the home page comes in with a short rise */
-.pane.on-home .home {
+/* the home page (and the recycle bin) come in with a short rise */
+.pane.on-home .home,
+.pane.on-trash .trash {
   animation: home-rise 200ms var(--ease);
 }
 /* the preview pane and the second pane open by width (main.ts / preview.ts, Web Animations): while the preview
@@ -4586,6 +4638,7 @@ html.bg-window #preview .pv-sheet th {
   /* 背景の画像: none here (the theme's colors are the point of the mode) */
   html.has-bg .list,
   html.has-bg .home,
+  html.has-bg .trash,
   html:root.bg-window body,
   html.bg-window #sidebar,
   html.bg-window #preview,

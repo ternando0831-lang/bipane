@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, promises as fs } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
-import type { MediaProps, NewFileType, RestoreResult, TrashItem } from '@shared/types'
+import type { MediaProps, NewFileType, PurgeResult, RestoreResult, TrashItem } from '@shared/types'
 import { t } from '@shared/i18n'
 import * as host from './shellhost'
 import { registerJob } from './fsops'
@@ -50,6 +50,43 @@ export async function trashList(folder: string, max: number): Promise<TrashItem[
     return Array.isArray(r) ? r : []
   } catch (err) {
     if (host.isHostFailure(err)) throw new Error(t('補助プロセスが動いていないため、ごみ箱を読めません'))
+    throw err
+  }
+}
+
+/**
+ * ごみ箱 → 完全に削除: these items out of the recycle bin for good (found as for a restore, by where they were and when
+ * they went): the bin's own pair of files of each ($R…, $I…) deleted by the helper — the page asked first.
+ */
+export async function purgeTrash(items: Array<{ path: string; since: number; until?: number }>): Promise<PurgeResult> {
+  const list = (Array.isArray(items) ? items : [])
+    .filter((i) => i && typeof i.path === 'string' && typeof i.since === 'number')
+    .map((i) => ({ path: i.path, since: i.since, ...(typeof i.until === 'number' ? { until: i.until } : {}) }))
+  const out: PurgeResult = { deleted: [], missing: [], failed: [] }
+  if (!list.length) return out
+  if (!host.available()) throw new Error(t('補助プロセスが動いていないため、ごみ箱を操作できません'))
+  for (let i = 0; i < list.length; i += 5000) {
+    let r: PurgeResult
+    try {
+      r = await host.call<PurgeResult>('purgeTrash', { items: list.slice(i, i + 5000), owner: host.ownerWindow() }, null)
+    } catch (err) {
+      if (host.isHostFailure(err)) throw new Error(t('補助プロセスが動いていないため、ごみ箱を操作できません'))
+      throw err
+    }
+    out.deleted.push(...r.deleted)
+    out.missing.push(...r.missing)
+    out.failed.push(...r.failed)
+  }
+  return out
+}
+
+/** ごみ箱を空にする: every drive's bin, with Windows' progress for a big one (the page asked first). */
+export async function emptyTrash(): Promise<{ ok: boolean; dryRun?: boolean; error?: string }> {
+  if (!host.available()) throw new Error(t('補助プロセスが動いていないため、ごみ箱を操作できません'))
+  try {
+    return await host.call<{ ok: boolean; dryRun?: boolean; error?: string }>('emptyTrash', { owner: host.ownerWindow() }, null)
+  } catch (err) {
+    if (host.isHostFailure(err)) throw new Error(t('補助プロセスが動いていないため、ごみ箱を操作できません'))
     throw err
   }
 }

@@ -40,7 +40,7 @@ export function comparedEntries(p: PaneView): Entry[] {
 /** A pane can take part: a folder listed (an archive shown as one too), not the home page, not on its way. */
 function comparable(p: PaneView): boolean {
   const t = p.tab
-  return !p.isHome && !t.loading && !t.error
+  return !p.isPage && !t.loading && !t.error
 }
 
 export function setCompare(next: boolean): void {

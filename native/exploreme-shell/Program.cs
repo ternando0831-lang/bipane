@@ -314,6 +314,8 @@ namespace ShellHost {
         case "verifyFile": VerifyOp.Start(id, a.Str("src"), a.Str("dst")); break;
         case "verifyCancel": VerifyOp.Cancel(a.Long("target")); Reply(id, "null"); break;
         case "restoreTrash": OnOwnSta(id, delegate { return TrashRestore.Restore(a.Objs("items"), Hwnd(a)); }); break;
+        case "purgeTrash": OnOwnSta(id, delegate { return TrashRestore.Purge(a.Objs("items"), Hwnd(a)); }); break;
+        case "emptyTrash": OnOwnSta(id, delegate { return TrashRestore.Empty(Hwnd(a)); }); break;
         case "trashList": OnPool(id, delegate { return TrashList.List(a.Str("folder"), a.Int("max", 1000)); }); break;
         case "whoLocks": OnPool(id, delegate { return WhoLocks.Find(a.Strs("paths")); }); break;
         case "shellNewList": OnPool(id, delegate { return ShellNew.List(); }); break;

@@ -97,9 +97,9 @@ export class CommandBar {
     })
     this.menuButton('more', G.more, '', t('その他'), () => {
       const pane = p()
-      // the home page is no folder (its path is the virtual `home:`): nothing here that acts on "this folder" — it
-      // handed home: to the terminal, the clipboard and VS Code
-      const home = pane.isHome
+      // the home page and the recycle bin are no folders (their paths are the virtual `home:`, `trash:`): nothing here
+      // that acts on "this folder" — it handed home: to the terminal, the clipboard and VS Code
+      const home = pane.isPage
       const sel = home ? [] : pane.selectedPaths
       // (inside an archive nothing is written, and nothing there is a folder a program can be opened in)
       const ro = pane.inArchive
@@ -163,12 +163,12 @@ export class CommandBar {
           ...items,
           { separator: true },
           { label: t('違いだけ表示'), checked: host.compareOnlyDiff(), action: () => host.setCompareOnlyDiff(!host.compareOnlyDiff()) },
-          { label: t('違う項目を選ぶ'), disabled: p().isHome, action: () => p().selectCompared() },
+          { label: t('違う項目を選ぶ'), disabled: p().isPage, action: () => p().selectCompared() },
           // (the folders on both sides are not compared inside: going into one on both sides at once is this)
           { label: t('同期ナビゲーション'), checked: host.syncNavOn(), action: () => host.setSyncNav(!host.syncNavOn()) },
           { separator: true },
-          { label: t('新しい方を反対側へコピー（{way}）', { way }), icon: G.toOtherCopy, disabled: p().isHome, action: () => void p().sendCompared('newer') },
-          { label: t('こちらだけの項目を反対側へコピー（{way}）', { way }), icon: G.toOtherCopy, disabled: p().isHome, action: () => void p().sendCompared('only') }
+          { label: t('新しい方を反対側へコピー（{way}）', { way }), icon: G.toOtherCopy, disabled: p().isPage, action: () => void p().sendCompared('newer') },
+          { label: t('こちらだけの項目を反対側へコピー（{way}）', { way }), icon: G.toOtherCopy, disabled: p().isPage, action: () => void p().sendCompared('only') }
         ]
       })
     )
@@ -285,7 +285,7 @@ export class CommandBar {
   /** Enable what makes sense for the active pane's current state. */
   update(): void {
     const pane = this.host.active()
-    const home = pane.isHome
+    const home = pane.isPage
     const sel = home ? 0 : pane.selectedPaths.length
     // inside an archive (shown read-only) only what reads: copy, and taking items to the other side
     const ro = pane.inArchive
