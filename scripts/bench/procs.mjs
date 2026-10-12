@@ -11,9 +11,10 @@ export function kill(pid) {
   }
 }
 
+/** Every process (with when it started: `Born`, FILETIME) and the performance counters' memory per process id. */
 function snapshot() {
   const script =
-    'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json -Compress; ' +
+    "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,@{n='Born';e={$_.CreationDate.ToFileTimeUtc()}} | ConvertTo-Json -Compress; " +
     "'@@'; Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Select-Object IDProcess,WorkingSetPrivate,PrivateBytes | ConvertTo-Json -Compress"
   const out = execFileSync(POWERSHELL, ['-NoProfile', '-Command', script], { encoding: 'utf8', maxBuffer: 64 << 20 })
   const [a, b] = out.split('@@')
@@ -34,35 +35,47 @@ function sum(ids, perf) {
   return { workingSetPrivateMB: +(ws / 1048576).toFixed(1), privateBytesMB: +(priv / 1048576).toFixed(1), processes: n }
 }
 
+/**
+ * `start` and every process under it. A child is one started after its parent: Windows hands a finished process's id to
+ * the next one, so a process whose parent died long ago can name an id that is ours now. What that leaves out is said in
+ * `stale`. (2026-10-13: one run counted 21 processes and 555 MB for 0.16.1 against 0.16.0's 6 and 153; the next run, with
+ * this check, counted 6 and 154 and left nothing out — the cause of the one count is not known.)
+ */
+function tree(procs, start) {
+  const born = new Map(procs.map((p) => [p.ProcessId, Number(p.Born) || 0]))
+  const inTree = new Set(start)
+  const stale = new Set()
+  for (let grew = true; grew; ) {
+    grew = false
+    for (const p of procs) {
+      if (inTree.has(p.ProcessId) || !inTree.has(p.ParentProcessId)) continue
+      if ((born.get(p.ProcessId) ?? 0) < (born.get(p.ParentProcessId) ?? 0)) {
+        stale.add(`${p.Name}#${p.ProcessId}`)
+        continue
+      }
+      inTree.add(p.ProcessId)
+      grew = true
+    }
+  }
+  return { inTree, stale: [...stale] }
+}
+function withStale(r, stale) {
+  return stale.length ? { ...r, stale } : r
+}
+
 /** Private working set (what Task Manager shows) and private bytes of `root` and every process under it, in MB. */
 export function treeMemory(root) {
   const { procs, perf } = snapshot()
-  const inTree = new Set([root])
-  for (let grew = true; grew; ) {
-    grew = false
-    for (const p of procs)
-      if (!inTree.has(p.ProcessId) && inTree.has(p.ParentProcessId)) {
-        inTree.add(p.ProcessId)
-        grew = true
-      }
-  }
-  return sum(inTree, perf)
+  const { inTree, stale } = tree(procs, [root])
+  return withStale(sum(inTree, perf), stale)
 }
 
 /** The same for every process of these image names (e.g. Files.exe), with their children. */
 export function namedMemory(...names) {
   const { procs, perf } = snapshot()
   const want = new Set(names.map((n) => n.toLowerCase()))
-  const inTree = new Set(procs.filter((p) => want.has(String(p.Name).toLowerCase())).map((p) => p.ProcessId))
-  for (let grew = true; grew; ) {
-    grew = false
-    for (const p of procs)
-      if (!inTree.has(p.ProcessId) && inTree.has(p.ParentProcessId)) {
-        inTree.add(p.ProcessId)
-        grew = true
-      }
-  }
-  return sum(inTree, perf)
+  const { inTree, stale } = tree(procs, procs.filter((p) => want.has(String(p.Name).toLowerCase())).map((p) => p.ProcessId))
+  return withStale(sum(inTree, perf), stale)
 }
 
 /** Ids of the running processes with this image name. */
