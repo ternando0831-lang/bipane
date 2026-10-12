@@ -465,14 +465,22 @@ export class PaneView {
         const other = this.host.other(this)
         if (other !== this && !other.isPage) void other.refresh()
       },
-      navKey: (e) => this.pageNavKey(e)
+      navKey: (e) => this.pageNavKey(e),
+      // (the pane's search box narrows it, and its status bar and the command bar follow it, as for a folder)
+      filter: () => (this.isTrash ? this.tab.filter : ''),
+      changedSelection: () => {
+        if (!this.isTrash) return
+        this.renderStatus()
+        this.host.cursorChanged(this)
+      }
     })
     this.build()
     this.bind()
   }
 
-  /** the recycle bin page, shown instead of the list while the tab's path is `trash:` (0.16) */
-  private trash: TrashView
+  /** the recycle bin page, shown instead of the list while the tab's path is `trash:` (0.16; the command bar's
+   *  元の場所に戻す and ごみ箱を空にする act on it) */
+  readonly trash: TrashView
 
   /** A page's own keys (the home page, the recycle bin): Backspace / Alt+← → back and forward, Alt+Home the user folder. */
   private pageNavKey(e: KeyboardEvent): boolean {
@@ -1291,6 +1299,13 @@ export class PaneView {
       if (this.tab.searchMode) this.typedSearch()
     })
     this.filterInput.addEventListener('input', (e) => {
+      // the recycle bin page narrows its own list (it searches nothing below)
+      if (this.isTrash) {
+        this.tab.filter = this.filterInput.value
+        this.trash.filterChanged()
+        this.markFilter()
+        return
+      }
       if (this.tab.searchMode) return (e as InputEvent).isComposing ? undefined : this.typedSearch()
       this.tab.filter = this.filterInput.value
       this.invalidateView()
@@ -1305,6 +1320,16 @@ export class PaneView {
     })
     this.filterInput.addEventListener('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return
+      // the recycle bin page: Esc takes the words away, Enter and ↓ go to its first match (as the folders' box does)
+      if (this.isTrash && (e.key === 'Escape' || e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.altKey) {
+        e.preventDefault()
+        e.stopPropagation()
+        if (e.key === 'Escape') {
+          if (this.filterInput.value) this.clearFilterAndSearch()
+          this.trash.focus()
+        } else this.trash.fromSearchBox()
+        return
+      }
       if (e.key === 'Escape') {
         e.stopPropagation()
         if (this.tab.searchMode || this.filterInput.value) this.clearFilterAndSearch()
@@ -1646,6 +1671,7 @@ export class PaneView {
     })
   }
   invertSelection(): void {
+    if (this.isTrash) return this.trash.invertSelection()
     const t = this.tab
     const next = new Set<string>()
     for (const e of this.view) if (!t.selected.has(e.path)) next.add(e.path)
@@ -1653,6 +1679,7 @@ export class PaneView {
     this.renderList()
   }
   deselectAll(): void {
+    if (this.isTrash) return this.trash.deselectAll()
     this.tab.selected.clear()
     this.renderList()
   }
@@ -2256,16 +2283,18 @@ export class PaneView {
 
   // ---------- filter & search ----------
   focusFilter(): void {
-    if (this.isPage) return
+    // (the recycle bin page has the box too: it narrows the bin, as Explorer's does)
+    if (this.isHome) return
     this.filterInput.focus()
     this.filterInput.select()
   }
   /** Reflect the current tab's filter / search mode in the box (class, placeholder, icon, value). */
   private applySearchMode(force = false): void {
     const tab = this.tab
-    const on = !!tab?.searchMode
+    // (the recycle bin is narrowed, never searched below)
+    const on = !!tab?.searchMode && !this.isTrash
     this.filterWrap.classList.toggle('search', on)
-    const where = tab && !this.isPage ? baseName(tab.path) : ''
+    const where = !tab || this.isHome ? '' : this.isTrash ? t('ごみ箱') : baseName(tab.path)
     this.filterInput.placeholder = on ? t('{where} とサブフォルダーを検索（Enter）', { where }) : t('{where} を絞り込み', { where })
     // what the filter understands besides a part of the name
     this.filterInput.title = on ? '' : t('名前の一部のほか、*.jpg　ext:png　kind:画像　size:>10MB　date:今日　label:赤 のように書けます')
@@ -2282,11 +2311,13 @@ export class PaneView {
    */
   private markFilter(): void {
     const tab = this.tab
-    this.filterWrap.classList.toggle('active', !!tab && !this.isPage && (tab.searchMode ? !!tab.search : !!tab.filter))
+    this.filterWrap.classList.toggle('active', !!tab && !this.isHome && (tab.searchMode && !this.isTrash ? !!tab.search : !!tab.filter))
     this.renderTabs()
   }
   toggleSearchMode(): void {
     const tab = this.tab
+    // (the recycle bin page: its box narrows the bin, there is nothing below it to search)
+    if (this.isTrash) return this.focusFilter()
     // (inside an archive the filter box narrows the folder shown; searching below it would walk the disk)
     if (!tab.searchMode && this.notInArchive(t('書庫の中ではサブフォルダーの検索はできません（絞り込みは使えます）'))) return
     tab.searchMode = !tab.searchMode
@@ -2474,6 +2505,8 @@ export class PaneView {
     this.tab.filter = ''
     this.filterInput.value = ''
     this.applySearchMode()
+    // (the recycle bin page: its list again, without reading the bins again)
+    if (this.isTrash) return this.trash.filterChanged()
     this.invalidateView()
     this.render()
     if (this.tab.cursor >= 0) this.scrollIntoView(this.tab.cursor)
@@ -2838,6 +2871,7 @@ export class PaneView {
     this.renderList()
   }
   selectAll(): void {
+    if (this.isTrash) return this.trash.selectAll()
     const t = this.tab
     t.selected = new Set(this.view.map((e) => e.path)) // exactly what is visible, nothing hidden by the filter
     this.renderList()
@@ -3392,6 +3426,8 @@ export class PaneView {
    *  items again — "could not delete", and its undo twice over (R4) */
   private deleting = false
   async deleteSelected(permanent: boolean): Promise<void> {
+    // (the recycle bin page: 削除 is out of the bin for good, asked first — as Explorer's 削除 there)
+    if (this.isTrash) return this.trash.purgeSelected()
     const paths = this.selectedPaths
     if (!paths.length || this.readOnly() || this.deleting) return
     const tab = this.tab
@@ -5557,6 +5593,13 @@ export class PaneView {
     this.renderList()
   }
   renderStatus(): void {
+    // the recycle bin page counts its own items, in the folders' words
+    if (this.isTrash) {
+      const s = this.trash.status()
+      this.statusText.replaceChildren(h('span', '', {}, s.text))
+      if (s.sel) this.statusText.append(h('span', 'sel', {}, s.sel))
+      return
+    }
     const tab = this.tab
     const v = this.view
     const sel = this.selectedEntries

@@ -1,23 +1,28 @@
 // ごみ箱 (0.16): the recycle bin as a page in a tab, as Explorer shows it as a place of its own — every fixed drive's bin
-// of this user, newest first under date headings, each item with where it came from, when it went and how big it was.
-// Items are put back (元の場所に戻す: the bin's own restore, as the history's page does it), deleted for good (完全に削除)
-// or all at once (ごみ箱を空にする), each asked first. Opened from the navigation pane, the address bar (ごみ箱,
-// shell:RecycleBinFolder) and other apps (`Bipane.exe shell:RecycleBinFolder`: MacOS's Dock).
-import type { PurgeResult, RestoreResult, TrashItem } from '@shared/types'
+// of this user. Drawn as a folder is in 詳細 (0.16.1, the user: 「ほかの画面と雰囲気が全然違う」 — it had the history
+// panel's two-line rows with a tick and buttons on each, a heading and a red button of its own): the list's column header
+// (名前・元の場所・削除日時・サイズ・種類, as Explorer's bin has them), its rows, selection colors and keyboard, under
+// date headings while newest first; the pane's search box narrows it and the pane's status bar counts it. Its actions are
+// where Explorer has them: the command bar (元の場所に戻す, ごみ箱を空にする), the rows' menu and Delete — each asked
+// first where it cannot be undone. Opened from the navigation pane, the address bar (ごみ箱, shell:RecycleBinFolder) and
+// other apps (`Bipane.exe shell:RecycleBinFolder`: MacOS's Dock).
+import type { Entry, PurgeResult, RestoreResult, TrashItem } from '@shared/types'
 import { t } from '@shared/i18n'
 import { fold } from '@shared/textmatch'
 import { mergeTrash, trashTotals } from '@shared/trash'
 import { api } from './api'
 import { alert, confirm, infoToast } from './dialog'
-import { baseName, formatDate, formatSize, isSamePath, parentOf, stubEntry } from './format'
+import { compileFilter } from './filter'
+import { baseName, formatDate, formatSize, isSamePath, parentOf, stubEntry, typeLabel } from './format'
 import { G } from './glyphs'
 import { dateSlot } from './groups'
 import { labelsOf } from './history-panel'
 import { iconEl } from './icons'
 import { forgetRestored } from './journal'
 import { batchLabelChanges, setLabel } from './labels'
-import { showMenu, svgIcon, type MenuItem } from './menu'
+import { showMenu, type MenuItem } from './menu'
 import { askRemovePermanent } from './ops'
+import { displayName, hideExtensions, settings } from './state'
 import { onUndoPushed, onUndoStepped } from './undo'
 
 export interface TrashHost {
@@ -27,6 +32,10 @@ export interface TrashHost {
   changed(): void
   /** the pane's own keys here (Backspace / Alt+← → back and forward); true when it took it */
   navKey?(e: KeyboardEvent): boolean
+  /** the words in the pane's search box (the tab's filter): what the page shows */
+  filter(): string
+  /** the selection or the count changed: the status bar and the command bar follow */
+  changedSelection(): void
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
@@ -40,6 +49,39 @@ const keyOf = (item: TrashItem): string => `${item.path}|${item.deleted}`
 /** the bin's record of an item, as the helper finds it again: by where it was and when it went */
 const asked = (items: TrashItem[]): Array<{ path: string; since: number; until: number }> =>
   items.map((x) => ({ path: x.path, since: x.deleted, until: x.deleted }))
+
+// ---- the columns: Explorer's bin has these (更新日時 too, which the bin's record does not keep) ----
+type Col = 'name' | 'where' | 'deleted' | 'size' | 'ext'
+const COLS: Array<{ key: Col; label: () => string; width: number }> = [
+  { key: 'name', label: () => t('名前'), width: 280 },
+  { key: 'where', label: () => t('元の場所'), width: 280 },
+  { key: 'deleted', label: () => t('削除日時'), width: 144 },
+  { key: 'size', label: () => t('サイズ'), width: 84 },
+  { key: 'ext', label: () => t('種類'), width: 150 }
+]
+/** widths dragged on the header's edges (both panes' pages, while the app runs) */
+const widths: Partial<Record<Col, number>> = {}
+const widthOf = (c: Col): number => widths[c] ?? COLS.find((x) => x.key === c)!.width
+/** the order (both panes' pages): newest first, as the bin is mostly looked into for what just went */
+let sortKey: Col = 'deleted'
+let sortAsc = false
+/** 今日 / 昨日 / 先週… over the rows, by when they were deleted (the list's own date groups) */
+let grouped = true
+
+/** the list's geometry (pane.ts: CELL / CELL_COMPACT, GROUP_HEAD_H, `.list-rows` 6px down, 4 rows drawn past the edges) */
+const ROWS_TOP = 6
+const GROUP_HEAD_H = 34
+const OVERSCAN = 4
+const cellH = (): number => (settings.density === 'compact' ? 24 : 30)
+
+interface Band {
+  label: string
+  start: number
+  count: number
+  top: number
+}
+
+const collator = new Intl.Collator(['ja', 'en'], { numeric: true, sensitivity: 'base' })
 
 /** what the bins held when a page last read them (both panes' pages share it): shown at once, then read again */
 let known: TrashItem[] | null = null
@@ -61,48 +103,55 @@ function readAgainSoon(): void {
 
 export class TrashView {
   readonly root = h('div', 'trash')
+  private readonly header = h('div', 'list-header')
+  private readonly list = h('div', 'list mode-details')
+  private readonly spacer = h('div', 'list-spacer')
+  private readonly rowsEl = h('div', 'list-rows')
+  private readonly emptyEl = h('div', 'list-empty')
   private seq = 0
+  /** read once at least (until then the list says it is reading) */
+  private read = false
   private items: TrashItem[] = []
+  /** what the list shows: filtered by the search box, sorted, grouped */
   private shown: TrashItem[] = []
-  /** the ticked items (path|deleted) */
-  private readonly picked = new Set<string>()
+  private bands: Band[] = []
+  /** the selected items (path|deleted) */
+  private readonly sel = new Set<string>()
+  /** the keyboard's item: its key (it stays on it through a new order), and where it is now */
+  private cursorKey: string | null = null
+  private cursor = -1
+  private anchor = -1
   private busy = false
-  private readonly sub = h('div', 'hgreet-sub', '')
-  private readonly filter = h('input', 'input trash-filter')
-  private readonly pickAll = h('input', 'hist-pick-all')
-  private readonly restoreBtn = h('button', 'btn', '')
-  private readonly purgeBtn = h('button', 'btn', '')
-  private readonly emptyBtn = h('button', 'btn danger trash-empty', t('ごみ箱を空にする'))
-  private readonly list = h('div', 'trash-list')
+  private readonly rowEls = new Map<string, HTMLElement>()
+  private readonly heads = new Map<string, HTMLElement>()
+  /** 名前ジャンプ: what was typed, and when */
+  private typed = ''
+  private typedAt = 0
 
   constructor(private host: TrashHost) {
-    this.root.tabIndex = -1
-    const greet = h('div', 'hgreet')
-    greet.append(h('div', 'hgreet-title', t('ごみ箱')), this.sub)
-    this.filter.placeholder = t('絞り込み')
-    this.filter.spellcheck = false
-    this.filter.setAttribute('aria-label', t('絞り込み'))
-    this.filter.addEventListener('input', () => this.draw())
-    this.pickAll.type = 'checkbox'
-    const pickAllLabel = h('label', 'hist-check')
-    pickAllLabel.append(this.pickAll, document.createTextNode(t('すべて選ぶ')))
-    this.pickAll.addEventListener('change', () => {
-      for (const x of this.shown) {
-        if (this.pickAll.checked) this.picked.add(keyOf(x))
-        else this.picked.delete(keyOf(x))
-      }
-      this.sync()
-    })
-    this.restoreBtn.addEventListener('click', () => void this.restore(this.pickedItems()))
-    this.purgeBtn.addEventListener('click', () => void this.purge(this.pickedItems()))
-    this.emptyBtn.addEventListener('click', () => void this.empty())
-    const bar = h('div', 'trash-bar')
-    bar.append(pickAllLabel, this.restoreBtn, this.purgeBtn, h('span', 'trash-gap'), this.filter, this.emptyBtn)
-    this.list.setAttribute('role', 'list')
+    this.list.tabIndex = 0
+    this.list.setAttribute('role', 'listbox')
+    this.list.setAttribute('aria-multiselectable', 'true')
     this.list.setAttribute('aria-label', t('ごみ箱'))
-    this.root.append(greet, bar, this.list)
-    this.root.addEventListener('keydown', (e) => this.onKey(e))
-    this.sync()
+    this.list.append(this.spacer, this.rowsEl, this.emptyEl)
+    this.buildHeader()
+    this.root.append(this.header, this.list)
+    applyWidths(this.root)
+    this.list.addEventListener('keydown', (e) => this.onKey(e))
+    this.list.addEventListener('mousedown', (e) => this.onMouseDown(e))
+    this.list.addEventListener('contextmenu', (e) => this.onContextMenu(e))
+    this.list.addEventListener('scroll', () => {
+      // (wider than the pane: the column header moves with the rows, as the folders' does)
+      if (this.header.scrollLeft !== this.list.scrollLeft) this.header.scrollLeft = this.list.scrollLeft
+      this.renderRows()
+    })
+    new ResizeObserver(() => requestAnimationFrame(() => this.renderRows())).observe(this.list)
+    // a press on the header leaves the keyboard with the list (as the folders' header does)
+    this.header.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 && e.button !== 2) return
+      e.preventDefault()
+      this.list.focus({ preventScroll: true })
+    })
     if (!views.size) {
       // (the steps, not the history's journal: that one is kept only while 操作の履歴 is on)
       onUndoPushed((e) => {
@@ -122,58 +171,85 @@ export class TrashView {
     return this.root.isConnected && this.root.offsetParent !== null
   }
 
-  /** The keyboard to the row it was on, else the first row (Tab back from the other pane, a switch to this tab). */
+  /** The keyboard to the list (its item stays: Tab back from the other pane, a switch to this tab). */
   focus(): void {
-    const rows = this.rows()
-    const at = this.lastKey ? rows.find((r) => r.dataset['key'] === this.lastKey) : undefined
-    const row = at ?? rows[0]
-    ;(row?.querySelector<HTMLElement>('.hist-pick') ?? this.filter).focus({ preventScroll: true })
-  }
-  private lastKey: string | null = null
-
-  private rows(): HTMLElement[] {
-    return [...this.list.querySelectorAll<HTMLElement>('.hist-row')]
-  }
-  private pickedItems(): TrashItem[] {
-    return this.shown.filter((x) => this.picked.has(keyOf(x)))
+    this.list.focus({ preventScroll: true })
   }
 
-  private onKey(e: KeyboardEvent): void {
-    if (e.target === this.filter) {
-      // Esc in the box: its words go first, as the list's filter does
-      if (e.key === 'Escape' && this.filter.value) {
-        e.preventDefault()
-        this.filter.value = ''
-        this.draw()
-      }
-      return
+  // ---------- what the pane and the command bar ask ----------
+  /** items shown, items selected (the command bar's buttons) */
+  get count(): number {
+    return this.shown.length
+  }
+  get pickedCount(): number {
+    return this.sel.size
+  }
+  /** The status bar: "12 個の項目", and what is selected with its size (the folders' words). */
+  status(): { text: string; sel: string } {
+    if (!this.read) return { text: '', sel: '' }
+    let text = t('{n} 個の項目', { n: this.shown.length.toLocaleString() })
+    if (this.host.filter().trim()) text += t('（{n} 個中）', { n: this.items.length.toLocaleString() })
+    const picked = this.picked()
+    if (!picked.length) return { text, sel: '' }
+    const size = picked.reduce((s, x) => s + x.size, 0)
+    return { text, sel: t('{n} 個の項目を選択', { n: picked.length.toLocaleString() }) + (size ? `  ${formatSize(size)}` : '') }
+  }
+  /** Enter or ↓ in the search box: the keyboard to the list, on its first match (selected, as the folders' box does). */
+  fromSearchBox(): void {
+    this.focus()
+    if (this.cursor >= 0 && !this.sel.size) this.selectOnly(this.cursor)
+  }
+  /** The words in the search box changed: the list from its first match. */
+  filterChanged(): void {
+    this.sel.clear()
+    this.cursorKey = null
+    this.cursor = this.anchor = -1
+    this.list.scrollTop = 0
+    this.draw()
+  }
+  selectAll(): void {
+    for (const x of this.shown) this.sel.add(keyOf(x))
+    this.changed()
+  }
+  deselectAll(): void {
+    this.sel.clear()
+    this.changed()
+  }
+  invertSelection(): void {
+    for (const x of this.shown) {
+      const k = keyOf(x)
+      if (this.sel.has(k)) this.sel.delete(k)
+      else this.sel.add(k)
     }
-    if (this.host.navKey?.(e)) return
-    const rows = this.rows()
-    const row = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.hist-row') ?? null
-    const at = row ? rows.indexOf(row) : -1
-    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.altKey) {
-      e.preventDefault()
-      const next = rows[Math.max(0, Math.min(rows.length - 1, at < 0 ? 0 : at + (e.key === 'ArrowDown' ? 1 : -1)))]
-      next?.querySelector<HTMLElement>('.hist-pick')?.focus()
-      next?.scrollIntoView({ block: 'nearest' })
-      return
-    }
-    if (e.key === 'a' && e.ctrlKey && !e.altKey) {
-      e.preventDefault()
-      this.pickAll.checked = true
-      this.pickAll.dispatchEvent(new Event('change'))
-      return
-    }
-    // Delete: the ticked items, or the one the keyboard is on — out of the bin for good (asked first)
-    if (e.key === 'Delete') {
-      const items = this.pickedItems()
-      const one = row ? this.shown.find((x) => keyOf(x) === row.dataset['key']) : undefined
-      if (items.length || one) {
-        e.preventDefault()
-        void this.purge(items.length ? items : [one!])
-      }
-    }
+    this.changed()
+  }
+  /** 削除 (the command bar, Delete): what is selected — or the keyboard's item — out of the bin for good (asked first). */
+  purgeSelected(): Promise<void> {
+    return this.purge(this.targets())
+  }
+  /** 元の場所に戻す (the command bar): what is selected; with nothing selected every item shown (asked first). */
+  async restoreSelected(): Promise<void> {
+    const picked = this.picked()
+    if (picked.length) return this.restore(picked)
+    if (!this.shown.length || this.busy) return
+    const ok = await confirm(
+      t('すべての項目を元の場所に戻す'),
+      t('{n} 項目をすべて元の場所に戻します。', { n: this.shown.length.toLocaleString() }),
+      t('元の場所に戻す')
+    )
+    if (ok) await this.restore([...this.shown])
+  }
+  /** 並べ替え (the command bar, the list's menu): the columns, the direction, the date headings. */
+  sortMenu(): MenuItem[] {
+    return [
+      ...COLS.map((c) => ({ label: c.label(), checked: sortKey === c.key, action: () => this.sortBy(c.key, sortAsc) })),
+      { separator: true },
+      { label: t('昇順'), checked: sortAsc, action: () => this.sortBy(sortKey, true) },
+      { label: t('降順'), checked: !sortAsc, action: () => this.sortBy(sortKey, false) },
+      { separator: true },
+      { label: t('グループなし'), checked: !grouped, action: () => this.setGrouped(false) },
+      { label: t('グループ: {name}', { name: t('削除日時') }), checked: grouped, action: () => this.setGrouped(true) }
+    ]
   }
 
   /** Shown again (a switch to this tab, ⟳, F5): what the bins held last time at once, then read again. */
@@ -181,145 +257,466 @@ export class TrashView {
     const my = ++this.seq
     if (known) {
       this.items = known
-      this.draw()
-    } else {
-      this.list.replaceChildren(h('div', 'hist-empty', t('ごみ箱を読んでいます…')))
-      this.sub.textContent = ''
+      this.read = true
     }
+    this.draw()
     const items = await readBins()
     if (my !== this.seq) return
     known = items
     this.items = items
+    this.read = true
     this.draw()
   }
 
-  private draw(): void {
-    const q = fold(this.filter.value.trim())
-    const now = Date.now()
-    const rows: HTMLElement[] = []
-    let group = ''
-    this.shown = []
-    for (const item of this.items) {
-      if (q && !fold(item.path).includes(q)) continue
-      this.shown.push(item)
-      const g = dateSlot(item.deleted, now).label
-      if (g !== group) {
-        const head = h('div', 'hist-group', (group = g))
-        head.setAttribute('role', 'listitem')
-        rows.push(head)
-      }
-      rows.push(this.row(item))
+  // ---------- drawing (the folders' list: rows on a pitch, only those near the screen made) ----------
+  private buildHeader(): void {
+    for (const c of COLS) {
+      const col = h('div', `col col-${c.key}`)
+      col.dataset['key'] = c.key
+      col.append(h('span', 'col-label', c.label()), h('span', 'sort-ind'))
+      col.addEventListener('click', (e) => {
+        if ((e.target as HTMLElement).classList.contains('col-grip')) return
+        // the same column again turns it round; another starts from its own end (dates and sizes: the most first)
+        this.sortBy(c.key, sortKey === c.key ? !sortAsc : c.key !== 'deleted' && c.key !== 'size')
+      })
+      const grip = h('div', 'col-grip')
+      grip.title = t('ドラッグで幅を変更（ダブルクリックで既定）')
+      grip.addEventListener('mousedown', (e) => this.beginResize(e, c.key))
+      grip.addEventListener('dblclick', (e) => {
+        e.stopPropagation()
+        delete widths[c.key]
+        for (const v of views) applyWidths(v.root)
+      })
+      col.append(grip)
+      this.header.append(col)
     }
-    // (what is ticked is what is shown: a tick hidden by the box's words must not come back with the others)
-    const keys = new Set(this.shown.map(keyOf))
-    for (const k of this.picked) if (!keys.has(k)) this.picked.delete(k)
-    // the keyboard stays on the row it was on (the rows are made anew)
-    const had = document.activeElement as HTMLElement | null
-    const hadRow = had && this.list.contains(had) ? had.closest<HTMLElement>('.hist-row') : null
-    const hadKey = hadRow?.dataset['key']
-    const hadIndex = hadRow ? this.rows().indexOf(hadRow) : -1
-    const kind = ['hist-pick', 'hist-icon-btn', 'btn'].find((c) => had?.classList.contains(c))
-    const kindSel = kind ? '.' + kind : '.hist-pick'
-    this.list.replaceChildren(
-      ...(rows.length
-        ? rows
-        : [h('div', 'hist-empty', q ? t('一致する項目はありません') : this.items.length ? '' : t('ごみ箱は空です'))])
-    )
-    if (hadRow) {
-      const all = this.rows()
-      const same = all.find((r) => r.dataset['key'] === hadKey) ?? all[Math.min(hadIndex, all.length - 1)]
-      ;(same?.querySelector<HTMLElement>(kindSel) ?? same?.querySelector<HTMLElement>('.hist-pick') ?? this.filter).focus({ preventScroll: true })
+  }
+  private beginResize(down: MouseEvent, key: Col): void {
+    down.preventDefault()
+    down.stopPropagation()
+    const startX = down.clientX
+    const startW = widthOf(key)
+    document.body.classList.add('resizing')
+    const move = (ev: MouseEvent): void => {
+      widths[key] = Math.max(key === 'name' || key === 'where' ? 120 : 40, Math.min(900, startW + ev.clientX - startX))
+      for (const v of views) applyWidths(v.root)
     }
-    const { count, size } = trashTotals(this.items)
-    this.sub.textContent = count ? t('{n} 項目・{size}', { n: count.toLocaleString(), size: formatSize(size) }) : t('ごみ箱は空です')
-    this.sync()
+    const up = (): void => {
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', up)
+      document.body.classList.remove('resizing')
+    }
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', up)
+  }
+  private sortBy(key: Col, asc: boolean): void {
+    sortKey = key
+    sortAsc = asc
+    for (const v of views) if (v.onShow || v === this) v.draw()
+  }
+  private setGrouped(on: boolean): void {
+    grouped = on
+    for (const v of views) if (v.onShow || v === this) v.draw()
   }
 
-  private row(item: TrashItem): HTMLElement {
-    const key = keyOf(item)
-    const row = h('div', 'hist-row pickable')
-    row.setAttribute('role', 'listitem')
-    row.dataset['key'] = key
-    const box = h('input', 'hist-pick')
-    box.type = 'checkbox'
-    box.dataset['key'] = key
-    box.checked = this.picked.has(key)
-    box.setAttribute('aria-label', t('選ぶ: {name}', { name: baseName(item.path) }))
-    box.addEventListener('change', () => {
-      if (box.checked) this.picked.add(key)
-      else this.picked.delete(key)
-      this.sync()
-    })
-    box.addEventListener('focus', () => (this.lastKey = key))
-    const icon = h('span', 'hist-icon')
-    icon.append(iconEl(stubEntry(item.path, item.isDir), 16))
-    const main = h('div', 'hist-main')
-    main.append(h('div', 'hist-title', baseName(item.path)), h('div', 'hist-detail', [parentOf(item.path) ?? '', formatSize(item.size)].filter(Boolean).join(' · ')))
-    main.title = item.path
-    const acts = h('div', 'hist-acts')
-    // (元の場所に戻す: 元に戻す is the undo of a step elsewhere in the app — "Undo" in English)
-    const back = h('button', 'btn', t('元の場所に戻す'))
-    back.addEventListener('click', () => void this.restore([item]))
-    const place = h('button', 'hist-icon-btn')
-    place.title = t('元の場所を開く')
-    place.setAttribute('aria-label', t('元の場所を開く'))
-    place.append(svgIcon(G.open))
-    place.addEventListener('click', () => this.reveal(item))
-    acts.append(back, place)
-    row.append(box, icon, main, h('span', 'hist-time', formatDate(item.deleted)), acts)
-    row.addEventListener('contextmenu', (e) => {
-      e.preventDefault()
-      // the ticked items when this one is among them, else this one
-      const many = this.picked.has(key) ? this.pickedItems() : [item]
-      const items: MenuItem[] = [
-        { label: many.length > 1 ? t('選んだ {n} 項目を元の場所に戻す', { n: many.length }) : t('元の場所に戻す'), icon: G.binRestore, action: () => void this.restore(many) },
-        { label: t('元の場所を開く'), icon: G.open, disabled: many.length > 1, action: () => this.reveal(item) },
-        { separator: true },
-        { label: t('完全に削除'), icon: G.delete, danger: true, action: () => void this.purge(many) }
-      ]
-      showMenu(e.clientX, e.clientY, items)
-    })
+  private draw(): void {
+    const query = this.host.filter().trim()
+    const now = Date.now()
+    // the search box's words as the folders' filter reads them (a part of the name, *.jpg, ext:, kind:, size:, date: —
+    // date: is when the item was deleted)
+    const match = compileFilter(query, now)
+    const entry = (x: TrashItem): Entry => Object.assign(stubEntry(x.path, x.isDir, x.deleted), { size: x.size })
+    const list = match ? this.items.filter((x) => match(entry(x))) : [...this.items]
+    const dir = sortAsc ? 1 : -1
+    const ext = new Map<TrashItem, string>()
+    const kindOf = (x: TrashItem): string => {
+      let k = ext.get(x)
+      if (k === undefined) ext.set(x, (k = typeLabel(stubEntry(x.path, x.isDir))))
+      return k
+    }
+    const byName = (a: TrashItem, b: TrashItem): number => collator.compare(baseName(a.path), baseName(b.path))
+    const cmp = (a: TrashItem, b: TrashItem): number => {
+      switch (sortKey) {
+        case 'deleted':
+          return dir * (a.deleted - b.deleted) || byName(a, b)
+        case 'size':
+          return dir * (a.size - b.size) || byName(a, b)
+        case 'where':
+          return dir * collator.compare(parentOf(a.path) ?? '', parentOf(b.path) ?? '') || byName(a, b)
+        case 'ext':
+          return dir * collator.compare(kindOf(a), kindOf(b)) || byName(a, b)
+        default:
+          return dir * byName(a, b) || b.deleted - a.deleted
+      }
+    }
+    list.sort(cmp)
+    // date headings: the groups newest first, each keeping the order inside it (the folders' グループで表示)
+    this.bands = []
+    const pitch = cellH()
+    if (grouped && list.length) {
+      const slots = new Map<string, { rank: number; items: TrashItem[] }>()
+      for (const x of list) {
+        const s = dateSlot(x.deleted, now)
+        let g = slots.get(s.label)
+        if (!g) slots.set(s.label, (g = { rank: s.rank, items: [] }))
+        g.items.push(x)
+      }
+      const groups = [...slots.entries()].sort((a, b) => a[1].rank - b[1].rank)
+      this.shown = []
+      let top = 0
+      for (const [label, g] of groups) {
+        this.bands.push({ label, start: this.shown.length, count: g.items.length, top })
+        this.shown.push(...g.items)
+        top += GROUP_HEAD_H + g.items.length * pitch
+      }
+    } else {
+      this.shown = list
+      if (list.length) this.bands.push({ label: '', start: 0, count: list.length, top: 0 })
+    }
+    // what is selected is what is shown (a selection hidden by the box's words must not come back with the others)
+    const keys = new Set(this.shown.map(keyOf))
+    for (const k of this.sel) if (!keys.has(k)) this.sel.delete(k)
+    // the keyboard's item where it is now; gone (put back, deleted), the one that took its place
+    const at = this.cursorKey ? this.shown.findIndex((x) => keyOf(x) === this.cursorKey) : -1
+    this.cursor = at >= 0 ? at : this.shown.length ? Math.max(0, Math.min(this.cursor, this.shown.length - 1)) : -1
+    this.cursorKey = this.cursor >= 0 ? keyOf(this.shown[this.cursor]) : null
+    if (this.anchor >= this.shown.length) this.anchor = this.cursor
+    for (const c of this.header.querySelectorAll<HTMLElement>('.col')) {
+      const on = c.dataset['key'] === sortKey
+      c.classList.toggle('sorted', on)
+      c.classList.toggle('desc', on && !sortAsc)
+    }
+    const last = this.bands[this.bands.length - 1]
+    this.spacer.style.height = (last ? last.top + (grouped ? GROUP_HEAD_H : 0) + last.count * pitch : 0) + 'px'
+    // (the list keeps the keyboard while it reads and while it is empty: no row has to hold it)
+    this.emptyEl.textContent = this.shown.length ? '' : !this.read ? t('ごみ箱を読んでいます…') : query ? t('一致する項目はありません') : t('ごみ箱は空です')
+    this.emptyEl.classList.toggle('loading', !this.read)
+    this.emptyEl.style.display = this.shown.length ? 'none' : ''
+    this.renderRows()
+    this.host.changedSelection()
+  }
+
+  /** where item i's row is, from the top of the rows */
+  private yOf(i: number): number {
+    const head = grouped ? GROUP_HEAD_H : 0
+    for (const b of this.bands) if (i < b.start + b.count) return b.top + head + (i - b.start) * cellH()
+    return 0
+  }
+
+  private renderRows(): void {
+    if (!this.onShow && this.rowEls.size === 0) return
+    const pitch = cellH()
+    const head = grouped ? GROUP_HEAD_H : 0
+    const top = this.list.scrollTop - ROWS_TOP
+    const y0 = top - OVERSCAN * pitch
+    const y1 = top + this.list.clientHeight + OVERSCAN * pitch
+    const wanted = new Set<string>()
+    const heads = new Set<string>()
+    const sig = `${settings.checkboxes ? 'chk' : ''}|${hideExtensions() ? 'noext' : ''}|${settings.dateFormat}|${settings.sizeFormat}`
+    for (const b of this.bands) {
+      const rowsTop = b.top + head
+      if (rowsTop + b.count * pitch < y0 || b.top > y1) continue
+      if (head) {
+        heads.add(b.label)
+        this.placeHead(b)
+      }
+      const r0 = Math.max(0, Math.floor((y0 - rowsTop) / pitch))
+      const r1 = Math.min(b.count, Math.ceil((y1 - rowsTop) / pitch))
+      for (let r = r0; r < r1; r++) {
+        const i = b.start + r
+        const item = this.shown[i]
+        const key = keyOf(item)
+        let row = this.rowEls.get(key)
+        if (row && row.dataset['sig'] !== sig) {
+          row.remove()
+          row = undefined
+        }
+        if (!row) {
+          row = this.buildRow(item)
+          row.dataset['sig'] = sig
+          this.rowEls.set(key, row)
+          this.rowsEl.append(row)
+        }
+        row.dataset['i'] = String(i)
+        const selected = this.sel.has(key)
+        row.classList.toggle('selected', selected)
+        row.classList.toggle('cursor', i === this.cursor)
+        row.setAttribute('aria-selected', String(selected))
+        row.style.transform = `translateY(${rowsTop + r * pitch}px)`
+        wanted.add(key)
+      }
+    }
+    for (const [k, el] of this.rowEls) {
+      if (wanted.has(k)) continue
+      el.remove()
+      this.rowEls.delete(k)
+    }
+    for (const [label, el] of this.heads) {
+      if (heads.has(label)) continue
+      el.remove()
+      this.heads.delete(label)
+    }
+  }
+
+  private placeHead(b: Band): void {
+    let el = this.heads.get(b.label)
+    if (!el) {
+      el = h('div', 'group-head')
+      el.setAttribute('role', 'heading')
+      el.setAttribute('aria-level', '3')
+      el.append(h('span', 'gh-label', b.label), h('span', 'gh-count', ''))
+      this.heads.set(b.label, el)
+      this.rowsEl.append(el)
+    }
+    el.dataset['start'] = String(b.start)
+    el.dataset['count'] = String(b.count)
+    const count = el.lastElementChild as HTMLElement
+    if (count.textContent !== String(b.count)) count.textContent = String(b.count)
+    el.style.transform = `translateY(${b.top}px)`
+    el.style.height = GROUP_HEAD_H + 'px'
+  }
+
+  private buildRow(item: TrashItem): HTMLElement {
+    const row = h('div', 'row')
+    row.setAttribute('role', 'option')
+    row.dataset['mode'] = 'details'
+    const e = stubEntry(item.path, item.isDir)
+    const name = h('div', 'col col-name')
+    if (settings.checkboxes) name.append(h('span', 'chk'))
+    // (the name as a folder shows it: without its extension when Explorer hides them)
+    name.append(iconEl(e, 16), h('span', 'name', displayName(e)))
+    const where = parentOf(item.path) ?? ''
+    const whereCell = h('div', 'col col-where', where)
+    whereCell.title = where
+    const size = h('div', 'col col-size', item.isDir && !item.size ? '' : formatSize(item.size))
+    row.append(name, whereCell, h('div', 'col col-deleted', formatDate(item.deleted)), size, h('div', 'col col-ext', typeLabel(e)))
     return row
   }
 
-  /** The buttons and the tick for all, for what is ticked now. */
-  private sync(): void {
-    const n = this.pickedItems().length
-    this.restoreBtn.textContent = n ? t('選んだ {n} 項目を元の場所に戻す', { n }) : t('選んだ項目を元の場所に戻す')
-    this.purgeBtn.textContent = n ? t('選んだ {n} 項目を完全に削除', { n }) : t('選んだ項目を完全に削除')
-    this.restoreBtn.disabled = this.purgeBtn.disabled = !n || this.busy
-    this.emptyBtn.disabled = !this.items.length || this.busy
-    this.pickAll.checked = n > 0 && n === this.shown.length
-    this.pickAll.indeterminate = n > 0 && n < this.shown.length
-    this.pickAll.disabled = !this.shown.length
-    for (const box of this.list.querySelectorAll<HTMLInputElement>('.hist-pick')) box.checked = this.picked.has(box.dataset['key'] ?? '')
+  // ---------- selection (the folders' ways: click, Ctrl, Shift, the keys) ----------
+  private picked(): TrashItem[] {
+    return this.shown.filter((x) => this.sel.has(keyOf(x)))
+  }
+  /** what an action acts on: the selection, else the keyboard's item */
+  private targets(): TrashItem[] {
+    const picked = this.picked()
+    if (picked.length) return picked
+    const one = this.shown[this.cursor]
+    return one ? [one] : []
+  }
+  private setCursor(i: number): void {
+    this.cursor = i
+    this.cursorKey = i >= 0 && this.shown[i] ? keyOf(this.shown[i]) : null
+  }
+  private selectOnly(i: number): void {
+    this.sel.clear()
+    this.sel.add(keyOf(this.shown[i]))
+    this.setCursor(i)
+    this.anchor = i
+    this.changed(i)
+  }
+  private toggle(i: number): void {
+    const k = keyOf(this.shown[i])
+    if (this.sel.has(k)) this.sel.delete(k)
+    else this.sel.add(k)
+    this.setCursor(i)
+    this.anchor = i
+    this.changed(i)
+  }
+  /** from the anchor to i; `add`: on top of what is selected (Ctrl+Shift) */
+  private selectRange(i: number, add: boolean): void {
+    const from = this.anchor >= 0 ? this.anchor : Math.max(0, this.cursor)
+    if (!add) this.sel.clear()
+    for (let k = Math.min(from, i); k <= Math.max(from, i); k++) this.sel.add(keyOf(this.shown[k]))
+    if (this.anchor < 0) this.anchor = from
+    this.setCursor(i)
+    this.changed(i)
+  }
+  private selectGroup(head: HTMLElement): void {
+    const start = Number(head.dataset['start'])
+    const count = Number(head.dataset['count'])
+    this.sel.clear()
+    for (const x of this.shown.slice(start, start + count)) this.sel.add(keyOf(x))
+    this.setCursor(start)
+    this.anchor = start
+    this.changed()
+  }
+  /** The rows say what is selected now; `show`: that item into view. */
+  private changed(show?: number): void {
+    if (show !== undefined) this.scrollTo(show)
+    this.renderRows()
+    this.host.changedSelection()
+  }
+  private scrollTo(i: number): void {
+    const pitch = cellH()
+    const y = this.yOf(i) + ROWS_TOP
+    // (the first item of a group brings its heading along)
+    const head = grouped && this.bands.some((b) => b.start === i) ? GROUP_HEAD_H : 0
+    if (y - head < this.list.scrollTop) this.list.scrollTop = y - head - 2
+    else if (y + pitch > this.list.scrollTop + this.list.clientHeight) this.list.scrollTop = y + pitch - this.list.clientHeight + 8
   }
 
+  private onMouseDown(e: MouseEvent): void {
+    if (e.button !== 0 && e.button !== 2) return
+    // (the scroll bars are no part of the list)
+    const r = this.list.getBoundingClientRect()
+    if (e.clientX >= r.left + this.list.clientWidth || e.clientY >= r.top + this.list.clientHeight) return
+    e.preventDefault()
+    this.list.focus({ preventScroll: true })
+    const target = e.target as HTMLElement
+    const head = target.closest<HTMLElement>('.group-head')
+    if (head) {
+      // a group's heading selects its items (as in Explorer)
+      if (e.button === 0) this.selectGroup(head)
+      return
+    }
+    const row = target.closest<HTMLElement>('.row')
+    const i = row ? Number(row.dataset['i']) : -1
+    if (i < 0 || !this.shown[i]) {
+      // the empty part: nothing selected
+      if (e.button === 0 && !e.ctrlKey && !e.shiftKey && this.sel.size) this.deselectAll()
+      return
+    }
+    // the right button keeps a selection the item is in (its menu is for all of them)
+    if (e.button === 2) return this.sel.has(keyOf(this.shown[i])) ? (this.setCursor(i), this.changed()) : this.selectOnly(i)
+    if (e.shiftKey) this.selectRange(i, e.ctrlKey)
+    else if (e.ctrlKey || target.closest('.chk')) this.toggle(i)
+    else this.selectOnly(i)
+  }
+
+  private onContextMenu(e: MouseEvent): void {
+    e.preventDefault()
+    const row = (e.target as HTMLElement).closest('.row')
+    if (row) this.itemMenu(e.clientX, e.clientY)
+    else this.backgroundMenu(e.clientX, e.clientY)
+  }
+  /** the menu of the selected items (a right press selected the item when it was not) */
+  private itemMenu(x: number, y: number): void {
+    const many = this.targets()
+    if (!many.length) return
+    showMenu(x, y, [
+      { label: t('元の場所に戻す'), icon: G.binRestore, action: () => void this.restore(many) },
+      { label: t('元の場所を開く'), icon: G.open, disabled: many.length > 1, action: () => this.reveal(many[0]) },
+      { separator: true },
+      { label: t('完全に削除'), icon: G.delete, danger: true, shortcut: 'Delete', action: () => void this.purge(many) }
+    ])
+  }
+  private backgroundMenu(x: number, y: number): void {
+    showMenu(x, y, [
+      { label: t('並べ替え'), icon: G.sort, submenu: () => this.sortMenu() },
+      { label: t('最新の情報に更新'), icon: G.refresh, shortcut: 'F5', action: () => void this.render() },
+      { separator: true },
+      { label: t('すべて選択'), icon: G.selectAll, shortcut: 'Ctrl+A', disabled: !this.shown.length, action: () => this.selectAll() },
+      { separator: true },
+      { label: t('すべての項目を元の場所に戻す'), icon: G.binRestore, disabled: !this.shown.length || this.busy, action: () => void this.restoreAll() },
+      { label: t('ごみ箱を空にする'), icon: G.binEmpty, danger: true, disabled: !this.items.length || this.busy, action: () => void this.empty() }
+    ])
+  }
+  private async restoreAll(): Promise<void> {
+    this.sel.clear()
+    await this.restoreSelected()
+  }
+
+  private onKey(e: KeyboardEvent): void {
+    if (this.host.navKey?.(e)) return
+    const n = this.shown.length
+    const k = e.key
+    const move = (to: number): void => {
+      e.preventDefault()
+      if (!n) return
+      to = Math.max(0, Math.min(n - 1, to))
+      // Shift stretches the selection, Ctrl moves the keyboard alone (the folders' way, then Ctrl+Space picks)
+      if (e.shiftKey) this.selectRange(to, e.ctrlKey)
+      else if (e.ctrlKey) {
+        this.setCursor(to)
+        this.changed(to)
+      } else this.selectOnly(to)
+    }
+    if (!e.altKey) {
+      const page = Math.max(1, Math.floor(this.list.clientHeight / cellH()) - 1)
+      if (k === 'ArrowDown') return move(this.cursor < 0 ? 0 : this.cursor + 1)
+      if (k === 'ArrowUp') return move(this.cursor < 0 ? 0 : this.cursor - 1)
+      if (k === 'Home') return move(0)
+      if (k === 'End') return move(n - 1)
+      if (k === 'PageDown') return move(this.cursor + page)
+      if (k === 'PageUp') return move(this.cursor - page)
+    }
+    const low = k.toLowerCase()
+    const ctrl = e.ctrlKey && !e.altKey
+    const recentTyping = performance.now() - this.typedAt < 1000 && this.typed
+    if (k === ' ' && !e.altKey && !recentTyping) {
+      e.preventDefault()
+      if (this.cursor < 0) return
+      if (e.ctrlKey) this.toggle(this.cursor)
+      else if (!this.sel.has(keyOf(this.shown[this.cursor]))) {
+        this.sel.add(keyOf(this.shown[this.cursor]))
+        this.changed()
+      }
+      return
+    }
+    if (ctrl && !e.shiftKey && low === 'a') return e.preventDefault(), this.selectAll()
+    if (ctrl && e.shiftKey && low === 'a') return e.preventDefault(), this.deselectAll()
+    if (ctrl && !e.shiftKey && low === 'i') return e.preventDefault(), this.invertSelection()
+    if (k === 'Escape' && this.sel.size) return e.preventDefault(), this.deselectAll()
+    // Delete (and Shift+Delete): out of the bin for good, asked first
+    if (k === 'Delete' && !e.ctrlKey && !e.altKey) return e.preventDefault(), void this.purge(this.targets())
+    if (k === 'F5' && !e.ctrlKey && !e.altKey && !e.shiftKey) return e.preventDefault(), void this.render()
+    if (k === 'ContextMenu' || (k === 'F10' && e.shiftKey)) {
+      e.preventDefault()
+      const row = this.cursor >= 0 ? this.rowEls.get(keyOf(this.shown[this.cursor])) : undefined
+      const b = (row ?? this.list).getBoundingClientRect()
+      if (row && this.targets().length) this.itemMenu(b.left + 40, b.bottom)
+      else this.backgroundMenu(b.left + 40, b.top + 8)
+      return
+    }
+    // 名前ジャンプ: letters go to the next item whose name starts so (the folders' and Explorer's)
+    if (!e.ctrlKey && !e.altKey && !e.metaKey && k.length === 1 && (k !== ' ' || recentTyping)) {
+      e.preventDefault()
+      this.jump(k)
+    }
+  }
+  private jump(ch: string): void {
+    const now = performance.now()
+    this.typed = now - this.typedAt > 1000 ? ch : this.typed + ch
+    this.typedAt = now
+    const n = this.shown.length
+    if (!n) return
+    const q = fold(this.typed)
+    // the same letter again and again: on to the next item with it
+    const again = this.typed.length > 1 && [...this.typed].every((c) => c === ch)
+    const from = this.typed.length === 1 || again ? this.cursor + 1 : Math.max(0, this.cursor)
+    for (let k = 0; k < n; k++) {
+      const i = (from + k) % n
+      if (fold(baseName(this.shown[i].path)).startsWith(again ? fold(ch) : q)) return this.selectOnly(i)
+    }
+  }
+
+  // ---------- the actions ----------
   private reveal(item: TrashItem): void {
     const dir = parentOf(item.path)
     if (dir) this.host.reveal(dir)
   }
 
-  /** The work of a button, one at a time; the bins are read again after it. */
+  /** The work of an action, one at a time; the bins are read again after it. */
   private async run(work: () => Promise<void>): Promise<void> {
     if (this.busy) return
     this.busy = true
-    this.sync()
+    this.host.changedSelection()
     try {
       await work()
     } finally {
       this.busy = false
-      this.sync()
+      this.host.changedSelection()
       await this.render()
     }
   }
 
-  /** What left the bin leaves the page at once (the keyboard on the row after it, no "reading" in between), before a
-   *  word on the rest and before the bins are read again. */
+  /** What left the bin leaves the page at once (the keyboard on the item after it), before a word on the rest and
+   *  before the bins are read again. */
   private drop(gone: TrashItem[]): void {
     if (!gone.length) return
     const keys = new Set(gone.map(keyOf))
-    for (const k of keys) this.picked.delete(k)
+    for (const k of keys) this.sel.delete(k)
     known = this.items = this.items.filter((x) => !keys.has(keyOf(x)))
     this.draw()
   }
@@ -389,7 +786,7 @@ export class TrashView {
   }
 
   /** ごみ箱を空にする: every drive's bin, asked first with how much goes. */
-  private async empty(): Promise<void> {
+  async empty(): Promise<void> {
     if (!this.items.length || this.busy) return
     const { count, size } = trashTotals(this.items)
     const ok = await confirm(
@@ -415,6 +812,16 @@ export class TrashView {
       }
     })
   }
+  /** something to empty, and nothing under way (the command bar's button) */
+  get canEmpty(): boolean {
+    return this.items.length > 0 && !this.busy
+  }
+}
+
+/** The columns' widths on a page (its header and rows take them from --cols; the row's band ends at --details-max). */
+function applyWidths(root: HTMLElement): void {
+  root.style.setProperty('--cols', COLS.map((c) => `${widthOf(c.key)}px`).join(' '))
+  root.style.setProperty('--details-max', COLS.reduce((s, c) => s + widthOf(c.key), 0) + 'px')
 }
 
 /** Every fixed drive's bin of this user, in one list (a drive that cannot be read gives none: the others still show). */

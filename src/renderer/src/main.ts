@@ -1163,7 +1163,13 @@ async function boot(): Promise<void> {
     if (system.hideExtensions === h) return
     system.hideExtensions = h
     // rows built for the other layout are redone (a pane may not have its tabs yet this early in the boot)
-    if (settings.extensions === 'auto') for (const p of panes) if (p.tabs.length && !p.isPage) p.renderList()
+    // (the recycle bin page shows names as the folders do)
+    if (settings.extensions === 'auto')
+      for (const p of panes) {
+        if (!p.tabs.length) continue
+        if (p.isTrash) void p.trash.render()
+        else if (!p.isPage) p.renderList()
+      }
   })
   void api.win.compColor().then((on) => {
     if (system.compColor === on) return

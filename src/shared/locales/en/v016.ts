@@ -13,14 +13,16 @@ export const v016: Record<string, Phrase> = {
   ごみ箱を開く: 'Open the Recycle Bin',
   反対側はごみ箱です: 'The other side shows the Recycle Bin',
   ごみ箱は空です: 'The Recycle Bin is empty',
-  '{n} 項目・{size}': (v) => `${plural(v['n'] ?? '', 'item')} · ${v['size'] ?? ''}`,
   元の場所に戻す: 'Put Back',
   元の場所を開く: 'Open Original Location',
-  '選んだ {n} 項目を元の場所に戻す': (v) => `Put back the ${plural(v['n'] ?? '', 'selected item')}`,
   選んだ項目を元の場所に戻す: 'Put back the selected items',
-  '選んだ {n} 項目を完全に削除': (v) => `Delete the ${plural(v['n'] ?? '', 'selected item')} permanently`,
-  選んだ項目を完全に削除: 'Delete the selected items permanently',
   ごみ箱を空にする: 'Empty Recycle Bin',
+  // (0.16.1: the page drawn as a folder — Explorer's columns there, its button for every item)
+  '元の場所': 'Original Location',
+  '削除日時': 'Date Deleted',
+  'すべての項目を元の場所に戻す': 'Put back all items',
+  'すべて元の場所に戻す': 'Put Back All',
+  '{n} 項目をすべて元の場所に戻します。': (v) => `This will put all ${plural(v['n'] ?? '', 'item')} back where they were.`,
 
   // ---- what the actions say ----
   '元の場所に戻しました: {label}': 'Put back: {label}',

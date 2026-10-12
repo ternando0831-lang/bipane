@@ -45,6 +45,8 @@ export class CommandBar {
   private icons = new Map<string, string>()
   private menus = new Map<string, () => MenuItem[]>()
   private dual: HTMLElement[] = []
+  /** 元の場所に戻す / ごみ箱を空にする and the line before them: only on the recycle bin page */
+  private trashBtns: HTMLElement[] = []
 
   constructor(
     private root: HTMLElement,
@@ -67,6 +69,8 @@ export class CommandBar {
     this.sep()
     this.menuButton('sort', G.sort, t('並べ替え'), t('並べ替え'), () => {
       const tab = p().tab
+      // (the recycle bin page: its own columns — 元の場所, 削除日時)
+      if (p().isTrash) return p().trash.sortMenu()
       return [
         ...SORT_KEYS.map((k) => ({ label: COLUMNS[k].label, checked: tab.sortKey === k, action: () => p().sortBy(k, tab.sortAsc) })),
         { separator: true },
@@ -95,6 +99,11 @@ export class CommandBar {
         ...(feature('usage') ? [{ label: t('容量の内訳'), checked: !!tab.usage, disabled: p().inArchive, action: () => p().toggleUsage() }] : [])
       ]
     })
+    // the recycle bin page: Explorer's own two buttons there (shown only on it)
+    this.trashBtns.push(this.sep())
+    this.trashBtns.push(this.button('binEmpty', G.binEmpty, () => t('ごみ箱を空にする'), () => void p().trash.empty(), t('ごみ箱を空にする')))
+    this.trashBtns.push(this.button('binRestore', G.binRestore, () => this.binRestoreTitle(), () => void p().trash.restoreSelected(), this.binRestoreLabel()))
+    for (const el of this.trashBtns) el.hidden = true
     this.menuButton('more', G.more, '', t('その他'), () => {
       const pane = p()
       // the home page and the recycle bin are no folders (their paths are the virtual `home:`, `trash:`): nothing here
@@ -103,13 +112,15 @@ export class CommandBar {
       const sel = home ? [] : pane.selectedPaths
       // (inside an archive nothing is written, and nothing there is a folder a program can be opened in)
       const ro = pane.inArchive
+      // (the recycle bin page selects its items as a folder does)
+      const noPick = home && !pane.isTrash
       return [
         // the bar's own buttons that did not fit (fit()), in the bar's order
         ...this.overflowItems(),
         ...(this.overflowed.length ? [{ separator: true }] : []),
-        { label: t('すべて選択'), icon: G.selectAll, shortcut: keyLabel('selectAll', 'Ctrl+A'), disabled: home, action: () => pane.selectAll() },
-        { label: t('選択の解除'), icon: G.clear, shortcut: keyLabel('deselect', 'Ctrl+Shift+A'), disabled: home, action: () => pane.deselectAll() },
-        { label: t('選択の切り替え'), icon: G.invert, shortcut: keyLabel('invert', 'Ctrl+I'), disabled: home, action: () => pane.invertSelection() },
+        { label: t('すべて選択'), icon: G.selectAll, shortcut: keyLabel('selectAll', 'Ctrl+A'), disabled: noPick, action: () => pane.selectAll() },
+        { label: t('選択の解除'), icon: G.clear, shortcut: keyLabel('deselect', 'Ctrl+Shift+A'), disabled: noPick, action: () => pane.deselectAll() },
+        { label: t('選択の切り替え'), icon: G.invert, shortcut: keyLabel('invert', 'Ctrl+I'), disabled: noPick, action: () => pane.invertSelection() },
         { label: t('パターンで選択…'), icon: G.selectAll, shortcut: keyLabel('selectPattern', ''), disabled: home, action: () => void pane.selectByPattern() },
         { separator: true },
         { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), disabled: home, action: () => pane.copyPaths(sel.join('\r\n') || pane.tab.path) },
@@ -195,7 +206,7 @@ export class CommandBar {
     this.overflowed = []
     if (fits()) return
     root.classList.add('compact')
-    for (const id of ['compare', 'toOtherMove', 'toOtherCopy', 'view', 'sort', 'delete', 'rename', 'paste', 'copy', 'cut', 'new']) {
+    for (const id of ['compare', 'toOtherMove', 'toOtherCopy', 'binRestore', 'binEmpty', 'view', 'sort', 'delete', 'rename', 'paste', 'copy', 'cut', 'new']) {
       if (fits()) break
       const b = this.btns.get(id)
       if (!b || b.hidden) continue
@@ -282,10 +293,22 @@ export class CommandBar {
     return b
   }
 
+  /** 元の場所に戻す on the recycle bin page: the items selected, or with none selected every item (Explorer's two) — short
+   *  in the bar, said whole in its tooltip */
+  private binRestoreLabel(): string {
+    const p = this.host.active()
+    return p.isTrash && p.trash.pickedCount ? t('元の場所に戻す') : t('すべて元の場所に戻す')
+  }
+  private binRestoreTitle(): string {
+    const p = this.host.active()
+    return p.isTrash && p.trash.pickedCount ? t('選んだ項目を元の場所に戻す') : t('すべての項目を元の場所に戻す')
+  }
+
   /** Enable what makes sense for the active pane's current state. */
   update(): void {
     const pane = this.host.active()
     const home = pane.isPage
+    const bin = pane.isTrash
     const sel = home ? 0 : pane.selectedPaths.length
     // inside an archive (shown read-only) only what reads: copy, and taking items to the other side
     const ro = pane.inArchive
@@ -298,12 +321,25 @@ export class CommandBar {
     set('copy', sel > 0)
     set('paste', !home && !ro && canPaste()) // (on only with something to paste, as in Explorer)
     set('rename', sel > 0 && !ro)
-    set('delete', sel > 0 && !ro)
-    set('sort', !home)
+    // (the recycle bin page: 削除 is out of the bin for good, for the items selected there)
+    set('delete', bin ? pane.trash.pickedCount > 0 : sel > 0 && !ro)
+    set('sort', !home || bin)
     set('view', !home)
     set('toOtherCopy', sel > 0)
     set('toOtherMove', sel > 0 && !ro)
-    for (const el of this.dual) el.hidden = !this.host.otherVisible()
+    for (const el of this.trashBtns) el.hidden = !bin
+    if (bin) {
+      const restore = this.btns.get('binRestore')!
+      const label = this.binRestoreLabel()
+      const span = restore.querySelector('span')
+      if (span && span.textContent !== label) span.textContent = label
+      restore.title = this.binRestoreTitle()
+      restore.disabled = !pane.trash.count
+      this.btns.get('binEmpty')!.disabled = !pane.trash.canEmpty
+    }
+    // (the two-pane buttons act on a folder's items: on the recycle bin page they make room for its own two, which in an
+    // icons-only bar stood next to 削除 as a second bin)
+    for (const el of this.dual) el.hidden = !this.host.otherVisible() || bin
     // (設定 → 機能 can switch フォルダーの比較 off)
     const cmp = this.btns.get('compare')
     if (cmp) {

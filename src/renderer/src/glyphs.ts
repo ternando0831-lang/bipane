@@ -44,6 +44,8 @@ export const G = {
   hash: 'M6 2 5 14M11 2l-1 12M2.5 5.5h11M2 10.5h11',
   /** パターンで選択: an asterisk */
   pattern: 'M8 3v10M3.7 5.5l8.6 5M3.7 10.5l8.6-5',
+  /** ごみ箱を空にする: the bin with a cross in it (削除's bin has two lines: side by side in the bar they looked alike) */
+  binEmpty: 'M2.5 4h11M6 4V2h4v2M4 4l.8 10.5h6.4L12 4M6.4 7.4l3.2 3.2M9.6 7.4l-3.2 3.2',
   /** このフォルダーで削除した項目: the bin with an arrow coming out */
   binRestore: 'M2.5 4h11M6 4V2h4v2M4 4l.8 10.5h6.4L12 4M8 12.5V7.5M6.2 9.3 8 7.5l1.8 1.8',
   /** a tag: カラーラベル */
