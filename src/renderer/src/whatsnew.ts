@@ -17,6 +17,12 @@ interface Notes {
 /** What each version brought, newest first. */
 const NOTES: Notes[] = [
   {
+    version: '0.16.2',
+    items: () => [
+      t('更新を、いま起動している Bipane に入れるようにしました。2 か所にインストールされていると、更新が別の方に入り、起動する方が古い版のままになることがありました')
+    ]
+  },
+  {
     version: '0.16.1',
     items: () => [
       t('ごみ箱のページを、ほかのフォルダーと同じ詳細表示の見た目にしました（列・選択・検索欄・ステータスバー）'),

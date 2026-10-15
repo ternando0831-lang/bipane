@@ -1,6 +1,7 @@
 // English for 0.16's recycle bin page (2026-10-12): the page in a tab (its list, 元の場所に戻す, 完全に削除, ごみ箱を空にする),
 // its place in the navigation pane and the palette, the main process's word when the helper is not there for it, and
-// what's new in 0.16.0; 0.16.1 drew the page as a folder (its columns, the command bar's two buttons) and said so.
+// what's new in 0.16.0; 0.16.1 drew the page as a folder (its columns, the command bar's two buttons) and said so;
+// 0.16.2 said that updates go into the copy that runs.
 import type { Phrase } from '../../i18n'
 import { plural } from '../../plural'
 
@@ -49,5 +50,9 @@ export const v016: Record<string, Phrase> = {
   'ごみ箱のページを、ほかのフォルダーと同じ詳細表示の見た目にしました（列・選択・検索欄・ステータスバー）':
     'The Recycle Bin page now looks like any folder in Details view (its columns, selection, search box and status bar)',
   'ごみ箱の操作はコマンドバーと右クリックに移りました: ごみ箱を空にする・元の場所に戻す（何も選んでいなければすべて）':
-    'Its actions are in the command bar and the right-click menu: Empty Recycle Bin, and Put Back (everything when nothing is selected)'
+    'Its actions are in the command bar and the right-click menu: Empty Recycle Bin, and Put Back (everything when nothing is selected)',
+
+  // ---- what's new in 0.16.2 ----
+  '更新を、いま起動している Bipane に入れるようにしました。2 か所にインストールされていると、更新が別の方に入り、起動する方が古い版のままになることがありました':
+    'Updates now go into the copy of Bipane you are running. With Bipane installed in two folders, an update could go into the other one, and the copy you start stayed on its old version'
 }
