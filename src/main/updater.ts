@@ -58,6 +58,11 @@ async function loadOnce(): Promise<Updater | null> {
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
   autoUpdater.disableWebInstaller = true // the full installer is published, never the web one
+  // a quit with an update downloaded runs the installer (autoInstallOnAppQuit, on the app's 'quit'): it is told where
+  // this copy is first (will-quit comes before quit)
+  app.on('will-quit', () => {
+    if (state.status === 'ready') pointInstallerHere()
+  })
   autoUpdater.on('checking-for-update', () => set({ status: 'checking' }))
   autoUpdater.on('update-not-available', () => set({ status: 'latest' }))
   autoUpdater.on('update-available', (i) => set({ status: 'downloading', version: i.version, percent: 0 }))
@@ -108,5 +113,23 @@ export async function checkForUpdates(): Promise<UpdateState> {
 
 export function installUpdate(): void {
   // silently (no installer pages: the NSIS installer is the assisted kind) and start the new version afterwards
-  if (updater && state.status === 'ready') updater.quitAndInstall(true, true)
+  if (updater && state.status === 'ready') {
+    pointInstallerHere()
+    updater.quitAndInstall(true, true)
+  }
+}
+
+/**
+ * The installer puts the new version where the registry says (HKCU\Software\<GUID>), or in Programs\Bipane when that
+ * is gone — and it was gone after an update cut off by a restart, as it seemed (2026-09-26), and again when 0.16.0
+ * came. A copy updated from Explore Me lives in Programs\Explore Me: 0.16.0 went into a second copy in Programs\Bipane,
+ * each later update into whichever folder was registered last, and the copy the taskbar or the Dock started stayed on
+ * its version (2026-10-15). So the installer is told this copy's folder (build/installer.nsh, customInit), through its
+ * environment.
+ * Not electron-updater's own installDirectory (/D=): the update lands here with it too, but the old version taken out
+ * is still the registered copy's — the other copy was deleted and its shortcut led nowhere (tried 2026-10-15).
+ * Set only just before the installer starts, not for the programs this app starts meanwhile.
+ */
+function pointInstallerHere(): void {
+  process.env.EXPLOREME_UPDATE_DIR = path.dirname(process.execPath)
 }

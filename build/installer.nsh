@@ -202,11 +202,54 @@
   SetRegView lastused
 !macroend
 
+; ---- update: into the copy that is running ----
+; An update (electron-updater runs this with --updated) goes where the registry says (HKCU\Software\<GUID>
+; InstallLocation), or into %LOCALAPPDATA%\Programs\${APP_FILENAME} when that is gone. It was gone after an update cut
+; off by a restart, as it seemed (2026-09-26), and again when 0.16.0 came; a copy updated from Explore Me lives in
+; Programs\Explore Me: 0.16.0 went into a second copy in Programs\Bipane, and each later update into whichever folder
+; was registered last, while the taskbar or the Dock started the other copy, which stayed on its version (2026-10-15).
+; The app says where it runs (src/main/updater.ts, EXPLOREME_UPDATE_DIR, only just before it starts this): the update
+; goes there, and the registration is pointed at that copy first, so that the old version taken out is this copy's
+; (its own uninstaller, on its own folder) and its shortcuts are kept as on any update. Another copy is not touched.
+!macro customInit
+  ${If} ${isUpdated}
+  ${AndIf} $installMode == "CurrentUser"
+    Push $0
+    Push $1
+    ReadEnvStr $0 EXPLOREME_UPDATE_DIR
+    ${If} $0 != ""
+    ${AndIf} ${FileExists} "$0\${APP_EXECUTABLE_FILENAME}"
+      StrCpy $INSTDIR $0
+      ReadRegStr $1 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+      ${If} $1 != $INSTDIR
+        WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "$INSTDIR"
+        ; (gone with the rest: an update keeps the shortcuts, as it would have)
+        ReadRegStr $1 HKCU "${INSTALL_REGISTRY_KEY}" KeepShortcuts
+        ${If} $1 == ""
+          WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" KeepShortcuts "true"
+        ${EndIf}
+        ${If} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
+          WriteRegStr HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString '"$INSTDIR\${UNINSTALL_FILENAME}" /currentuser'
+        ${Else}
+          ; no uninstaller there: the new files go over the old ones, and the other copy's uninstaller is not run
+          DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    Pop $1
+    Pop $0
+  ${EndIf}
+!macroend
+
 !macro customInstall
   ; (on every install, not only an update's: the old exe of this folder is gone either way)
   !insertmacro exploreMeRepointAll
   ; SHCNE_ASSOCCHANGED: Explorer drops its cached verbs
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  ; what starts afterwards ("restart to update", the finish page's checkbox) is the copy just installed: the template
+  ; starts the start menu's shortcut, which can be another copy's (2026-10-13: the update went into Programs\Explore Me
+  ; while the shortcut was Programs\Bipane's, still on the old version)
+  StrCpy $launchLink "$appExe"
 !macroend
 
 !macro customUnInstall
