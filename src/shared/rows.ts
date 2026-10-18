@@ -65,9 +65,27 @@ export function entriesOf(prefix: string, rows: Row[]): Entry[] {
   return out
 }
 
-/** The extensions of the rows as the entries will have them ('' = a folder): what Explorer's type names are asked for. */
+/** The folders' key among Explorer's type names (`DirListing.types`, the helper's `typeNames`): no extension can be
+ *  this, as no name holds a '/'. The folders were '' — the key of a file without an extension too, which then showed
+ *  「ファイル フォルダー」 (0.13; 0.14 put the app's own 「ファイル」 there, not Windows' name for it). */
+export const FOLDER_TYPE = '/'
+
+/** A name's extension as Windows takes it (shlwapi PathFindExtension), in lower case: from the last dot, one that
+ *  starts the name too — ".env" is an 「ENV ファイル」 in Explorer, where extOf (path.extname) has none — and none when a
+ *  space comes after that dot ("a.b c", measured 2026-10-18). What the type name goes by; `Entry.ext` stays extOf's. */
+export function windowsExt(name: string): string {
+  const i = name.lastIndexOf('.')
+  return i < 0 || name.indexOf(' ', i) >= 0 ? '' : name.slice(i).toLowerCase()
+}
+
+/** The key of an item's type name: the extension Windows sees in its name ('' = none), or FOLDER_TYPE. */
+export function typeKey(isDir: boolean, name: string): string {
+  return isDir ? FOLDER_TYPE : windowsExt(name)
+}
+
+/** The type-name keys of the rows' items (typeKey): what Explorer's type names are asked for. */
 export function extsOf(rows: Row[]): Set<string> {
   const out = new Set<string>()
-  for (const r of rows) out.add(r[1] & A_DIRECTORY ? '' : extOf(r[0]).toLowerCase())
+  for (const r of rows) out.add(typeKey((r[1] & A_DIRECTORY) !== 0, r[0]))
   return out
 }

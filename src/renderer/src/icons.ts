@@ -1,4 +1,5 @@
 import type { Entry, IconMode } from '@shared/types'
+import { windowsExt } from '@shared/rows'
 import { api } from './api'
 
 /** Files whose icon belongs to the file itself rather than to its type. */
@@ -17,7 +18,7 @@ function modeFor(e: Entry): IconMode {
   // inside an archive there is no file to ask: an .exe gets the icon of its kind
   if (e.virt) return e.isDir ? 'dir' : 'ext'
   if (e.isDir) return /^[A-Za-z]:\\?$/.test(e.path) || e.attr & (A_READONLY | A_SYSTEM) ? 'file' : 'dir'
-  return PER_FILE.has(e.ext) ? 'file' : 'ext'
+  return PER_FILE.has(windowsExt(e.name)) ? 'file' : 'ext'
 }
 
 /** Device pixels for a CSS size, so icons are drawn from a bitmap of the right resolution (125% → 20px). */
@@ -28,7 +29,9 @@ function devicePx(css: number): number {
 function keyFor(e: Entry, px: number, mode: IconMode): string {
   if (mode === 'dir') return `${px}:dir`
   if (mode === 'file') return `${px}:f:${e.path.toLowerCase()}`
-  return `${px}:x:${e.ext}`
+  // by the extension Windows sees, as the helper asks it by the file's own name: by `ext` (path.extname), a file named
+  // ".txt" (a text file's icon) and "x" (the plain one) shared a key, and the first one asked gave both its icon
+  return `${px}:x:${windowsExt(e.name)}`
 }
 
 /** Returns a cached data URL synchronously, or null and calls `onReady` once it has been fetched. */

@@ -167,13 +167,14 @@ namespace ShellHost {
 
     /// <summary>
     /// Explorer's type names ("テキスト ドキュメント", "PNG ファイル") per extension, looked up by attributes only
-    /// (no disk access). The key "" is the folder type ("ファイル フォルダー").
+    /// (no disk access). The key "" is a file without an extension ("ファイル"), "/" the folder type ("ファイル フォルダー",
+    /// @shared/rows FOLDER_TYPE): folders were "" once, and a file without an extension showed the folders' name.
     /// </summary>
     public static string TypeNames(List<string> exts) {
       var items = new List<string>();
       foreach (var ext in exts) {
         var fi = new SHFILEINFO();
-        bool dir = ext.Length == 0;
+        bool dir = ext == "/";
         IntPtr ok = Win.SHGetFileInfoW(dir ? "folder" : "x" + ext, dir ? Win.FILE_ATTRIBUTE_DIRECTORY : Win.FILE_ATTRIBUTE_NORMAL, ref fi,
           (uint)Marshal.SizeOf(fi), 0x400 /*TYPENAME*/ | 0x10 /*USEFILEATTRIBUTES*/);
         if (ok != IntPtr.Zero && !string.IsNullOrEmpty(fi.szTypeName)) items.Add(J.Q(ext) + ":" + J.Q(fi.szTypeName));

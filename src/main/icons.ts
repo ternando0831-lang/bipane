@@ -1,6 +1,7 @@
 import { app } from 'electron'
 import type { IconRequest, ThumbRequest, ThumbResult } from '@shared/types'
 import * as host from './shellhost'
+import { windowsExt } from '@shared/rows'
 
 /** In-flight / finished icon lookups by the renderer's own key (type, size, and the path for per-item icons). */
 const cache = new Map<string, Promise<string>>()
@@ -8,9 +9,9 @@ const cache = new Map<string, Promise<string>>()
 function keyFor(r: IconRequest): string {
   if (r.mode === 'dir') return `${r.px}:dir`
   if (r.mode === 'file') return `${r.px}:f:${r.path.toLowerCase()}`
-  const dot = r.path.lastIndexOf('.')
+  // the extension Windows sees in the name, as the helper asks it (the page's key is the same: renderer icons.ts)
   const slash = Math.max(r.path.lastIndexOf('\\'), r.path.lastIndexOf('/'))
-  return `${r.px}:x:${dot > slash ? r.path.slice(dot).toLowerCase() : ''}`
+  return `${r.px}:x:${windowsExt(r.path.slice(slash + 1))}`
 }
 
 async function fetchIcon(r: IconRequest): Promise<string> {

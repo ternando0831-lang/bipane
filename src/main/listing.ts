@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process'
 import type { CloudState, DirListing, DriveInfo, Entry, FolderPeek, QuickPlace, RecentFile } from '@shared/types'
 import { t } from '@shared/i18n'
 import * as host from './shellhost'
-import { cloudState, extsOf, type Row } from '@shared/rows'
+import { cloudState, extsOf, typeKey, type Row } from '@shared/rows'
 import { entriesFromRows, joinPrefix, peekEntries, peekRows } from './rows'
 import { POWERSHELL, system32 } from './winpaths'
 
@@ -127,11 +127,11 @@ export function entryFromRow(full: string, attr: number, size: number, mtime: nu
   return e
 }
 
-/** Type names already asked for (per extension, '' = folder); they never change while the app runs. */
+/** Type names already asked for (per key: @shared/rows typeKey); they never change while the app runs. */
 const typeNameCache = new Map<string, string>()
 
 export function typeNamesFor(entries: Entry[]): Promise<Record<string, string>> {
-  return typeNamesForExts(new Set<string>(entries.map((e) => (e.isDir ? '' : e.ext))))
+  return typeNamesForExts(new Set<string>(entries.map((e) => typeKey(e.isDir, e.name))))
 }
 
 async function typeNamesForExts(exts: Set<string>): Promise<Record<string, string>> {

@@ -1,6 +1,7 @@
 import type { Entry } from '@shared/types'
 import { intlLocale, t } from '@shared/i18n'
 import { TRASH_PATH } from '@shared/trash'
+import { typeKey } from '@shared/rows'
 
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -62,20 +63,23 @@ export function formatDate(ms: number): string {
   return getDateFmt().format(d).replace(', ', ' ')
 }
 
-/** Explorer's type names by extension ('' = folder), filled from each listing (`DirListing.types`). */
+/** Explorer's type names by @shared/rows typeKey (the extension Windows sees in the name, '' = none; FOLDER_TYPE),
+ *  filled from each listing (`DirListing.types`). */
 const typeNames = new Map<string, string>()
 export function rememberTypeNames(types: Record<string, string> | undefined): void {
   if (types) for (const [k, v] of Object.entries(types)) typeNames.set(k, v)
 }
 
 export function typeLabel(e: Entry): string {
-  if (e.isDir) return e.isLink ? t('リンク') : (typeNames.get('') ?? t('ファイル フォルダー'))
-  // a file without an extension is 「ファイル」, as in Explorer: '' is the folders' key — such a file came out as
-  // 「ファイル フォルダー」 (B1, found in the 2026-10-07 audit)
-  if (!e.ext) return t('ファイル')
-  const known = typeNames.get(e.ext)
+  if (e.isDir && e.isLink) return t('リンク')
+  const key = typeKey(e.isDir, e.name)
+  const known = typeNames.get(key)
   if (known) return known
-  return t('{ext} ファイル', { ext: e.ext.slice(1).toUpperCase() })
+  if (e.isDir) return t('ファイル フォルダー')
+  // Windows not asked (no helper): a file without an extension is Explorer's 「ファイル」, and so is one whose name
+  // ends in a dot ("x.": no extension for Windows either — not " ファイル")
+  if (key.length <= 1) return t('ファイル')
+  return t('{ext} ファイル', { ext: key.slice(1).toUpperCase() })
 }
 
 const collator = new Intl.Collator(['ja', 'en'], { numeric: true, sensitivity: 'base' })
@@ -97,7 +101,8 @@ export function sortEntries(entries: Entry[], key: SortKey, asc: boolean, folder
   // were apart, .jpg and .jpeg, .htm and .html too); one name per kind of item, worked out once
   const types = new Map<string, string>()
   const typeOf = (e: Entry): string => {
-    const k = (e.isDir ? (e.isLink ? 'l' : 'd') : 'f') + e.ext
+    // (by the type's key, not `ext`: .env and x share an `ext` and are two types)
+    const k = (e.isDir ? (e.isLink ? 'l' : 'd') : 'f') + typeKey(e.isDir, e.name)
     let v = types.get(k)
     if (v === undefined) types.set(k, (v = typeLabel(e)))
     return v

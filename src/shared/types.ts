@@ -100,7 +100,8 @@ export interface DirListing {
   error?: string
   /** the error was a refusal (no permission, sign-in needed), not a missing folder */
   denied?: boolean
-  /** Explorer's type names for the extensions in this listing (key '' = folder), when known */
+  /** Explorer's type names for the items in this listing, by @shared/rows typeKey (the extension Windows sees in the
+   *  name, '' = none; FOLDER_TYPE = folder), when known */
   types?: Record<string, string>
   /** the listing is of a folder inside an archive: the archive file, and the folder's path in it ('' = its top) */
   archive?: { file: string; inner: string }

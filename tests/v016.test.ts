@@ -1,10 +1,12 @@
 import './setup-dom'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { TrashItem } from '@shared/types'
+import type { Entry, TrashItem } from '@shared/types'
 import { setLang, t } from '@shared/i18n'
 import { isRecycleBinName, mergeTrash, TRASH_PATH, trashTotals } from '@shared/trash'
-import { baseName, breadcrumbs, isHomePath, isPagePath, isTrashPath, parentOf, pathMapper } from '../src/renderer/src/format'
+import { entriesOf, extsOf, type Row } from '@shared/rows'
+import { iconFor } from '../src/renderer/src/icons'
+import { baseName, breadcrumbs, isHomePath, isPagePath, isTrashPath, parentOf, pathMapper, rememberTypeNames, sortEntries, typeLabel } from '../src/renderer/src/format'
 
 const item = (path: string, deleted: number, size = 10): TrashItem => ({ path, deleted, size, isDir: false })
 
@@ -67,4 +69,101 @@ test('trash: is a page, not a folder: its name, one crumb, no parent', () => {
   assert.equal(baseName(TRASH_PATH), t('ごみ箱'))
   assert.equal(baseName(TRASH_PATH), 'Recycle Bin')
   setLang('ja')
+})
+
+// ---- 種類: a file without an extension by Windows' own name (0.13 showed the folders' 「ファイル フォルダー」) ----
+test('種類: a file without an extension is asked of Windows apart from the folders, and shown by that name', () => {
+  // the app in English on a Japanese Windows: the column is in Windows' language throughout, as Explorer's is
+  setLang('en')
+  const rows: Row[] = [
+    ['sub', 0x10, 0, 1, 1, 0],
+    ['x', 0x20, 5, 1, 1, 0],
+    ['x.', 0x20, 5, 1, 1, 0],
+    ['a.TXT', 0x20, 1, 1, 1, 0]
+  ]
+  // what the helper answers (Listing.TypeNames): a key that is an extension ('' = none) names a file "x" + it, the
+  // other key the folders (measured with SHGetFileInfo: "x" and "x." are both 「ファイル」)
+  const windows: Record<string, string> = { x: 'ファイル', 'x.': 'ファイル', 'x.txt': 'テキスト ドキュメント' }
+  const keys = [...extsOf(rows)]
+  assert.equal(keys.length, 4) // the folder and the file without an extension are two questions, not one
+  const types: Record<string, string> = {}
+  for (const k of keys) types[k] = k === '' || k.startsWith('.') ? windows['x' + k] : 'ファイル フォルダー'
+  rememberTypeNames(types)
+  const [sub, x, xDot, txt] = entriesOf('C:\\t\\', rows)
+  assert.equal(typeLabel(sub), 'ファイル フォルダー')
+  assert.equal(typeLabel(x), 'ファイル') // Windows' name, not the app's own "File"
+  assert.equal(typeLabel(xDot), 'ファイル')
+  assert.equal(typeLabel(txt), 'テキスト ドキュメント')
+  setLang('ja')
+})
+
+// ---- 種類: the extension as Windows takes it (a name that starts with a dot is an extension to Explorer) ----
+test('種類: a leading dot starts an extension (.env is 「ENV ファイル」), a space after the dot ends it (a.b c)', () => {
+  setLang('ja')
+  const rows: Row[] = [
+    ['.env', 0x20, 1, 1, 1, 0],
+    ['.gitignore', 0x20, 1, 1, 1, 0],
+    ['x', 0x20, 1, 1, 1, 0],
+    ['a.b c', 0x20, 1, 1, 1, 0],
+    ['x.ZZQQ', 0x20, 1, 1, 1, 0],
+    ['.a.b', 0x20, 1, 1, 1, 0],
+    ['a.txt', 0x20, 1, 1, 1, 0]
+  ]
+  // Windows' answers for "x" + the key (SHGetFileInfo, measured 2026-10-18; this PC registers .gitignore with a bare
+  // ProgID, and Explorer's own column says "txtfile" too)
+  const windows: Record<string, string> = {
+    x: 'ファイル',
+    'x.env': 'ENV ファイル',
+    'x.gitignore': 'txtfile',
+    'x.zzqq': 'ZZQQ ファイル',
+    'x.b': 'B ファイル',
+    'x.txt': 'テキスト ドキュメント'
+  }
+  const keys = [...extsOf(rows)].sort()
+  assert.deepEqual(keys, ['', '.b', '.env', '.gitignore', '.txt', '.zzqq'])
+  const types: Record<string, string> = {}
+  for (const k of keys) types[k] = windows['x' + k]
+  rememberTypeNames(types)
+  const [env, git, x, abc, zz, ab, txt] = entriesOf('C:\\t\\', rows)
+  assert.deepEqual([env, git, x, abc, zz, ab, txt].map(typeLabel), ['ENV ファイル', 'txtfile', 'ファイル', 'ファイル', 'ZZQQ ファイル', 'B ファイル', 'テキスト ドキュメント'])
+  // the entries' own extension stays path.extname's (icons, the filter's ext:, the previews go by it)
+  assert.deepEqual([env.ext, abc.ext], ['', '.b c'])
+  // sorted by 種類 by those names: .env and x are two types, not one (in an order the names alone would not give)
+  assert.deepEqual(sortEntries([x, txt, env], 'ext', true).map((e) => e.name), ['.env', 'a.txt', 'x'])
+  // Windows not asked (no helper): Explorer's way of saying an unknown one
+  assert.equal(typeLabel(entriesOf('C:\\t\\', [['.qqzz', 0x20, 1, 1, 1, 0]])[0]), 'QQZZ ファイル')
+})
+
+// ---- the icon of a type: remembered by the extension Windows sees, as the helper asks for it ----
+test('icons: a file named ".txt" has a text file\'s icon, and "x" keeps its own (they shared one key)', async () => {
+  // the helper asks Windows by the file's own name (Thumbs.cs IconJson: SHGetFileInfo of the name), so ".txt" is a
+  // text file's icon there and "x" the plain one (measured 2026-10-18: .txt = a.txt's, .bat = a.bat's, x = .env's)
+  const asked: string[] = []
+  const w = (globalThis as unknown as { window: { explore: Record<string, unknown> } }).window
+  w.explore.icon = {
+    get: async ({ path }: { path: string }) => {
+      const name = path.slice(path.lastIndexOf('\\') + 1)
+      asked.push(name)
+      return name.endsWith('.txt') ? 'text' : name.endsWith('.bat') ? 'bat' : 'plain'
+    }
+  }
+  const iconOf = (e: Entry): Promise<string> =>
+    new Promise((done) => {
+      const hit = iconFor(e, 16, done)
+      if (hit !== null) done(hit)
+    })
+  const [dotTxt, x, dotBat, aTxt, abc] = entriesOf('C:\\t\\', [
+    ['.txt', 0x20, 1, 1, 1, 0],
+    ['x', 0x20, 1, 1, 1, 0],
+    ['.bat', 0x20, 1, 1, 1, 0],
+    ['a.txt', 0x20, 1, 1, 1, 0],
+    ['a.b c', 0x20, 1, 1, 1, 0]
+  ])
+  assert.equal(await iconOf(dotTxt), 'text')
+  assert.equal(await iconOf(x), 'plain') // (it was given .txt's icon: both were remembered under '')
+  assert.equal(await iconOf(dotBat), 'bat')
+  // one type, one question: a.txt is .txt's type, "a.b c" has no extension for Windows (x's)
+  assert.equal(await iconOf(aTxt), 'text')
+  assert.equal(await iconOf(abc), 'plain')
+  assert.deepEqual(asked, ['.txt', 'x', '.bat'])
 })

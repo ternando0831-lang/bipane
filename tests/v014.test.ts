@@ -5,6 +5,7 @@ import type { Entry } from '@shared/types'
 import { clampTuning, DEFAULT_TUNING, mainTuning, sanitizeMainTuning, sanitizeSkipDirs, sanitizeTuning, TUNING } from '@shared/tuning'
 import { setTimeSlack, timeOrder } from '@shared/compare'
 import { sanitizePrefs } from '../src/renderer/src/prefs'
+import { FOLDER_TYPE } from '@shared/rows'
 import { formatDuration, rememberTypeNames, sortEntries, typeLabel } from '../src/renderer/src/format'
 import { folderArg, jumpCategories, sanitizeJumpPlaces } from '../src/main/jumpitems'
 import { groupsOf } from '../src/main/dupegroups'
@@ -84,8 +85,10 @@ test('prefs: 0.14 fields — the background behind the whole window by default, 
 
 // ---- B1: a file without an extension ----
 test('B1: a file without an extension is 「ファイル」, not the folders\' type name', () => {
-  rememberTypeNames({ '': 'ファイル フォルダー', '.txt': 'テキスト ドキュメント' })
+  // (Windows' name for it not known here — no '' key: Explorer's word)
+  rememberTypeNames({ [FOLDER_TYPE]: 'ファイル フォルダー', '.txt': 'テキスト ドキュメント' })
   assert.equal(typeLabel(entry('x')), 'ファイル')
+  assert.equal(typeLabel(entry('x.')), 'ファイル') // (not " ファイル")
   assert.equal(typeLabel(entry('a.txt')), 'テキスト ドキュメント')
   assert.equal(typeLabel(entry('dir', { isDir: true })), 'ファイル フォルダー')
 })

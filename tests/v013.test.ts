@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import type { DirListing, Entry, ThumbRequest, ThumbResult } from '@shared/types'
-import { extOf, extsOf } from '@shared/rows'
+import { extOf, extsOf, FOLDER_TYPE } from '@shared/rows'
 import { entriesFromRows, joinPrefix, peekEntries, peekRows, type Row } from '../src/main/rows'
 import { listFolder } from '../src/renderer/src/listfolder'
 import { isHeld } from '../src/renderer/src/held'
@@ -59,8 +59,8 @@ test('a listing sent as rows becomes the same entries in the page; one sent with
   const asEntries: DirListing = { path: dir, entries: entriesFromRows(dir, rows) }
   w.explore.fs = { list: async () => asEntries }
   assert.equal((await listFolder(dir)).entries, asEntries.entries)
-  // the type names asked for are those of the entries' extensions
-  assert.deepEqual([...extsOf(rows)].sort(), ['', '.jpg'])
+  // the type names asked for are those of the extensions Windows sees (.hidden is one, as in Explorer), the folders' apart
+  assert.deepEqual([...extsOf(rows)].sort(), ['.hidden', '.jpg', FOLDER_TYPE].sort())
 })
 
 // ---- a key held down: once, whether its repeats say so or come as fresh presses ----
