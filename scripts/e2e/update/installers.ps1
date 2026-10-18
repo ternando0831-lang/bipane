@@ -158,5 +158,48 @@ if (Want 'T6') {
   Start-Sleep -Milliseconds 500; $a = Snap; Show $b $a
 }
 
+# the state seen on 2026-09-26: one copy, its files whole, both keys gone (an update cut off between the old
+# uninstaller removing them and the new installer writing them again), so not in Settings > Apps
+function LostOne {
+  Reset
+  [void](Run $V1 "/S /currentuser /D=$One" $null)
+  Start-Sleep -Milliseconds 300
+  foreach ($k in @($KeyI, $KeyU)) { Remove-Item $k -Recurse -Force }
+}
+
+if (Want 'T7') {
+  "T7 one copy, the registration lost, One running: the next update writes the keys again in full, and the entry"
+  "   Settings > Apps shows uninstalls that copy"
+  LostOne; $b = Snap
+  $code = Run $V2 '--updated /S' $One; $a = Snap; Show $b $a; "  exit $code"
+  $name = RegVal $KeyU 'DisplayName'; $quiet = RegVal $KeyU 'QuietUninstallString'
+  "          name=$name quiet=$quiet"
+  Check 'One got 1.0.2' ($a.One -eq '1.0.2') $a.One
+  Check 'nothing in Programs' ($a.Def -eq '-') $a.Def
+  Check 'registration points at One' ($a.InstallLocation -eq $One) $a.InstallLocation
+  Check 'listed again (DisplayName)' ($name -like 'BipaneTest*') $name
+  Check 'listed with the new version' ($a.DisplayVersion -eq '1.0.2') $a.DisplayVersion
+  Check 'the uninstaller registered is One''s' ($a.UninstallString -like "*Copy One\Uninstall BipaneTest.exe*") $a.UninstallString
+  Check 'shortcut not rewritten' ($a.LinkWritten -eq $b.LinkWritten) "$($b.LinkWritten) -> $($a.LinkWritten)"
+  # what Settings > Apps runs (its quiet form): the copy and the keys go
+  if ($quiet -match '^"([^"]+)"\s*(.*)$') {
+    [void](Run $Matches[1] $Matches[2] $null)
+    for ($i = 0; $i -lt 40 -and (Test-Path -LiteralPath $One); $i++) { Start-Sleep -Milliseconds 250 }
+  }
+  $u = Snap
+  "  uninstalled: One=$($u.One) registered=$($u.InstallLocation) uninstall=$($u.UninstallString) shortcut=$($u.Link)"
+  Check 'its uninstall removes One' ($u.One -eq '-') $u.One
+  Check 'its uninstall removes the keys' ((-not (Test-Path $KeyI)) -and (-not (Test-Path $KeyU))) "$($u.InstallLocation) $($u.UninstallString)"
+  Check 'its uninstall removes the shortcut' ($u.Link -eq '-') $u.Link
+}
+
+if (Want 'T7old') {
+  "T7old T7 without the change (expected to FAIL: a second copy in Programs, One stays on 1.0.1)"
+  LostOne; $b = Snap
+  $code = Run $V2old '--updated /S' $One; $a = Snap; Show $b $a; "  exit $code"
+  Check 'One got 1.0.2' ($a.One -eq '1.0.2') $a.One
+  Check 'nothing in Programs' ($a.Def -eq '-') $a.Def
+}
+
 Reset
 "fails: $script:fails"

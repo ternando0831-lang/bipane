@@ -56,6 +56,10 @@ async function loadOnce(): Promise<Updater | null> {
     debug: () => undefined
   }
   autoUpdater.autoDownload = true
+  // (not when Windows signs out, restarts or shuts down: electron-updater installs on the app's 'quit', which Electron
+  // does not emit then, as its documentation says; WM_QUERYENDSESSION / WM_ENDSESSION sent to the window installed
+  // nothing, scripts/e2e/update/app.mjs E3, 2026-10-15. So no guard for a session end: the update seen cut off by a
+  // restart, on 2026-10-13, had started on an ordinary quit just before)
   autoUpdater.autoInstallOnAppQuit = true
   autoUpdater.disableWebInstaller = true // the full installer is published, never the web one
   // a quit with an update downloaded runs the installer (autoInstallOnAppQuit, on the app's 'quit'): it is told where
@@ -125,7 +129,8 @@ export function installUpdate(): void {
  * came. A copy updated from Explore Me lives in Programs\Explore Me: 0.16.0 went into a second copy in Programs\Bipane,
  * each later update into whichever folder was registered last, and the copy the taskbar or the Dock started stayed on
  * its version (2026-10-15). So the installer is told this copy's folder (build/installer.nsh, customInit), through its
- * environment.
+ * environment. A copy whose keys are gone, and so missing from Settings > Apps, gets them back in full from its next
+ * update, and the entry uninstalls it (scripts/e2e/update/installers.ps1 T7).
  * Not electron-updater's own installDirectory (/D=): the update lands here with it too, but the old version taken out
  * is still the registered copy's — the other copy was deleted and its shortcut led nowhere (tried 2026-10-15).
  * Set only just before the installer starts, not for the programs this app starts meanwhile.
