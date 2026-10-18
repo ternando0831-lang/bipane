@@ -98,14 +98,21 @@ export function formatDuration(ms: number): string {
 export function sortEntries(entries: Entry[], key: SortKey, asc: boolean, foldersFirst = true): Entry[] {
   const dir = asc ? 1 : -1
   // 種類 by the type's name as the column shows it, then the extension (.txt and .log — both テキスト ドキュメント —
-  // were apart, .jpg and .jpeg, .htm and .html too); one name per kind of item, worked out once
+  // were apart, .jpg and .jpeg, .htm and .html too); one name per kind of item, worked out once. The extension is the
+  // one Windows sees (typeKey), not `ext`: .env and x share an `ext` and are two types, a file named ".txt" is with
+  // a.txt (xreview 2026-10-18). Per item once, not per comparison (100,000 items: 0.8 s against 0.6 s, measured)
   const types = new Map<string, string>()
-  const typeOf = (e: Entry): string => {
-    // (by the type's key, not `ext`: .env and x share an `ext` and are two types)
-    const k = (e.isDir ? (e.isLink ? 'l' : 'd') : 'f') + typeKey(e.isDir, e.name)
-    let v = types.get(k)
-    if (v === undefined) types.set(k, (v = typeLabel(e)))
-    return v
+  const kinds = new Map<Entry, { label: string; ext: string }>()
+  const kindOf = (e: Entry): { label: string; ext: string } => {
+    let kind = kinds.get(e)
+    if (!kind) {
+      const ext = typeKey(e.isDir, e.name)
+      const k = (e.isDir ? (e.isLink ? 'l' : 'd') : 'f') + ext
+      let label = types.get(k)
+      if (label === undefined) types.set(k, (label = typeLabel(e)))
+      kinds.set(e, (kind = { label, ext }))
+    }
+    return kind
   }
   const cmp = (a: Entry, b: Entry): number => {
     if (foldersFirst && a.isDir !== b.isDir) return a.isDir ? -1 : 1
@@ -120,9 +127,12 @@ export function sortEntries(entries: Entry[], key: SortKey, asc: boolean, folder
       case 'birthtime':
         r = a.birthtime - b.birthtime
         break
-      case 'ext':
-        r = collator.compare(typeOf(a), typeOf(b)) || collator.compare(a.ext, b.ext)
+      case 'ext': {
+        const ka = kindOf(a)
+        const kb = kindOf(b)
+        r = collator.compare(ka.label, kb.label) || collator.compare(ka.ext, kb.ext)
         break
+      }
       case 'attrs':
         r = collator.compare(a.attrs, b.attrs)
         break

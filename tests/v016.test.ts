@@ -134,6 +134,17 @@ test('種類: a leading dot starts an extension (.env is 「ENV ファイル」)
   assert.equal(typeLabel(entriesOf('C:\\t\\', [['.qqzz', 0x20, 1, 1, 1, 0]])[0]), 'QQZZ ファイル')
 })
 
+test('種類: within one type name the sort goes by the extension Windows sees, then the name (the xreview of 2026-10-18)', () => {
+  setLang('ja')
+  rememberTypeNames({ '': 'ファイル', '.txt': 'テキスト ドキュメント', '.log': 'テキスト ドキュメント' })
+  const files = (...names: string[]): Entry[] => entriesOf('C:\\t\\', names.map((n): Row => [n, 0x20, 1, 1, 1, 0]))
+  const sorted = (es: Entry[]): string[] => sortEntries(es, 'ext', true).map((e) => e.name)
+  // all three are 「ファイル」 with no extension for Windows: by name ("a.b c" went last, by its path.extname ".b c")
+  assert.deepEqual(sorted(files('z', 'a.b c', 'm')), ['a.b c', 'm', 'z'])
+  // the file named ".txt" is with a.txt (it went before b.log, by its path.extname '')
+  assert.deepEqual(sorted(files('a.txt', '.txt', 'b.log')), ['b.log', '.txt', 'a.txt'])
+})
+
 // ---- the icon of a type: remembered by the extension Windows sees, as the helper asks for it ----
 test('icons: a file named ".txt" has a text file\'s icon, and "x" keeps its own (they shared one key)', async () => {
   // the helper asks Windows by the file's own name (Thumbs.cs IconJson: SHGetFileInfo of the name), so ".txt" is a
