@@ -1,7 +1,7 @@
 // English for 0.16's recycle bin page (2026-10-12): the page in a tab (its list, 元の場所に戻す, 完全に削除, ごみ箱を空にする),
 // its place in the navigation pane and the palette, the main process's word when the helper is not there for it, and
 // what's new in 0.16.0; 0.16.1 drew the page as a folder (its columns, the command bar's two buttons) and said so;
-// 0.16.2 said that updates go into the copy that runs.
+// 0.16.2 said that updates go into the copy that runs; 0.16.3 that types and icons are Explorer's.
 import type { Phrase } from '../../i18n'
 import { plural } from '../../plural'
 
@@ -54,5 +54,9 @@ export const v016: Record<string, Phrase> = {
 
   // ---- what's new in 0.16.2 ----
   '更新を、いま起動している Bipane に入れるようにしました。2 か所にインストールされていると、更新が別の方に入り、起動する方が古い版のままになることがありました':
-    'Updates now go into the copy of Bipane you are running. With Bipane installed in two folders, an update could go into the other one, and the copy you start stayed on its old version'
+    'Updates now go into the copy of Bipane you are running. With Bipane installed in two folders, an update could go into the other one, and the copy you start stayed on its old version',
+
+  // ---- what's new in 0.16.3 ----
+  '拡張子のないファイルと、ドットで始まる名前（.env など）の種類とアイコンを、エクスプローラーと同じにしました':
+    'Files without an extension, and names that start with a dot (.env and the like), now have the type and the icon Explorer gives them'
 }

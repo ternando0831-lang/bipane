@@ -17,6 +17,10 @@ interface Notes {
 /** What each version brought, newest first. */
 const NOTES: Notes[] = [
   {
+    version: '0.16.3',
+    items: () => [t('拡張子のないファイルと、ドットで始まる名前（.env など）の種類とアイコンを、エクスプローラーと同じにしました')]
+  },
+  {
     version: '0.16.2',
     items: () => [
       t('更新を、いま起動している Bipane に入れるようにしました。2 か所にインストールされていると、更新が別の方に入り、起動する方が古い版のままになることがありました')
