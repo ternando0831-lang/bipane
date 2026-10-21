@@ -17,6 +17,10 @@ interface Notes {
 /** What each version brought, newest first. */
 const NOTES: Notes[] = [
   {
+    version: '0.17.1',
+    items: () => [t('Electron 44.9.3 に更新しました（Chromium・PDFium・V8 のセキュリティの修正を含みます）')]
+  },
+  {
     version: '0.17.0',
     items: () => [
       t('F6 でナビゲーション ウィンドウへ移り、↑↓ と → ← と Enter で操作できます。スクリーン リーダーにも、メニューやごみ箱の行が読まれるようになりました'),

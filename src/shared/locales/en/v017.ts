@@ -3,6 +3,10 @@ import type { Phrase } from '../../i18n'
 import { plural } from '../../plural'
 
 export const v017: Record<string, Phrase> = {
+  // ---- what's new in 0.17.1 ----
+  'Electron 44.9.3 に更新しました（Chromium・PDFium・V8 のセキュリティの修正を含みます）':
+    'Electron 44.9.3, with security fixes from Chromium, PDFium and V8',
+
   // ---- what's new in 0.17.0 ----
   'F6 でナビゲーション ウィンドウへ移り、↑↓ と → ← と Enter で操作できます。スクリーン リーダーにも、メニューやごみ箱の行が読まれるようになりました':
     "F6 takes you to the navigation pane, where ↑↓, → ← and Enter work. Screen readers now read out menus and the Recycle Bin's rows too",
