@@ -1025,10 +1025,10 @@ function registerIpc(): void {
         await shellhost.call('dragOut', { paths, owner: shellhost.ownerWindow() }, null)
         return
       } catch (err) {
-        if (shellhost.isHostFailure(err) || !(err instanceof Error) || !/EINVAL/.test(err.message)) {
-          // (said in the log: the drag the user made did not happen, and the old one may come too late)
-          console.error('dragOut:', (err as Error)?.message ?? err)
-        }
+        // (said in the log: the drag the user made did not happen, and the old one may come too late). EINVAL — items
+        // the helper takes for several folders — is the old drag by design: its code, not its message, says so (the
+        // message is the helper's words: every such fall back was logged — /xreview, 2026-10-21)
+        if (!(err instanceof shellhost.HostError) || err.code !== 'EINVAL') console.error('dragOut:', (err as Error)?.message ?? err)
       }
     }
     let icon = nativeImage.createEmpty()
