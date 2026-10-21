@@ -3,6 +3,18 @@ import type { Phrase } from '../../i18n'
 import { plural } from '../../plural'
 
 export const v017: Record<string, Phrase> = {
+  // ---- what's new in 0.17.0 ----
+  'F6 でナビゲーション ウィンドウへ移り、↑↓ と → ← と Enter で操作できます。スクリーン リーダーにも、メニューやごみ箱の行が読まれるようになりました':
+    "F6 takes you to the navigation pane, where ↑↓, → ← and Enter work. Screen readers now read out menus and the Recycle Bin's rows too",
+  '同じ名前の項目があるとき、［項目ごとに選ぶ…］で上書き・残す・スキップを 1 つずつ決められます。統合するフォルダーは、中の同じ名前のファイルの数も出ます':
+    'When a name is taken, Choose for each item… lets you replace, keep both or skip item by item. A folder to be merged says how many files in it have the same names',
+  '外へのドラッグで、落とした先が「移動」も選べるようになりました（これまではコピーとリンクだけ）。ごみ箱へ落とすと、ごみ箱に入ります':
+    'Where you drop what you drag out can now choose to move it (before, only a copy or a link). Dropped on the Recycle Bin, items go into it',
+  'ドライブの直下で［上へ］を押すとホームへ。Esc で切り取りを取り消し、同じ名前への名前の変更では「(2)」を提案します。固定したタブには名前の頭が出ます':
+    'Up from the top of a drive goes to Home. Esc calls off a cut, and a rename onto a name that is taken offers "(2)". Pinned tabs show the start of their names',
+  'Ctrl+Z で戻した項目が選ばれます。ほか、見つけた不具合を約 120 件直しました（ネットワークの共有の一覧・書庫・元に戻す・ごみ箱など）':
+    "What Ctrl+Z brings back is selected. And about 120 other bugs are fixed (a server's list of shares, archives, undo, the Recycle Bin and more)",
+
   // ---- the navigation pane by the keyboard ----
   'ナビゲーション ウィンドウ': 'Navigation pane',
   'ナビゲーション ウィンドウへ移動': 'Go to the navigation pane',

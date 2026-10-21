@@ -142,6 +142,20 @@ export default async function (app, check, { src, dst }) {
     /* gone after the drop */
   }
 
+  // ---- dropped on the navigation pane's ごみ箱: into the recycle bin (teardown takes it back out) ----
+  await app.waitFor(`${names(0)}.split(',').includes('carry.txt')`, 5000)
+  const carry = await app.centerOf('.pane[data-index="0"] .row', 'carry.txt')
+  const bin = await app.centerOf('#sidebar .side-item', 'ごみ箱')
+  check('the item and the navigation pane\'s ごみ箱 are on show', !!carry && !!bin)
+  if (carry && bin) {
+    const r = await app.mouse('drag', carry.x, carry.y, { toX: bin.x, toY: bin.y, holdMs: 300 })
+    check('the drag to ごみ箱 ran', r === 'ok', r)
+    const binned = await app.waitFor(`!${names(0)}.split(',').includes('carry.txt')`, 8000)
+    check('dropped on ごみ箱: the file went to the recycle bin', !!binned && !existsSync(path.join(src, 'carry.txt')))
+    const listed = await app.evaluate(`window.explore.fs.trashList(${JSON.stringify(src)}, 50).then((l) => l.some((i) => i.path.endsWith('carry.txt')))`)
+    check('…and is in it', !!listed)
+  }
+
   // ---- 上へ from a drive's top: the home page ----
   await app.evaluate(`document.querySelector('.pane[data-index="0"] .list').focus(); 1`)
   await app.key('Ctrl+L')
