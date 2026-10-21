@@ -7,7 +7,7 @@ import { baseName, formatDate, formatSize, isHomePath, parentOf, stubEntry } fro
 import { infoToast } from './dialog'
 import { iconEl } from './icons'
 import { showMenu, type MenuItem } from './menu'
-import { ICON_CLOCK, ICON_DRIVE, ICON_FOLDER, ICON_STAR, icon, PLACE_ICONS, type NavWhere } from './sidebar'
+import { ICON_CLOCK, ICON_DRIVE, ICON_STAR, icon, PLACE_ICONS, type NavWhere } from './sidebar'
 import { pinLabel, settings, shownRecent } from './state'
 
 export interface HomeHost {

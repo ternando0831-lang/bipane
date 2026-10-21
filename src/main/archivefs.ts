@@ -126,18 +126,26 @@ async function treeOf(file: string): Promise<Tree> {
     trees.set(key, have) // the most recently used last
     return have
   }
-  const pending = reading.get(key + '|' + stamp)
+  // (with the Mac setting it is read under: one switched meanwhile is another tree — R5)
+  const mac = archiveOptions.mac
+  const readKey = key + '|' + stamp + '|' + mac
+  const pending = reading.get(readKey)
   if (pending) return pending
   const p = read(file, stamp)
     .then((tree) => {
+      // 設定 → Mac の付属ファイルを除く switched while it was read: its items are the old setting's — not kept, read again
+      if (mac !== archiveOptions.mac) {
+        drop(tree)
+        return treeOf(file)
+      }
       const old = trees.get(key)
       if (old) drop(old)
       trees.set(key, tree)
       while (trees.size > KEEP) drop(trees.values().next().value as Tree)
       return tree
     })
-    .finally(() => reading.delete(key + '|' + stamp))
-  reading.set(key + '|' + stamp, p)
+    .finally(() => reading.delete(readKey))
+  reading.set(readKey, p)
   return p
 }
 
@@ -481,7 +489,8 @@ export async function takeOutToOpen(p: string): Promise<string> {
   const tree = await treeOf(at.file)
   const node = find(tree.root, at.inner)
   if (!node) throw new Error(t('パスが見つかりません'))
-  const dir = path.join(tmpRoot('exploreme-open'), hash(at.file.toLowerCase() + '|' + tree.stamp + '|' + at.inner.join('\\').toLowerCase()))
+  // (the Mac setting is part of what was taken out: a folder taken out with its ._ files is not the one asked for now)
+  const dir = path.join(tmpRoot('exploreme-open'), hash(at.file.toLowerCase() + '|' + tree.stamp + '|' + at.inner.join('\\').toLowerCase() + (archiveOptions.mac ? '' : '|mac-kept')))
   const running = openingNow.get(dir)
   if (running) return running
   const run = takeOutInto(tree, node, dir)

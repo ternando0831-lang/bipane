@@ -104,6 +104,9 @@ namespace ShellHost {
         }
         var frame = dec.Frames[0];
         long pixels = (long)frame.PixelWidth * frame.PixelHeight;
+        // the size is what the file says (a crafted one made the cost below overflow, and pass the budget): past a
+        // gigapixel Windows makes it, as the preview leaves it (R5)
+        if (pixels <= 0 || pixels > MaxPixels) return null;
         // what decoding it may hold at once: a JPEG streams through the scaler (6 × 48 MP at once peaked at 43 MB);
         // a RAW is developed whole (6 × 12 MP phone DNGs: 1 GB); anything else is taken as decoded whole
         long cost = dec is JpegBitmapDecoder ? pixels : pixels * (raw ? 14 : 4);
@@ -140,10 +143,18 @@ namespace ShellHost {
     /// How much memory the thumbnails made here may hold at once: a sixteenth of the PC's memory, 256 MB to 1.5 GB. A
     /// worker whose picture does not fit waits for the others; one bigger than all of it is left to Windows.
     /// </summary>
+    /// <summary>A worker the watchdog gave up on (Thumbs.Watchdog): what it holds of the budget goes back now — kept until
+    /// it returned, if ever, the pictures that did not fit beside it waited for good (R5)</summary>
+    internal static void WriteOffBudget(Thread t) {
+      DecodeBudget.WriteOff(t);
+    }
+
     static class DecodeBudget {
       static readonly object gate = new object();
       static long inUse;
       static readonly long total = Total();
+      /// <summary>what each worker holds now (written off with it when the watchdog gives up on it)</summary>
+      static readonly Dictionary<Thread, long> held = new Dictionary<Thread, long>();
 
       static long Total() {
         var m = new MEMORYSTATUSEX();
@@ -154,16 +165,40 @@ namespace ShellHost {
 
       public static bool Take(long bytes) {
         if (bytes > total) return false;
+        var me = Thread.CurrentThread;
         lock (gate) {
-          while (inUse > 0 && inUse + bytes > total) Monitor.Wait(gate);
+          while (inUse > 0 && inUse + bytes > total) {
+            Monitor.Wait(gate, 5000);
+            // waiting for room is not hanging: the watchdog replaced workers that only waited behind big RAWs
+            Thumbs.StillWorking();
+          }
           inUse += bytes;
+          long h;
+          held.TryGetValue(me, out h);
+          held[me] = h + bytes;
         }
         return true;
       }
 
       public static void Give(long bytes) {
+        var me = Thread.CurrentThread;
         lock (gate) {
+          long h;
+          // (written off by the watchdog meanwhile: given back already)
+          if (!held.TryGetValue(me, out h)) return;
           inUse -= bytes;
+          if (h - bytes > 0) held[me] = h - bytes;
+          else held.Remove(me);
+          Monitor.PulseAll(gate);
+        }
+      }
+
+      public static void WriteOff(Thread t) {
+        lock (gate) {
+          long h;
+          if (!held.TryGetValue(t, out h)) return;
+          inUse -= h;
+          held.Remove(t);
           Monitor.PulseAll(gate);
         }
       }

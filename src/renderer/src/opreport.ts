@@ -13,6 +13,12 @@ export function retryRequest(prev: OpRequest, failed: OpFailure[], id: string): 
   const list = failed.filter((f) => f.retry && !!f.src && !!f.dest)
   if (!list.length) return null
   const tops = prev.kind === 'move' ? [...new Set(list.map((f) => f.top).filter((x): x is string => !!x))] : []
+  // 項目ごとに選ぶ: each failed item by the answer of the operation's item it is (or is inside)
+  const own = (f: OpFailure): OpRequest['policy'] => {
+    const top = (f.top ?? f.src).toLowerCase()
+    const i = prev.sources.findIndex((s) => s.toLowerCase() === top)
+    return (i >= 0 ? prev.policies?.[i] : undefined) ?? prev.policy
+  }
   return {
     id,
     kind: prev.kind,
@@ -20,6 +26,7 @@ export function retryRequest(prev: OpRequest, failed: OpFailure[], id: string): 
     targets: list.map((f) => f.dest),
     destDir: '',
     policy: prev.policy === 'newer' ? 'newer' : 'overwrite',
+    ...(prev.policies ? { policies: list.map((f) => (own(f) === 'newer' ? 'newer' : 'overwrite')) } : {}),
     ...(prev.binReplaced ? { binReplaced: true } : {}),
     ...(prev.verify ? { verify: true } : {}),
     ...(tops.length ? { pruneEmpty: tops } : {})

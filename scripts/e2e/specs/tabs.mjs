@@ -1,4 +1,4 @@
-// F7 タブの固定 (0.14): pinned from the tab's menu, at the left with its icon only, not closed by Ctrl+W, kept by
+// F7 タブの固定 (0.14): pinned from the tab's menu, at the left with its icon and the start of its name, not closed by Ctrl+W, kept by
 // 他のタブを閉じる, and back at the next start although 起動時に開くもの is the home page.
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
@@ -34,8 +34,13 @@ export default async function (app, check, { dir }) {
   check('the menu pins the third tab', await tabMenu(app, 'three', 'タブを固定'))
   await sleep(400)
   check('a pinned tab goes to the left', (await app.evaluate(tabsNow)) === '*three,one,two', await app.evaluate(tabsNow))
-  const w = await app.evaluate(`Math.round(document.querySelector('.pane.active .tab.pinned').getBoundingClientRect().width)`)
-  check('…its icon only (narrow, no ×)', w < 60, `${w} px`)
+  // (since R5, 2026-10-21: the icon and the start of the name — the icon alone could not tell folders apart)
+  const pin = await app.evaluate(`(() => {
+    const t = document.querySelector('.pane.active .tab.pinned')
+    const l = t.querySelector('.tab-label')
+    return { w: Math.round(t.getBoundingClientRect().width), label: Math.round(l.getBoundingClientRect().width), text: l.textContent, x: getComputedStyle(t.querySelector('.tab-close')).display }
+  })()`)
+  check('…its icon and the start of its name (narrower than a tab, no ×)', pin.w < 140 && pin.label > 0 && pin.label <= 80 && pin.text === 'three' && pin.x === 'none', JSON.stringify(pin))
   // Ctrl+W on it: it stays
   await app.evaluate(`[...document.querySelectorAll('.pane.active .tab')].find((t) => t.classList.contains('pinned')).click(); 1`)
   await sleep(200)

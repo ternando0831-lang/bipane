@@ -1,6 +1,6 @@
 import './userdata' // first: picks the profile folder before anything reads it (the rename from Explore Me)
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, screen, session, shell, systemPreferences } from 'electron'
-import { existsSync, readFileSync, promises as fs } from 'node:fs'
+import { readFileSync, promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,6 +17,7 @@ import type {
   IconRequest,
   NativeMenuRequest,
   NativeMenuResult,
+  OpProgress,
   OpRequest,
   SearchRequest,
   StatInfo,
@@ -34,6 +35,7 @@ import {
   peekDir,
   quickPlaces,
   recentFiles,
+  typeNamesForExts,
   describeError
 } from './listing'
 import {
@@ -86,8 +88,8 @@ import { dirSize } from './dirsize'
 import { checkZipPassword, createArchive, listZip, readZipParts, unzip, zipEntries, zipNeeds7z } from './archive'
 import { archiveOptions, check7zPassword, entries7z, extract7z, list7z } from './sevenzip'
 import { extractDestProblem, SEVEN_ZIP_EXTS } from '@shared/archives'
-import { isShellFolder, isWinPath, shellMisreads, system32 } from './winpaths'
-import { jumpCategories, sanitizeJumpPlaces, withoutRemoved } from './jumpitems'
+import { isShellFolder, isWinPath, misreadName, shellMisreads, system32 } from './winpaths'
+import { folderArg, jumpCategories, keepRemoved, sanitizeJumpPlaces, withoutRemoved, type RemovedJump } from './jumpitems'
 import { shellFolder } from './shellfolders'
 import { unblockFiles } from './zone'
 import { findDuplicates } from './dupes'
@@ -162,7 +164,7 @@ function applyTheme(mode: ThemeMode): void {
   nativeTheme.themeSource = mode
   paintChrome()
   // shell menus drawn by the helper follow the app theme
-  void shellhost.call('theme', { dark: nativeTheme.shouldUseDarkColors }).catch(() => undefined)
+  shellhost.setMenuTheme(nativeTheme.shouldUseDarkColors)
   saveTheme(mode)
 }
 
@@ -218,7 +220,7 @@ function createWindow(): void {
   // as usual, for the page to be drawn — maximized at once, an empty frame (Mica and the caption buttons) came up first
   // and the page faded in after it
   if (state.maximized) maximizeOnShow = true
-  trackWindowState(win)
+  trackWindowState(win, () => maximizeOnShow)
   initUpdates()
   shellhost.setOwnerWindow(win.getNativeWindowHandle().readBigInt64LE(0).toString())
   win.once('ready-to-show', () => {
@@ -336,6 +338,9 @@ function createWindow(): void {
   // a reload (dev) loses the renderer's watch refcounts; start clean
   win.webContents.on('did-start-navigation', (details) => {
     if (!details.isMainFrame) return
+    // the page about to load asks for the paths handed in meanwhile (app:launchPaths), as at the start: sent to the page
+    // going away (a reload for a language switch), a folder opened from Windows and 新しいタブ were lost (R5)
+    if (!details.isSameDocument) rendererBooted = false
     closeAllWatchers()
     // (and what it said it was doing: that page is gone)
     for (const off of pageBusy.values()) off()
@@ -850,6 +855,13 @@ function registerIpc(): void {
   ipc.handle('fs:hasRecycleBin', wrap((p: string) => (typeof p === 'string' && !serverOf(p) ? isFixedDrive(p) : false)))
   ipc.handle('fs:restoreTrash', wrap((items: Array<{ path: string; since: number; until?: number }>) => restoreTrash(items)))
   ipc.handle('fs:trashList', wrap((folder: string, max: number) => trashList(folder, max)))
+  // (keys only — "", "/" or ".ext": nothing the helper is asked about is a path)
+  ipc.handle(
+    'fs:typeNames',
+    wrap((keys: unknown) =>
+      typeNamesForExts(new Set(Array.isArray(keys) ? keys.filter((k): k is string => typeof k === 'string' && k.length <= 64 && !/[\\/:]/.test(k.slice(1))).slice(0, 2000) : []))
+    )
+  )
   ipc.handle('fs:purgeTrash', wrap((items: Array<{ path: string; since: number; until?: number }>) => purgeTrash(items)))
   ipc.handle('fs:emptyTrash', wrap(() => emptyTrash()))
   ipc.handle('fs:remove', wrap((paths: string[]) => removePaths(paths)))
@@ -898,7 +910,7 @@ function registerIpc(): void {
     pageBusy.delete(id)
     if (on === true) pageBusy.set(id, registerJob('page:' + id, () => undefined, true))
   })
-  ipc.handle('fs:dirSize', (e, req: { id: string; path: string }) => {
+  ipc.handle('fs:dirSize', (e, req: { id: string; path: string; fresh?: boolean }) => {
     void dirSize(req, e.sender)
   })
   ipc.handle('fs:watch', (e, p: string) => watchDir(p, e.sender))
@@ -965,7 +977,7 @@ function registerIpc(): void {
   ipc.handle(
     'shell:clipToFile',
     wrap(async (p: unknown, kind: unknown) => {
-      if (!isWinPath(p) || shellMisreads(p)) throw new Error(t('名前が正しくありません'))
+      if (!isWinPath(p) || misreadName(p)) throw new Error(t('名前が正しくありません'))
       let data: Buffer | null = null
       if (kind === 'image') {
         for (const item of await clipboard.read()) {
@@ -1005,7 +1017,20 @@ function registerIpc(): void {
     }
   })
   ipc.on('shell:startDrag', async (e, paths: string[]) => {
-    if (!paths.length) return
+    if (!Array.isArray(paths) || !paths.length || !paths.every((p) => typeof p === 'string' && isWinPath(p))) return
+    // the shell's own drag first (the helper's dragOut): a drop on a folder of the same drive moves, as from Explorer.
+    // Items of several folders (search results, the shelf), no helper: Electron's drag, which copies or links only
+    if (shellhost.available() && new Set(paths.map((p) => path.win32.dirname(p).toLowerCase())).size === 1) {
+      try {
+        await shellhost.call('dragOut', { paths, owner: shellhost.ownerWindow() }, null)
+        return
+      } catch (err) {
+        if (shellhost.isHostFailure(err) || !(err instanceof Error) || !/EINVAL/.test(err.message)) {
+          // (said in the log: the drag the user made did not happen, and the old one may come too late)
+          console.error('dragOut:', (err as Error)?.message ?? err)
+        }
+      }
+    }
     let icon = nativeImage.createEmpty()
     try {
       icon = await app.getFileIcon(paths[0], { size: 'normal' })
@@ -1145,8 +1170,16 @@ function registerIpc(): void {
     // folder above; "x." is "x")
     if (typeof req?.destDir !== 'string' || extractDestProblem(req.destDir)) throw new Error(t('展開先のフォルダー名に使えない名前です'))
     const zip = isZip(req.zip)
-    // a zip compressed with a method yauzl does not read (Deflate64, BZip2, LZMA…) goes to 7-Zip
-    void (zip ? zipNeeds7z(req.zip) : Promise.resolve(true)).then((use7z) => (use7z ? extract7z(req, e.sender) : unzip(req, e.sender)))
+    // a zip compressed with a method yauzl does not read (Deflate64, BZip2, LZMA…) goes to 7-Zip. The job is there from
+    // the start: 中止 (and the question on closing) while that is read — a big zip, one on a server — was dropped, and
+    // the extraction ran on (R5). unzip / extract7z register the same id as they begin, in place of this one
+    let stopped = false
+    const unregister = registerJob(req.id, () => (stopped = true), true)
+    void (zip ? netCall(req.zip, () => zipNeeds7z(req.zip), listDeadline()).catch(() => false) : Promise.resolve(true)).then((use7z) => {
+      unregister()
+      if (!stopped) return use7z ? extract7z(req, e.sender) : unzip(req, e.sender)
+      if (!e.sender.isDestroyed()) e.sender.send('fs:progress', { id: req.id, done: 0, total: 0, current: '', finished: true, cancelled: true } satisfies OpProgress)
+    })
   })
   // 書庫のスマート展開: the one item an archive put in its new folder, brought up beside it (fsops.ts)
   ipc.handle('archive:lift', wrap((folder: string) => netCall(folder, () => liftSingle(folder, releaseWatches))))
@@ -1262,19 +1295,37 @@ function registerIpc(): void {
   // the taskbar's jump list (E3): the pinned and the recent folders. Windows keeps one list per AppUserModelId, which
   // a test instance shares with the user's copy: one with a profile of its own leaves the list alone
   let jumpJson = ''
+  // the folders taken off the list (「この一覧から削除」), kept in the profile: Windows names them only once (keepRemoved)
+  const removedFile = path.join(app.getPath('userData'), 'jumplist-removed.json')
+  let keptOff: RemovedJump[] | null = null
   ipc.on('app:setJumpList', (e, raw: unknown) => {
     if (!fromMain(e) || app.commandLine.hasSwitch('user-data-dir')) return
     const launch = { program: process.execPath, baseArgs: app.isPackaged ? [] : [`"${app.getAppPath()}"`], iconPath: system32('shell32.dll'), iconIndex: 3 }
-    let removed: string[] = []
+    let fresh: string[] = []
     let max = 0
     try {
       const s = app.getJumpListSettings()
-      removed = s.removedItems.map((x) => x.args ?? '').filter(Boolean)
+      fresh = s.removedItems.map((x) => x.args ?? '').filter(Boolean)
       max = s.minItems
     } catch {
       /* not known: the list as it is */
     }
-    const places = withoutRemoved(sanitizeJumpPlaces(raw), removed, max, launch)
+    if (keptOff === null) {
+      try {
+        const saved = JSON.parse(readFileSync(removedFile, 'utf8')) as unknown
+        keptOff = Array.isArray(saved) ? saved.filter((r): r is RemovedJump => typeof r?.arg === 'string' && typeof r?.otherFirst === 'boolean') : []
+      } catch {
+        keptOff = []
+      }
+    }
+    const asked = sanitizeJumpPlaces(raw)
+    const firstArg = asked.recent.length ? [...launch.baseArgs, folderArg(asked.recent[0])].join(' ') : null
+    const next = keepRemoved(keptOff, fresh, firstArg)
+    if (JSON.stringify(next) !== JSON.stringify(keptOff)) {
+      keptOff = next
+      void fs.writeFile(removedFile, JSON.stringify(next)).catch(() => undefined)
+    }
+    const places = withoutRemoved(asked, next.map((r) => r.arg), max, launch)
     const json = JSON.stringify(places)
     if (json === jumpJson) return
     jumpJson = json
@@ -1353,10 +1404,17 @@ function registerIpc(): void {
     const owner = BrowserWindow.fromWebContents(e.sender)
     // start where the setting points (Electron 43+ would otherwise open Downloads)
     const current = (prefsCache as { startupFolder?: unknown } | null)?.startupFolder
-    // asynchronously and briefly: a folder on a server that does not answer must not hold up every window
+    // asynchronously and briefly: a folder on a server that does not answer must not hold up every window (through
+    // netCall: not asked again while that server is left alone — each 参照… held a thread: R5)
     const there =
       typeof current === 'string' && current
-        ? await Promise.race([fs.stat(current).then((s) => s.isDirectory(), () => false), new Promise<boolean>((r) => setTimeout(() => r(false), 1500))])
+        ? await Promise.race([
+            netCall(current, () => fs.stat(current)).then(
+              (s) => s.isDirectory(),
+              () => false
+            ),
+            new Promise<boolean>((r) => setTimeout(() => r(false), 1500))
+          ])
         : false
     const defaultPath = there ? (current as string) : app.getPath('home')
     const opts: Electron.OpenDialogOptions = { properties: ['openDirectory'], defaultPath }
@@ -1382,6 +1440,8 @@ function registerIpc(): void {
   })
   nativeTheme.on('updated', () => {
     paintChrome() // caption-button glyphs follow a system theme switch
+    // (the helper's menus too: set to the app's dark or light, they do not follow Windows by themselves — R5)
+    shellhost.setMenuTheme(nativeTheme.shouldUseDarkColors)
     for (const w of allWindows()) w.webContents.send('win:systemTheme', nativeTheme.shouldUseDarkColors)
   })
 }

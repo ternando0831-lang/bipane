@@ -8,9 +8,10 @@ import { timeOrder } from '@shared/compare'
 import { removeEmptyFolders, sameBytes } from './filetools'
 import { describeError, isFixedDrive } from './listing'
 import * as host from './shellhost'
-import { shellMisreads, system32 } from './winpaths'
+import { misreadFolder, shellMisreads, system32 } from './winpaths'
 import { isLeftover, partName } from './leftovers'
 import { noteProgress } from './taskbar'
+import { netCall, serverOf } from './netguard'
 
 // ---- cancellable jobs (copy / move, archives, folder sizes) ----
 interface Job {
@@ -103,10 +104,45 @@ export async function checkConflicts(
       }
       const s = await fs.lstat(src).catch(() => null)
       const inArchive = s ? null : await statOf?.(src)
-      return { name, src: s ? side(s) : (inArchive ?? { isDir: false, size: 0, mtime: 0 }), dest: side(d) }
+      // two folders: how many of the files inside meet a file of their name (merged, each is replaced or kept by the
+      // answer — the dialog said only that the folders would merge: R5)
+      const inner = s?.isDirectory() && d.isDirectory() && !serverOf(src) && !serverOf(destDir) ? await sameInside(src, path.join(destDir, name)) : undefined
+      return { name, src: s ? side(s) : (inArchive ?? { isDir: false, size: 0, mtime: 0 }), dest: side(d), ...(inner ? { inner } : {}) }
     })
   )
   return hits.filter((n): n is ConflictInfo => n !== null)
+}
+
+/** The files under `src` that `dest` has under the same names, folder by folder where both have the folder: counted for
+ *  at most 2 seconds and 20,000 items (`more`: stopped there). Names only, nothing read. */
+async function sameInside(src: string, dest: string): Promise<{ same: number; more: boolean }> {
+  const until = Date.now() + 2000
+  let same = 0
+  let seen = 0
+  let more = false
+  const walk = async (rel: string): Promise<void> => {
+    let items: Array<{ name: string; isDirectory(): boolean }>
+    try {
+      items = await fs.readdir(path.join(src, rel), { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const it of items) {
+      if (more) return
+      if (++seen > 20_000 || Date.now() > until) {
+        more = true
+        return
+      }
+      const r = path.join(rel, it.name)
+      const there = await fs.lstat(path.join(dest, r)).catch(() => null)
+      if (!there) continue
+      if (it.isDirectory()) {
+        if (there.isDirectory()) await walk(r)
+      } else if (!there.isDirectory()) same++
+    }
+  }
+  await walk('')
+  return { same, more }
 }
 
 /** `name (2)`, `name (3)`, … — extension kept for files, untouched for folders. */
@@ -181,6 +217,13 @@ function isRefusal(err: unknown): boolean {
   return !!(err as { refusal?: boolean } | null)?.refusal
 }
 
+const POLICIES: ReadonlySet<string> = new Set<ConflictPolicy>(['overwrite', 'skip', 'rename', 'newer'])
+/** What to do about a name taken for the request's source `i`: its own answer (項目ごとに選ぶ), else the request's */
+function policyOf(req: OpRequest, i: number): ConflictPolicy {
+  const p = req.policies?.[i]
+  return typeof p === 'string' && POLICIES.has(p) ? p : req.policy
+}
+
 interface Ctx {
   state: { cancelled: boolean }
   policy: ConflictPolicy
@@ -235,7 +278,7 @@ async function bytesNeeded(req: OpRequest, counts: Tally[], fromArchive: Set<num
       if (fromArchive.has(i)) return 0 // taken out already (its room was asked for then); what is left is a rename
       const target = req.targets?.[i] ?? path.join(req.destDir, path.basename(src))
       if (req.kind === 'move' && sameRoot(src, target)) return 0 // a rename
-      if (req.policy !== 'rename' && (await pathExists(target))) return 0
+      if (policyOf(req, i) !== 'rename' && (await pathExists(target))) return 0
       return counts[i].bytes
     })
   )
@@ -385,7 +428,7 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
         throw new Error(t('コピー先の空き容量が足りません（必要: {need}、空き: {free}）', { need: sizeText(need), free: sizeText(free) }))
     }
     // 上書きした側をごみ箱へ: only where a recycle bin keeps what goes in (a fixed disk)
-    const binReplaced = !!req.binReplaced && req.policy !== 'skip' && host.available() && !!whereTo && (await isFixedDrive(whereTo))
+    const binReplaced = !!req.binReplaced && req.sources.some((_, i) => policyOf(req, i) !== 'skip') && host.available() && !!whereTo && (await isFixedDrive(whereTo))
     const binned = new Map<string, { since: number; until: number }>()
     // targets this operation already produced: two sources with the same name (search hits from different
     // folders) must not land on one another — the second would silently replace the first
@@ -426,6 +469,7 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
       const asked = req.sources[i]
       // an item taken out of an archive goes in from where it was taken out to: a move, whichever was asked
       const moving = req.kind === 'move' || fromArchive.has(i)
+      const policy = policyOf(req, i)
       const name = path.basename(src)
       current = itemName = name
       const base = { done, bytes: bytesDone }
@@ -460,16 +504,16 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
             // copying into its own folder: always a sibling copy, named as Explorer names it ("名前 - コピー"; it was
             // "名前 (2)", the keep-both name — the user's choice to follow Explorer, 2026-10-04)
             target = await copyName(target, srcIsDir)
-          } else if (req.policy === 'skip') {
+          } else if (policy === 'skip') {
             results.push({ src: asked, dest: target, overwrote: false, skipped: true })
             continue
-          } else if (req.policy === 'rename') {
+          } else if (policy === 'rename') {
             target = await uniqueName(target, srcIsDir)
           } else {
             // overwrite / newer: a file may replace a file and a folder may merge into a folder, nothing else
             if (there.isDirectory() !== srcIsDir) throw refusal(t('種類が異なる同名の項目があります'))
             // 新しい方だけ: an older (or the same) file stays; a folder merges and decides file by file
-            if (req.policy === 'newer' && !srcIsDir && !isNewer(st, there)) {
+            if (policy === 'newer' && !srcIsDir && !isNewer(st, there)) {
               results.push({ src: asked, dest: target, overwrote: false, skipped: true })
               continue
             }
@@ -480,7 +524,7 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
         claimed.add(path.resolve(target).toLowerCase())
         ctx = {
           state,
-          policy: req.policy,
+          policy,
           tick,
           partial,
           status,
@@ -849,6 +893,9 @@ async function moveOne(src: string, target: string, ctx: Ctx, tally: Tally): Pro
       return
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
+      // a link (a junction) to another drive: copied, it is nothing (links are never followed) and stays where it was —
+      // the move was taken as done, and the pins, labels and tabs on it followed it to a place that is not there (R5)
+      if (st.isSymbolicLink()) throw refusal(t('シンボリック リンク／ジャンクションは別のドライブへ移動できません'))
     }
   }
   // directory merge, or cross-device: copy + delete-as-you-go
@@ -881,6 +928,11 @@ async function trashNow(paths: string[]): Promise<boolean> {
   // "x." / "x ": both ways to the bin are the shell's, which would take "x" instead (shellMisreads). Nothing goes then:
   // the item can be renamed (Node's rename reaches it) or deleted for good
   const odd = paths.find(shellMisreads)
+  const folder = odd ? misreadFolder(odd) : null
+  if (odd && folder)
+    throw new Error(
+      t('「{name}」は、フォルダー「{folder}」の名前の終わりが「.」のため、ごみ箱に入れられません。フォルダーの名前を変えるか、完全に削除してください', { name: path.basename(odd), folder })
+    )
   if (odd) throw new Error(t('「{name}」は、名前の終わりが「.」か空白のため、ごみ箱に入れられません。名前を変えるか、完全に削除してください', { name: path.basename(odd) }))
   // one shell operation for the whole selection (per-item trashItem is slow for many files); it cannot take
   // paths beyond MAX_PATH, and a "too big for the recycle bin" warning may wait on the user → no timeout
@@ -973,11 +1025,15 @@ function changed(rec: WatchRec): void {
   }, 250)
 }
 
-/** Whether `dir` answers within `ms`, asked on the thread pool. */
+/** Whether `dir` answers within `ms`, asked on the thread pool — on a server through netCall (in turn, and not at all
+ *  while it is left alone): each time the window came to the front a new stat went to a share that had stopped
+ *  answering, and the thread pool filled with them (R5). */
 function answers(dir: string, ms: number): Promise<boolean> {
   return new Promise((resolve) => {
+    // (`ms` is when this stops waiting, not netCall's deadline: past that a server is left alone for a while, and a NAS
+    // waking up would be cut off by a 2-second look)
     const timer = setTimeout(() => resolve(false), ms)
-    fs.stat(dir).then(
+    netCall(dir, () => fs.stat(dir)).then(
       () => (clearTimeout(timer), resolve(true)),
       () => (clearTimeout(timer), resolve(false))
     )
@@ -1016,24 +1072,30 @@ function close(rec: WatchRec): void {
 
 async function statMtime(dir: string): Promise<number> {
   try {
-    return (await fs.stat(dir)).mtimeMs
+    return (await netCall(dir, () => fs.stat(dir))).mtimeMs
   } catch {
     return -1
   }
+}
+/** The folder's time looked at again, one stat at a time per folder (`changed` when it moved on). Going to the back
+ *  each time took one more — every Alt+Tab, with no turn kept (R5). */
+function refreshMtime(rec: WatchRec, report: boolean): void {
+  if (rec.polling) return
+  rec.polling = true
+  void statMtime(rec.dir).then((m) => {
+    rec.polling = false
+    if (rec.mtime !== m) {
+      rec.mtime = m
+      if (report) changed(rec)
+    }
+  })
 }
 function poll(): void {
   for (const rec of watchers.values()) {
     // one stat at a time per folder: on a share that stopped answering, a new one every 1.5 s piled up and took the
     // whole thread pool (4 threads) — every other file operation of the app waited behind them
-    if (rec.suspended || rec.polling) continue
-    rec.polling = true
-    void statMtime(rec.dir).then((m) => {
-      rec.polling = false
-      if (rec.mtime !== m) {
-        rec.mtime = m
-        changed(rec)
-      }
-    })
+    if (rec.suspended) continue
+    refreshMtime(rec, true)
   }
 }
 
@@ -1051,7 +1113,7 @@ export function setWatchForeground(on: boolean): void {
   } else {
     for (const rec of watchers.values()) {
       close(rec)
-      void statMtime(rec.dir).then((m) => (rec.mtime = m))
+      refreshMtime(rec, false)
     }
     if (!hidden) poller = setInterval(poll, pollMs)
   }
@@ -1084,7 +1146,7 @@ export function watchDir(dir: string, wc: WebContents): void {
   const rec: WatchRec = { dir, w: null, refs: 1, timer: null, wc, mtime: -1, suspended: 0, opening: false, polling: false }
   watchers.set(key, rec)
   open(rec)
-  if (!foreground) void statMtime(dir).then((m) => (rec.mtime = m))
+  if (!foreground) refreshMtime(rec, false)
 }
 
 export function unwatchDir(dir: string, force = false): void {

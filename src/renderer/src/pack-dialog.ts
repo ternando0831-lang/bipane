@@ -4,6 +4,7 @@
 import { t } from '@shared/i18n'
 import { modal, passwordField, showPasswordToggle } from './dialog'
 import { validateName } from './format'
+import { setPressed } from './aria'
 
 export type PackFormat = 'zip' | '7z' | 'tar' | 'tgz'
 /** 7z's -mx: 1 高速, 5 標準, 9 最高 (zip and tar.gz take zlib's 1 / 6 / 9) */
@@ -102,8 +103,8 @@ export async function packDialog(base: string, count: number): Promise<PackChoic
     return ''
   }
   const refresh = (): void => {
-    for (const [k, b] of formatBtns) b.classList.toggle('on', k === format)
-    for (const [k, b] of levelBtns) b.classList.toggle('on', k === level)
+    for (const [k, b] of formatBtns) setPressed(b, k === format)
+    for (const [k, b] of levelBtns) setPressed(b, k === level)
     ext.textContent = PACK_EXT[format]
     // tar only puts the items together; the others compress
     strength.hidden = format === 'tar'
@@ -207,10 +208,19 @@ export async function askNewPassword(name: string): Promise<string | null> {
       const pair = el('div', 'rn-inline')
       pair.append(pw1.root, pw2.root)
       c.append(pair, showPasswordToggle([pw1.input, pw2.input]), hint)
+      // as when it was made: the first box asks for the second, then the two are compared (an empty second box left OK
+      // dimmed with nothing to say why: R5)
       for (const i of [pw1.input, pw2.input])
         i.addEventListener('input', () => {
-          hint.hidden = !pw2.input.value || pw1.input.value === pw2.input.value
-          hint.textContent = t('パスワードが一致しません')
+          const why = !pw1.input.value
+            ? ''
+            : !pw2.input.value
+              ? t('確認のため、もう一度入力してください')
+              : pw1.input.value !== pw2.input.value
+                ? t('パスワードが一致しません')
+                : ''
+          hint.hidden = !why
+          hint.textContent = why
         })
     },
     buttons: [

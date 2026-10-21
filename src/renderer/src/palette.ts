@@ -24,6 +24,9 @@ export interface PaletteItem {
   disabled?: boolean
   /** ranked up by this much (よく使うフォルダー: how much the folder is used — F8) */
   boost?: number
+  /** Shift+Delete on it: taken out of what put it here (a folder out of the recent / frequent ones — there was no way
+   *  to: R5) */
+  forget?: () => void
   run(): void
 }
 
@@ -121,13 +124,13 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
   box.append(input, list)
   overlay.append(box)
 
-  const all = src.items()
+  let all = src.items()
   const mru = loadMru()
   let shown: PaletteItem[] = []
   let sel = 0
 
   // the names as they are compared (textmatch.ts fold: ﾌｫﾙﾀﾞｰ finds フォルダー), once per opening
-  const foldedAll = all.map((it) => ({ label: fold(it.label), keys: (it.keywords ?? []).map((k) => fold(k)) }))
+  let foldedAll = all.map((it) => ({ label: fold(it.label), keys: (it.keywords ?? []).map((k) => fold(k)) }))
   const render = (fresh = false): void => {
     const q = fold(input.value.trim())
     const scored: Array<{ it: PaletteItem; s: number }> = []
@@ -184,6 +187,7 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
     })
     // more than fit the list: say so (they were cut off without a word — typing narrows them)
     if (scored.length > SHOW_MAX) list.append(el('div', 'pal-empty', t('ほか {n} 件（入力して絞り込めます）', { n: scored.length - SHOW_MAX })))
+    if (shown[sel]?.forget) list.append(el('div', 'pal-empty', t('Shift+Delete で、この一覧から外します')))
     list.querySelector('.sel')?.scrollIntoView({ block: 'nearest' })
   }
 
@@ -222,6 +226,17 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
       e.preventDefault()
       e.stopPropagation()
       run(sel)
+    } else if (e.key === 'Delete' && e.shiftKey && !e.ctrlKey && !e.altKey && shown[sel]?.forget) {
+      e.preventDefault()
+      e.stopPropagation()
+      const it = shown[sel]
+      it.forget!()
+      const at = all.indexOf(it)
+      if (at >= 0) {
+        all = all.filter((_, k) => k !== at)
+        foldedAll = foldedAll.filter((_, k) => k !== at)
+      }
+      render()
     } else if (e.key === 'ArrowDown') move(1)
     else if (e.key === 'ArrowUp') move(-1)
     else if (e.key === 'PageDown') move(8)

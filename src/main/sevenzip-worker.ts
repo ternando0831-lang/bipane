@@ -37,7 +37,7 @@ interface Job {
   /** list: keep the full lines of the first this many items only, and count the rest (an ISO's install.wim or a big
    *  source tarball holds a million items: every line of them would go to the main process to be parsed there) */
   maxItems?: number
-  /** the archive's password (never printed: 7-Zip does not echo its arguments, and the lines are masked anyway) */
+  /** the archive's password (what the user is shown of 7-Zip's lines is masked in sevenzip.ts: hidePassword) */
   password?: string
   /** extract: names put together as they go on the disk (a Mac's decomposed names, 設定 → Mac の付属ファイルを除く) */
   nfc?: boolean
@@ -97,9 +97,10 @@ const job = workerData as Job
 const flag = new Int32Array(job.cancel)
 const cancelled = (): boolean => Atomics.load(flag, 0) === 1
 
+// (7-Zip's lines go back as they are: the listing's names, dates and sizes, and the items an error names, are read
+// there. The password was taken out of every line here, and an item named like it (a password "2026" and every
+// "Modified = 2026-…") came out garbled. What the user is shown is masked in sevenzip.ts: hidePassword)
 const post = (m: Record<string, unknown>): void => parentPort!.postMessage(m)
-/** a line of 7-Zip's output as it may leave this thread: without the password, should it ever be in one */
-const clean = (l: string): string => (job.password && job.password.length >= 4 ? l.split(job.password).join('***') : l)
 
 /** a real path inside `root` (or root itself), whatever the case */
 function inside(p: string, root: string): boolean {
@@ -335,8 +336,18 @@ async function main(): Promise<void> {
     const partial: string[] = []
     for (const s of FS.streams) {
       if (!s || s.fd <= 2) continue
-      // O_WRONLY / O_RDWR, under the destination
-      if (s.flags & 3 && s.path?.startsWith('/d/')) partial.push(path.join(job.dest!, ...s.path.slice(3).split('/').map(safeName)))
+      // O_WRONLY / O_RDWR, under the destination — by the real path NODEFS opened, the form `written` has: put together
+      // from the stream's path with "\" (written's join the file with "/"), the half-written file was counted as
+      // finished, and moved on after it had been removed (R5, measured)
+      if (s.flags & 3 && s.path?.startsWith('/d/')) {
+        let real: string | null = null
+        try {
+          real = s.node ? sz.NODEFS.realPath(s.node) : null
+        } catch {
+          /* (refused outside the mount: the path put together below) */
+        }
+        partial.push(real ?? path.join(job.dest!, ...s.path.slice(3).split('/').map((x) => safeName(diskName(x, !!job.nfc)))))
+      }
       try {
         FS.close(s)
       } catch {
@@ -352,7 +363,6 @@ async function main(): Promise<void> {
     }
     return partial
   }
-  const errs = (): string[] => err.map(clean)
   const pw = job.password ? ['-p' + job.password] : []
 
   if (job.op === 'add') {
@@ -373,11 +383,11 @@ async function main(): Promise<void> {
       const rc = sz.callMain(args)
       cleanup()
       progress(true)
-      post({ type: 'done', rc, out: out.map(clean), err: errs(), done, hidden })
+      post({ type: 'done', rc, out, err, done, hidden })
     } catch (e) {
       cleanup()
-      if (e instanceof Cancelled) post({ type: 'done', cancelled: true, out: out.map(clean), err: errs(), done, hidden })
-      else post({ type: 'done', rc: 2, out: out.map(clean), err: [...errs(), e instanceof Error ? e.message : String(e)], done, hidden })
+      if (e instanceof Cancelled) post({ type: 'done', cancelled: true, out, err, done, hidden })
+      else post({ type: 'done', rc: 2, out, err: [...err, e instanceof Error ? e.message : String(e)], done, hidden })
     }
     return
   }
@@ -386,7 +396,7 @@ async function main(): Promise<void> {
   const src = '/a' + randomBytes(8).toString('hex')
   mount(path.dirname(job.archive), src)
   const arc = src + '/' + path.basename(job.archive)
-  const unmounted = (l: string): string => clean(l.split(src + '/').join(''))
+  const unmounted = (l: string): string => l.split(src + '/').join('')
   // every file closed before the answer goes out: the caller may open the result straight away
   try {
     if (job.op === 'list') {
@@ -396,7 +406,7 @@ async function main(): Promise<void> {
       post({
         type: 'done',
         rc,
-        out: out.map(clean),
+        out,
         err: err.map(unmounted),
         ...(max >= 0 ? { summary: { count: summary.count, size: summary.size, tops: [...summary.tops] } } : {})
       })
@@ -439,13 +449,13 @@ async function main(): Promise<void> {
     args.push(arc)
     const rc = sz.callMain(args)
     cleanup()
-    post({ type: 'done', rc, out: out.map(clean), err: err.map(unmounted), done, extracted, written: [...written] })
+    post({ type: 'done', rc, out, err: err.map(unmounted), done, extracted, written: [...written] })
   } catch (e) {
     const partial = cleanup()
     const errs2 = err.map(unmounted)
     // what it wrote before stopping is on the disk all the same: the caller still marks it (Mark of the Web)
-    if (e instanceof Cancelled) post({ type: 'done', cancelled: true, out: out.map(clean), err: errs2, done, partial, extracted, written: [...written] })
-    else post({ type: 'done', rc: 2, out: out.map(clean), err: [...errs2, e instanceof Error ? e.message : String(e)], done, partial, extracted, written: [...written] })
+    if (e instanceof Cancelled) post({ type: 'done', cancelled: true, out, err: errs2, done, partial, extracted, written: [...written] })
+    else post({ type: 'done', rc: 2, out, err: [...errs2, e instanceof Error ? e.message : String(e)], done, partial, extracted, written: [...written] })
   }
 }
 

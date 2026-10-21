@@ -14,7 +14,7 @@ using System.Threading;
 namespace ShellHost {
   static class TrashRestore {
     /// <summary>Until: when the delete finished (NaN: not known)</summary>
-    sealed class Want { public string Path; public double Since, Until; public Record Match; }
+    sealed class Want { public string Path; public double Since, Until; public Record Match; public string Status; }
     sealed class Record { public string RPath; public string Original; public double Deleted; public IntPtr Pidl; public bool Used; }
 
     static readonly Guid IID_IShellFolder = new Guid("000214E6-0000-0000-C000-000000000046");
@@ -28,28 +28,49 @@ namespace ShellHost {
     [DllImport("shell32.dll")] static extern int SHGetSpecialFolderLocation(IntPtr hwnd, int csidl, out IntPtr pidl);
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] static extern int StrRetToBufW(IntPtr strret, IntPtr pidl, StringBuilder buf, int cch);
 
-    /// <summary>
-    /// items: [{path, since, until?}] (ms since 1970: when the delete started, and when it finished) →
-    /// {restored, missing, blocked, failed} (paths as asked).
-    /// </summary>
-    public static string Restore(List<Args> items, IntPtr owner) {
+    /// <summary>The items asked for ([{path, since, until?}]), one per path and delete — the same one asked twice is one —
+    /// and `ofItem`: each item's, in the order asked (its status is that item's answer).</summary>
+    static List<Want> Wanted(List<Args> items, out List<Want> ofItem) {
       var wants = new List<Want>();
-      var asked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+      var byKey = new Dictionary<string, Want>(StringComparer.OrdinalIgnoreCase);
+      ofItem = new List<Want>();
       foreach (var a in items) {
         string p = a.Str("path");
-        if (asked.Add(Norm(p))) wants.Add(new Want { Path = p, Since = a.Num("since", 0), Until = a.Num("until", double.NaN) });
+        double since = a.Num("since", 0);
+        string k = Norm(p) + "|" + since;
+        Want w;
+        if (!byKey.TryGetValue(k, out w)) {
+          w = new Want { Path = p, Since = since, Until = a.Num("until", double.NaN) };
+          byKey[k] = w;
+          wants.Add(w);
+        }
+        ofItem.Add(w);
       }
+      return wants;
+    }
+
+    /// <summary>
+    /// items: [{path, since, until?}] (ms since 1970: when the delete started, and when it finished) →
+    /// {restored, missing, blocked, failed} (paths as asked), and `each`: every item's answer in the order asked. The
+    /// paths alone could not tell two deletes of one path apart: one of them came back, and both were taken as back (R5).
+    /// </summary>
+    public static string Restore(List<Args> items, IntPtr owner) {
+      List<Want> ofItem;
+      var wants = Wanted(items, out ofItem);
       var restored = new List<string>();
       var missing = new List<string>();
       var blocked = new List<string>();
       var failed = new List<string>();
-      if (wants.Count == 0) return Result(restored, missing, blocked, failed);
+      if (wants.Count == 0) return Result(restored, missing, blocked, failed, ofItem);
 
       IShellFolder bin = null;
       var pidls = new List<IntPtr>();
       try {
         bin = BinFolder();
         var records = bin == null ? new List<Record>() : Records(bin, pidls, MinSince(wants) - Slack);
+        // (one place, one item back: the same path deleted twice and asked for together — the first asked is put back,
+        // the other is in the way of it, as of anything else there)
+        var taking = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var w in wants) {
           Record best = null;
           string key = Norm(w.Path);
@@ -58,9 +79,13 @@ namespace ShellHost {
             if (!string.Equals(Norm(r.Original), key, StringComparison.OrdinalIgnoreCase)) continue;
             if (best == null || Closer(r, best, w.Since)) best = r;
           }
-          if (best == null) { missing.Add(w.Path); continue; }
+          if (best == null) { missing.Add(w.Path); w.Status = "missing"; continue; }
           // never over something already there (Windows would ask to replace it)
-          if (Win.GetFileAttributesW(Listing.LongPath(w.Path)) != Win.INVALID_ATTRIBUTES) { blocked.Add(w.Path); continue; }
+          if (Win.GetFileAttributesW(Listing.LongPath(w.Path)) != Win.INVALID_ATTRIBUTES || !taking.Add(key)) {
+            blocked.Add(w.Path);
+            w.Status = "blocked";
+            continue;
+          }
           best.Used = true;
           w.Match = best;
         }
@@ -78,13 +103,21 @@ namespace ShellHost {
             if (all || DateTime.UtcNow > until) break;
             Thread.Sleep(50);
           }
-          foreach (var w in toRestore) (Back(w) ? restored : failed).Add(w.Path);
+          foreach (var w in toRestore) {
+            w.Status = Back(w) ? "restored" : "failed";
+            (w.Status == "restored" ? restored : failed).Add(w.Path);
+          }
         }
       } finally {
         foreach (var p in pidls) Win.CoTaskMemFree(p);
         if (bin != null) Marshal.ReleaseComObject(bin);
       }
-      return Result(restored, missing, blocked, failed);
+      return Result(restored, missing, blocked, failed, ofItem);
+    }
+
+    /// <summary>each item's answer, in the order asked (an item never reached says "failed")</summary>
+    static string Each(List<Want> ofItem) {
+      return J.Arr(ofItem.ConvertAll(delegate (Want w) { return J.Q(w.Status ?? "failed"); }));
     }
 
     /// <summary>
@@ -105,9 +138,9 @@ namespace ShellHost {
         Win.GetFileAttributesW(Listing.LongPath(w.Path)) != Win.INVALID_ATTRIBUTES;
     }
 
-    static string Result(List<string> restored, List<string> missing, List<string> blocked, List<string> failed) {
+    static string Result(List<string> restored, List<string> missing, List<string> blocked, List<string> failed, List<Want> ofItem) {
       return J.Obj("restored", J.Arr(restored.ConvertAll(J.Q)), "missing", J.Arr(missing.ConvertAll(J.Q)),
-        "blocked", J.Arr(blocked.ConvertAll(J.Q)), "failed", J.Arr(failed.ConvertAll(J.Q)));
+        "blocked", J.Arr(blocked.ConvertAll(J.Q)), "failed", J.Arr(failed.ConvertAll(J.Q)), "each", Each(ofItem));
     }
 
     static double MinSince(List<Want> wants) {
@@ -255,15 +288,11 @@ namespace ShellHost {
 
     /// <summary>
     /// The recycle bin page's 完全に削除: items found as for a restore ([{path, since, until?}]), deleted from the bin with no
-    /// question (the page asked) → {deleted, missing, failed} (paths as asked).
+    /// question (the page asked) → {deleted, missing, failed} (paths as asked), and `each` (every item's, in order).
     /// </summary>
     public static string Purge(List<Args> items, IntPtr owner) {
-      var wants = new List<Want>();
-      var asked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-      foreach (var a in items) {
-        string p = a.Str("path");
-        if (asked.Add(Norm(p) + "|" + a.Num("since", 0))) wants.Add(new Want { Path = p, Since = a.Num("since", 0), Until = a.Num("until", double.NaN) });
-      }
+      List<Want> ofItem;
+      var wants = Wanted(items, out ofItem);
       var deleted = new List<string>();
       var missing = new List<string>();
       var failed = new List<string>();
@@ -281,7 +310,7 @@ namespace ShellHost {
               if (!string.Equals(Norm(r.Original), key, StringComparison.OrdinalIgnoreCase)) continue;
               if (best == null || Closer(r, best, w.Since)) best = r;
             }
-            if (best == null) { missing.Add(w.Path); continue; }
+            if (best == null) { missing.Add(w.Path); w.Status = "missing"; continue; }
             best.Used = true;
             w.Match = best;
           }
@@ -294,6 +323,7 @@ namespace ShellHost {
             if (DeleteTree(r)) {
               DeleteTree(Path.Combine(Path.GetDirectoryName(r), "$I" + Path.GetFileName(r).Substring(2)));
               deleted.Add(w.Path);
+              w.Status = "deleted";
             } else failed.Add(w.Path);
           }
           if (deleted.Count > 0) SHUpdateRecycleBinIcon(); // full or empty, on the desktop and in Explorer
@@ -302,7 +332,7 @@ namespace ShellHost {
           if (bin != null) Marshal.ReleaseComObject(bin);
         }
       }
-      return J.Obj("deleted", J.Arr(deleted.ConvertAll(J.Q)), "missing", J.Arr(missing.ConvertAll(J.Q)), "failed", J.Arr(failed.ConvertAll(J.Q)));
+      return J.Obj("deleted", J.Arr(deleted.ConvertAll(J.Q)), "missing", J.Arr(missing.ConvertAll(J.Q)), "failed", J.Arr(failed.ConvertAll(J.Q)), "each", Each(ofItem));
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool RemoveDirectoryW(string path);

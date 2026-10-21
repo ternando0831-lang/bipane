@@ -25,6 +25,8 @@ interface Want {
   owners: Map<string, number>
   waiters: Array<(url: string) => void>
   sent: boolean
+  /** asked again after an answer {cancelled} that this side did not ask for (see answered) */
+  retries?: number
 }
 type Lane = 'file' | 'folder'
 const wants = new Map<string, Want>()
@@ -137,8 +139,15 @@ function answered(w: Want, r: ThumbResult): void {
     // waiters get the URL, or 'fallback' so they can draw it themselves (a request dropped meanwhile has none left:
     // a row that came back asked anew)
     if (url && current) for (const f of w.waiters) f(url)
+  } else if (current && w.waiters.length && (w.retries ?? 0) < 2) {
+    // {cancelled} that this side did not ask for (it drops what is scrolled away: then it is not current) — the main
+    // process's deadline on a slow server, another request of the key — while its row still waits: asked again, twice
+    // at most. The row is drawn once and kept, so it showed its icon until scrolled away and back (R5)
+    w.retries = (w.retries ?? 0) + 1
+    w.sent = false
+    wants.set(w.key, w)
   }
-  // (cancelled: asked again later if the row comes back)
+  // (cancelled by this side: asked again if the row comes back)
   pumpShell()
 }
 

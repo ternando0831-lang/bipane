@@ -4,9 +4,10 @@
 import type { RestoreResult, TrashItem } from '@shared/types'
 import { t } from '@shared/i18n'
 import { fold } from '@shared/textmatch'
+import { restoreAnswers, restoreWhy } from '@shared/trash'
 import { api } from './api'
 import { alert, confirm, infoToast, modal } from './dialog'
-import { baseName, formatDate, formatSize, isInsideOf, isSamePath, parentOf, stubEntry, underFolder } from './format'
+import { baseName, formatDate, formatSize, isSamePath, parentOf, pathKey, stubEntry, topAmong, underFolder } from './format'
 import { G } from './glyphs'
 import { dateSlot } from './groups'
 import { iconEl } from './icons'
@@ -14,7 +15,7 @@ import { clearJournal, conflictsAfter, forgetRestored, journalDays, journalRecor
 import { batchLabelChanges, LABEL_NAME, setLabel, type LabelColor } from './labels'
 import { svgIcon } from './menu'
 import { shownPath } from './opreport'
-import { liveEntry, undoStep, type UndoEntry } from './undo'
+import { forgetPutBack, liveEntry, undoStep, type UndoEntry } from './undo'
 
 export interface HistoryHost {
   /** the folder the active pane shows; null on the home page or inside an archive */
@@ -150,13 +151,41 @@ function pathsOf(e: UndoEntry): string {
 
 /** The カラーラベル an item had when this app deleted it (its delete kept them in the journal; the recycle bin page puts them back too). */
 export function labelsOf(item: TrashItem): Array<[string, LabelColor]> {
-  for (const r of journalRecords()) {
-    const e = r.entry
-    if (e.kind !== 'trash' || item.deleted < e.since - 5000 || item.deleted > (e.until ?? e.since) + 5000) continue
-    if (!e.paths.some((p) => isSamePath(p, item.path))) continue
-    return e.labels.filter(([p]) => isInsideOf(p, item.path))
+  return labelsOfMany([item])[0]
+}
+/** labelsOf for many items at once: each delete's paths and labels sorted out once — item by item, a delete of
+ *  thousands was gone through for each item put back (R5) */
+export function labelsOfMany(items: readonly TrashItem[]): Array<Array<[string, LabelColor]>> {
+  type Trash = Extract<UndoEntry, { kind: 'trash' }>
+  const deletes = journalRecords()
+    .map((r) => r.entry)
+    .filter((e): e is Trash => e.kind === 'trash')
+  const sorted = new Map<Trash, { tops: Set<string>; byTop: Map<string, Array<[string, LabelColor]>> }>()
+  const sort = (e: Trash): { tops: Set<string>; byTop: Map<string, Array<[string, LabelColor]>> } => {
+    let s = sorted.get(e)
+    if (!s) {
+      const tops = new Set(e.paths.map(pathKey))
+      const byTop = new Map<string, Array<[string, LabelColor]>>()
+      for (const l of e.labels) {
+        const top = topAmong(l[0], tops)
+        if (!top) continue
+        const list = byTop.get(top)
+        if (list) list.push(l)
+        else byTop.set(top, [l])
+      }
+      sorted.set(e, (s = { tops, byTop }))
+    }
+    return s
   }
-  return []
+  return items.map((item) => {
+    const k = pathKey(item.path)
+    for (const e of deletes) {
+      if (item.deleted < e.since - 5000 || item.deleted > (e.until ?? e.since) + 5000) continue
+      const s = sort(e)
+      if (s.tops.has(k)) return s.byTop.get(k) ?? []
+    }
+    return []
+  })
 }
 
 let open = false
@@ -275,7 +304,7 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
       infoToast(t('ほかの処理が終わってから、もう一度お試しください'))
       return
     }
-    if (out === 'done') infoToast(t('元に戻しました: {label}', { label: describe(e).title }))
+    if (out === 'done') infoToast(t('元に戻しました（{label}）', { label: describe(e).title }))
     if (out === 'cancelled') b.disabled = false
     else host.changed()
     // (the journal says what changed: its listener draws the list again)
@@ -348,7 +377,8 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
   const restorePicked = h('button', 'btn hist-restore', '')
   const syncPicked = (): void => {
     const n = shown.filter((x) => picked.has(keyOf(x))).length
-    restorePicked.textContent = n ? t('選んだ {n} 項目を元に戻す', { n }) : t('選んだ項目を元に戻す')
+    // (the recycle bin page's words for the same thing: 元に戻す is Ctrl+Z's here — R5)
+    restorePicked.textContent = n ? t('選んだ {n} 個の項目を元の場所に戻す', { n }) : t('選んだ項目を元の場所に戻す')
     restorePicked.disabled = !n
     pickAll.checked = n > 0 && n === shown.length
     pickAll.indeterminate = n > 0 && n < shown.length
@@ -412,8 +442,9 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
       batchLabelChanges(() => {
         for (const [p, c] of labels) setLabel([p], c)
       })
-    infoToast(t('元に戻しました: {label}', { label: baseName(item.path) }))
-    forgetRestored(item.path, item.deleted)
+    infoToast(t('元の場所に戻しました: {label}', { label: baseName(item.path) }))
+    forgetRestored([item])
+    forgetPutBack([item])
     deleted = deleted?.filter((x) => x !== item) ?? null
     host.changed()
     if (alive && current === 'deleted') void renderDeleted()
@@ -431,31 +462,25 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
       syncPicked()
       return
     }
-    const back = new Set(r.restored.map((p) => p.toLowerCase()))
-    const done = items.filter((x) => back.has(x.path.toLowerCase()))
+    const answer = restoreAnswers(items, r)
+    const done = items.filter((_, k) => answer[k] === 'restored')
     if (done.length) {
+      const labels = labelsOfMany(done)
       batchLabelChanges(() => {
-        for (const x of done) for (const [p, c] of labelsOf(x)) setLabel([p], c)
+        for (const list of labels) for (const [p, c] of list) setLabel([p], c)
       })
-      for (const x of done) {
-        forgetRestored(x.path, x.deleted)
-        picked.delete(keyOf(x))
-      }
-      infoToast(done.length === 1 ? t('元に戻しました: {label}', { label: baseName(done[0].path) }) : t('{n} 項目を元に戻しました', { n: done.length }))
+      forgetRestored(done)
+      forgetPutBack(done)
+      for (const x of done) picked.delete(keyOf(x))
+      infoToast(done.length === 1 ? t('元の場所に戻しました: {label}', { label: baseName(done[0].path) }) : t('{n} 個の項目を元の場所に戻しました', { n: done.length }))
       host.changed()
     }
-    const why = (p: string): string =>
-      r.blocked.some((x) => isSamePath(x, p))
-        ? t('元の場所に同じ名前の項目があります')
-        : r.missing.some((x) => isSamePath(x, p))
-          ? t('ごみ箱に見つかりません')
-          : t('ごみ箱から戻せませんでした')
-    const left = items.filter((x) => !back.has(x.path.toLowerCase()))
+    const left = items.map((x, k) => ({ x, a: answer[k] })).filter((l) => l.a !== 'restored')
     // (gone from the bin meanwhile: read it again; else the ones that came back leave the list)
     deleted = r.missing.length ? null : (deleted?.filter((x) => !done.includes(x)) ?? null)
     if (alive && current === 'deleted') void renderDeleted()
     if (left.length) {
-      const lines = left.slice(0, 8).map((x) => `${baseName(x.path)}: ${why(x.path)}`)
+      const lines = left.slice(0, 8).map((l) => `${baseName(l.x.path)}: ${restoreWhy(l.a)}`)
       if (left.length > 8) lines.push(t('…他 {n} 件', { n: left.length - 8 }))
       await alert(done.length ? t('一部を元に戻せませんでした') : t('元に戻せませんでした'), lines.join('\n'))
     }
@@ -484,7 +509,7 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
     main.append(h('div', 'hist-title', baseName(item.path)), h('div', 'hist-detail', [sub, formatSize(item.size)].filter(Boolean).join(' · ')))
     main.title = item.path
     const acts = h('div', 'hist-acts')
-    const b = h('button', 'btn', t('元に戻す'))
+    const b = h('button', 'btn', t('元の場所に戻す'))
     b.addEventListener('click', () => void restoreOne(item, b))
     acts.append(b)
     row.append(icon, main, h('span', 'hist-time', formatDate(item.deleted)), acts)

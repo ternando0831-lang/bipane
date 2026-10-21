@@ -2,7 +2,7 @@ import { t } from '@shared/i18n'
 import type { StatInfo } from '@shared/types'
 import { api } from './api'
 import { alert, confirm } from './dialog'
-import { baseName, isInsideOf, uid } from './format'
+import { baseName, parentOf, pathKey, topAmong, uid } from './format'
 import type { StepState } from './journal'
 import { batchLabelChanges, forgetLabels, LABEL_NAME, labelOf, labelsUnder, setLabel, type LabelColor } from './labels'
 import { listFolder } from './listfolder'
@@ -113,6 +113,26 @@ export function liveEntry(id: string): UndoEntry | null {
   return undoStack.find((e) => e.id === id) ?? null
 }
 
+/**
+ * Items put back out of the recycle bin by hand (the recycle bin page, 「このフォルダーで削除した項目」): the deletes on
+ * Ctrl+Z's stack no longer have them to bring back — a step left with none leaves it. Only the journal knew: the next
+ * Ctrl+Z went for them, said they were not in the bin, and the press was spent (R5). `deleted`: the bin's record.
+ */
+export function forgetPutBack(items: ReadonlyArray<{ path: string; deleted: number }>): void {
+  for (let i = undoStack.length - 1; i >= 0; i--) {
+    const e = undoStack[i]
+    if (e.kind !== 'trash') continue
+    const gone = new Set(items.filter((x) => x.deleted >= e.since - 2000 && x.deleted <= (e.until ?? e.since) + 2000).map((x) => pathKey(x.path)))
+    if (!gone.size) continue
+    const left = e.paths.filter((p) => !gone.has(pathKey(p)))
+    if (left.length === e.paths.length) continue
+    if (left.length) {
+      e.paths = left
+      e.labels = e.labels.filter(([p]) => !topAmong(p, gone))
+    } else undoStack.splice(i, 1)
+  }
+}
+
 // copy / move operations journal themselves through the completion bus
 onOpCompleted((r) => {
   if (!r.journal || r.progress.error || !r.progress.results) return
@@ -150,12 +170,42 @@ export type Outcome = 'done' | 'cancelled' | 'gone'
 /** Reverse the latest entry. Resolves with the label on success, null when nothing was undone. */
 export async function undo(): Promise<string | null> {
   const e = undoStack[undoStack.length - 1]
-  return (await step(undoStack, redoStack, reverse, 'undone')) === 'done' ? (e?.label ?? null) : null
+  const done = (await step(undoStack, redoStack, reverse, 'undone')) === 'done'
+  landed = done && e ? landedBy(e, true) : []
+  return done ? (e?.label ?? null) : null
 }
 
 export async function redo(): Promise<string | null> {
   const e = redoStack[redoStack.length - 1]
-  return (await step(redoStack, undoStack, forward, 'done')) === 'done' ? (e?.label ?? null) : null
+  const done = (await step(redoStack, undoStack, forward, 'done')) === 'done'
+  landed = done && e ? landedBy(e, false) : []
+  return done ? (e?.label ?? null) : null
+}
+let landed: string[] = []
+/** The items the last Ctrl+Z / Ctrl+Y left in place (what came back, or was made again): the list selects them, as
+ *  Explorer does — what came back was there unselected among the rest (R5). Empty when the step removed what it did */
+export function steppedPaths(): string[] {
+  return landed
+}
+function landedBy(e: UndoEntry, undone: boolean): string[] {
+  switch (e.kind) {
+    case 'move':
+    case 'rename':
+      return e.items.map((i) => (undone ? i.from : i.to))
+    case 'copy':
+      return undone ? [] : e.items.map((i) => i.to)
+    case 'create':
+    case 'archive':
+      return undone ? [] : [e.path]
+    case 'trash':
+      return undone ? e.paths : []
+    case 'rotate':
+      return e.paths
+    case 'convert':
+      return e.items.map((i) => (undone ? i.from : i.to))
+    case 'label':
+      return e.items.map(([p]) => p)
+  }
 }
 
 /** null: another step is running, or there is none to take */
@@ -280,7 +330,9 @@ async function restoreTrashed(e: Extract<UndoEntry, { kind: 'trash' }>): Promise
     await alert(t('元に戻せませんでした'), notes.join('\n') || t('ごみ箱に見つかりません'))
     return 'gone'
   }
-  const back = e.labels.filter(([p]) => r.restored.some((x) => isInsideOf(p, x)))
+  // (each label by its folders, not against every item that came back: 4,000 labelled photos took 2 s — R5)
+  const restored = new Set(r.restored.map(pathKey))
+  const back = e.labels.filter(([p]) => !!topAmong(p, restored))
   // one change for all of them (each setLabel saves and redraws both panes: 300 labels were 300 of those)
   batchLabelChanges(() => {
     for (const [p, color] of back) setLabel([p], color)
@@ -300,7 +352,17 @@ async function reverse(e: UndoEntry): Promise<Outcome> {
       const merged = e.items.filter((i) => i.merged)
       const partial = e.items.filter((i) => i.partial)
       const missing = await missingOf(e.items.filter((i) => !i.merged && !i.partial).map((i) => i.to))
-      const live = e.items.filter((i) => !i.merged && !i.partial && !missing.has(i.to))
+      const found = e.items.filter((i) => !i.merged && !i.partial && !missing.has(i.to))
+      // the folder it came from is gone (deleted since, Shift+Delete leaves no step): it would fail the same way at every
+      // Ctrl+Z and keep the steps before it out of reach — left where it went, and said (R5)
+      const homeless = await missingOf([...new Set(found.map((i) => parentOf(i.from)).filter((d): d is string => !!d))])
+      const live = found.filter((i) => !homeless.has(parentOf(i.from) ?? ''))
+      const noHome = found.length - live.length
+      if (noHome) e.items = e.items.filter((i) => !found.includes(i) || live.includes(i))
+      if (!live.length && noHome) {
+        await alert(t('元に戻せませんでした'), t('移動元のフォルダーがありません'))
+        return 'gone'
+      }
       if (!live.length) {
         await alert(
           t('元に戻せませんでした'),
@@ -314,16 +376,20 @@ async function reverse(e: UndoEntry): Promise<Outcome> {
       }
       const r = await runRequest(
         { id: uid(), kind: 'move', sources: live.map((i) => i.to), targets: live.map((i) => i.from), destDir: '', policy: 'skip', verify: settings.verifyCopies },
-        t('元に戻す: {label}', { label: e.label }),
+        t('元に戻す（{label}）', { label: e.label }),
         false
       )
-      if (r.error || r.cancelled) return 'cancelled'
+      // stopped part-way (中止) or failed as a whole after some came back: those are dealt with as below — the files they
+      // replaced back out of the bin, the step left with the rest. Returned at once, they stayed in the bin, and the next
+      // Ctrl+Z took what had come back as never moved (R5)
+      if ((r.error || r.cancelled) && !r.results?.length) return 'cancelled'
       const results = r.results ?? []
       const blockedPaths = new Set(results.filter((x) => x.skipped).map((x) => x.src.toLowerCase()))
       const backPaths = new Set(results.filter((x) => !x.skipped).map((x) => x.src.toLowerCase()))
       // neither back nor left alone: it failed (in use, no access — the report at the end says which and why)
       const failed = live.filter((i) => !blockedPaths.has(i.to.toLowerCase()) && !backPaths.has(i.to.toLowerCase()))
       const notes: string[] = []
+      if (noHome) notes.push(t('移動元のフォルダーが無くなったため {n} 件は移動先に残しました', { n: noHome }))
       const blocked = blockedPaths.size
       if (blocked) notes.push(t('元の場所に同じ名前の項目があるため {n} 件は戻していません', { n: blocked }))
       // those stay where they were moved to: the entry (and a redo) is about the rest
@@ -332,7 +398,7 @@ async function reverse(e: UndoEntry): Promise<Outcome> {
         // nothing came back. Failed (in use…): the step stays on the stack — the next Ctrl+Z tries it again, not an
         // older, unrelated step. Every name taken at the origin: nothing left to undo
         if (notes.length) void alert(t('元に戻せませんでした'), notes.join('\n'))
-        return failed.length ? 'cancelled' : 'gone'
+        return failed.length || r.cancelled ? 'cancelled' : 'gone'
       }
       // the files they replaced, back out of the recycle bin into the places they left free (only where an item came
       // back: one still at its destination holds that place)
@@ -395,7 +461,7 @@ async function reverse(e: UndoEntry): Promise<Outcome> {
     case 'trash':
       return restoreTrashed(e)
     case 'rotate':
-      return turnPictures(e.paths, !e.cw, t('元に戻せませんでした'))
+      return turnPictures(e, !e.cw, t('元に戻せませんでした'))
     case 'convert':
       return binConverted(e)
     case 'label':
@@ -453,7 +519,7 @@ async function forward(e: UndoEntry): Promise<Outcome> {
       }
       const r = await runRequest(
         { id: uid(), kind: e.kind, sources: items.map((i) => i.from), targets: items.map((i) => i.to), destDir: '', policy: 'skip', verify: settings.verifyCopies },
-        t('やり直す: {label}', { label: e.label }),
+        t('やり直す（{label}）', { label: e.label }),
         false
       )
       const results = r.results ?? []
@@ -464,7 +530,10 @@ async function forward(e: UndoEntry): Promise<Outcome> {
       // a file binned again just now whose item did not come (failed, stopped): back to its place out of the bin
       const unbin = window ? toBin.filter((i) => !redone.has(i.from.toLowerCase())) : []
       if (unbin.length && window) await api.fs.restoreTrash(unbin.map((i) => ({ path: i.to, since: window!.since, until: window!.until }))).catch(() => undefined)
-      if (r.error || r.cancelled) return 'cancelled'
+      // stopped part-way: what was done again is the step now (the next Ctrl+Z takes back just that); the rest stays
+      // undone. Left as it was, the step was redone over again — the next one binned the copies made here, taking them
+      // for the files they had replaced (R5)
+      if ((r.error || r.cancelled) && !redone.size) return 'cancelled'
       if (!redone.size) {
         // nothing done again. Failed (in use…, the report said why): it stays to be redone later. Every name taken: gone
         if (skipped.size) void alert(t('やり直せませんでした'), t('同じ名前の項目が既にあるため {n} 件はやり直していません', { n: skipped.size }))
@@ -504,7 +573,8 @@ async function forward(e: UndoEntry): Promise<Outcome> {
       e.paths = gone
       e.since = since
       e.until = until
-      e.labels = labels.filter(([p]) => gone.some((g) => isInsideOf(p, g)))
+      const goneKeys = new Set(gone.map(pathKey))
+      e.labels = labels.filter(([p]) => !!topAmong(p, goneKeys))
       return 'done'
     }
     case 'create': {
@@ -550,7 +620,7 @@ async function forward(e: UndoEntry): Promise<Outcome> {
     case 'rename':
       return renameSteps(e.items, t('やり直せませんでした'))
     case 'rotate':
-      return turnPictures(e.paths, e.cw, t('やり直せませんでした'))
+      return turnPictures(e, e.cw, t('やり直せませんでした'))
     case 'convert':
       return convertAgain(e)
     case 'label':
@@ -592,20 +662,23 @@ async function binConverted(e: Extract<UndoEntry, { kind: 'convert' }>): Promise
 /** Redo of 画像を変換: each copy made again (a name taken meanwhile is left alone) */
 async function convertAgain(e: Extract<UndoEntry, { kind: 'convert' }>): Promise<Outcome> {
   const failed: string[] = []
-  let made = 0
+  const made: typeof e.items = []
   for (const i of e.items) {
     if (await api.fs.exists(i.to)) continue
     try {
       await api.shell.convertImage({ path: i.from, dest: i.to, format: e.format, max: e.max, quality: e.quality })
       i.made = Date.now()
       i.size = (await api.fs.stat(i.to))?.size ?? 0
-      made++
+      made.push(i)
     } catch (err) {
       failed.push(`${baseName(i.from)}: ${(err as Error).message}`)
     }
   }
   if (failed.length) await alert(t('やり直せませんでした'), failed.join('\n'))
-  return made ? 'done' : 'gone'
+  // the step is what was made this time: a name taken meanwhile is another app's file, and the next undo asked to bin it
+  // as "changed since it was made" (R5)
+  if (made.length) e.items = made
+  return made.length ? 'done' : 'gone'
 }
 
 /**
@@ -620,18 +693,27 @@ export function labelWithUndo(paths: string[], color: LabelColor | null): void {
   pushUndo({ kind: 'label', items, color, label: color ? t('ラベル: {color}', { color: LABEL_NAME[color] }) : t('ラベルを外す') })
 }
 
-/** A quarter turn of each picture (the helper: a JPEG's orientation tag, else its pixels). Gone when none is there */
-async function turnPictures(paths: string[], cw: boolean, failTitle: string): Promise<Outcome> {
-  const missing = await missingOf(paths)
-  const live = paths.filter((p) => !missing.has(p))
+/** A quarter turn of each picture of the step (the helper: a JPEG's orientation tag, else its pixels). Gone when none
+ *  is there. The step keeps only those that turned: one that failed would be turned again by the next redo or undo
+ *  alone, a quarter too far (R5) */
+async function turnPictures(e: Extract<UndoEntry, { kind: 'rotate' }>, cw: boolean, failTitle: string): Promise<Outcome> {
+  const missing = await missingOf(e.paths)
+  const live = e.paths.filter((p) => !missing.has(p))
   if (!live.length) {
     await alert(failTitle, t('画像が見つかりません'))
     return 'gone'
   }
   const failed: string[] = []
-  for (const p of live) await api.shell.rotateImage(p, cw).catch((err: Error) => failed.push(`${baseName(p)}: ${err.message}`))
+  const turned: string[] = []
+  for (const p of live)
+    await api.shell.rotateImage(p, cw).then(
+      () => turned.push(p),
+      (err: Error) => failed.push(`${baseName(p)}: ${err.message}`)
+    )
   if (failed.length) await alert(failTitle, failed.join('\n'))
-  return failed.length === live.length ? 'cancelled' : 'done'
+  if (!turned.length) return 'cancelled'
+  e.paths = turned
+  return 'done'
 }
 
 async function renameSteps(pairs: Array<{ from: string; to: string }>, failTitle: string): Promise<Outcome> {

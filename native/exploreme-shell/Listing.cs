@@ -11,6 +11,26 @@ namespace ShellHost {
     static readonly System.Globalization.CultureInfo Inv = System.Globalization.CultureInfo.InvariantCulture;
     static readonly IntPtr INVALID = new IntPtr(-1);
 
+    /// <summary>
+    /// The folder `p` is in, as Path.GetDirectoryName answers — null for a drive's root and a share's (\\server\share)
+    /// — without .NET Framework's MAX_PATH check: built as this exe is, GetDirectoryName threw PathTooLongException for a
+    /// 291-character path (GetFileName and Combine did not; measured 2026-10-21). Rotating such a picture, or a command
+    /// from Windows' menu on it, failed with .NET's words (R5).
+    /// </summary>
+    public static string ParentDir(string p) {
+      string s = p.Replace('/', '\\');
+      int i = s.LastIndexOf('\\');
+      if (s.StartsWith(@"\\")) {
+        int server = s.IndexOf('\\', 2);
+        int share = server < 0 ? -1 : s.IndexOf('\\', server + 1);
+        if (share < 0 || i < share) return null;
+        return s.Substring(0, i);
+      }
+      if (i < 0) return null;
+      if (i == 2 && s[1] == ':') return s.Length > 3 ? s.Substring(0, 3) : null; // C:\x → C:\ ; C:\ → none
+      return s.Substring(0, i);
+    }
+
     /// <summary>`\\?\` form so paths longer than MAX_PATH work.</summary>
     public static string LongPath(string p) {
       if (p.StartsWith(@"\\?\")) return p;

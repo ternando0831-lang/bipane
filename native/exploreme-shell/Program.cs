@@ -288,6 +288,8 @@ namespace ShellHost {
         case "driveEject": OnOwnSta(id, delegate { return ShellMenu.EjectDrive(a.Str("path"), a.Bool("probe"), Hwnd(a)); }); break;
         case "share": ShareSheet.Start(id, a.Strs("paths"), Hwnd(a)); break;
         case "props": OnUi(id, delegate { return ShellOps.Properties(a.Strs("paths")); }); break;
+        // (the drag runs its own loop on the UI thread until the drop: the menus and the clipboard wait that long)
+        case "dragOut": OnUi(id, delegate { return DragOut.Run(a.Strs("paths"), Hwnd(a)); }); break;
         case "clipWrite": OnUi(id, delegate { return ShellOps.ClipWrite(a.Strs("paths"), a.Bool("cut")); }); break;
         case "clipRead": OnUi(id, delegate { return ShellOps.ClipRead(); }); break;
         case "openWith": OnOwnSta(id, delegate { return ShellOps.OpenWith(a.Str("path"), Hwnd(a)); }); break;
@@ -300,7 +302,7 @@ namespace ShellHost {
         case "theme": OnUi(id, delegate { ShellMenu.SetDark(a.Bool("dark")); return "null"; }); break;
         case "mica": OnPool(id, delegate { return ShellOps.ExtendFrame(new IntPtr(Convert.ToInt64(a.StrOr("hwnd", "0")))); }); break;
         case "indexCovered": OnPool(id, delegate { return IndexSearch.Covered(a.Str("path")); }); break;
-        case "indexSearch": OnPool(id, delegate { return IndexSearch.Query(a.Str("path"), a.Str("query"), a.Bool("content"), a.Int("max", 5000)); }); break;
+        case "indexSearch": OnPool(id, delegate { return IndexSearch.Query(a.Str("path"), a.Str("query"), a.Bool("content"), a.Int("max", 5000), a.Bool("includeHidden"), a.Has("skip") ? a.Strs("skip").ToArray() : null); }); break;
         case "defaultFmGet": OnPool(id, delegate { return DefaultFm.Get(a.Str("command")); }); break;
         case "defaultFmSet": OnPool(id, delegate { return DefaultFm.Set(a.Bool("on"), a.Str("command"), a.Str("label"), a.Str("icon")); }); break;
         case "everythingStatus": OnPool(id, delegate { return Everything.Status(); }); break;

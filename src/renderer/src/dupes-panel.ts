@@ -6,6 +6,7 @@ import { t } from '@shared/i18n'
 import { api } from './api'
 import { alert, infoToast, modal, ProgressToast } from './dialog'
 import { baseName, formatDate, formatSize, parentOf, uid } from './format'
+import { timeOrder } from '@shared/compare'
 import type { PaneView } from './pane'
 import { settings } from './state'
 
@@ -77,7 +78,11 @@ export async function findDuplicates(pane: PaneView): Promise<void> {
   if (r.cancelled) return toast.finish(t('中止しました'))
   toast.finish(r.groups.length ? t('{n} 組見つかりました', { n: r.groups.length }) : t('中身が同じファイルはありませんでした'))
   if (!r.groups.length) {
-    if (r.cloudSkipped) infoToast(t('クラウドのみのファイル {n} 個は比べていません', { n: r.cloudSkipped }), 4000)
+    const said = [
+      ...(r.cloudSkipped ? [t('クラウドのみのファイル {n} 個は比べていません', { n: r.cloudSkipped })] : []),
+      ...(r.unread ? [t('読み取れなかったファイル {n} 個は比べていません', { n: r.unread })] : [])
+    ]
+    if (said.length) infoToast(said.join('　'), 4000)
     return
   }
   await showGroups(pane, root, r)
@@ -94,19 +99,25 @@ async function showGroups(pane: PaneView, root: string, r: DupeResult): Promise<
     if (trashBtn) trashBtn.disabled = !picked.length
   }
   let trashBtn: HTMLButtonElement | null = null
-  /** in each group, all but the one to keep: the oldest (by modified time) or the newest */
+  /** in each group, all but the one to keep: the oldest (by modified time) or the newest. Times the same (within FAT's
+   *  2 s): the one with the shorter name — the original, mostly, beside "(2)" and "- コピー"; by index the first was
+   *  kept, and the two buttons picked the same file without a word (R5) */
   const keep = (which: 'old' | 'new'): void => {
     for (const g of groups) {
       const times = g.mtimes
       let k = 0
-      for (let i = 1; i < times.length; i++) if (which === 'old' ? times[i] < times[k] : times[i] > times[k]) k = i
+      for (let i = 1; i < times.length; i++) {
+        const by = timeOrder(times[i], times[k])
+        if ((which === 'old' ? by < 0 : by > 0) || (by === 0 && baseName(g.paths[i]).length < baseName(g.paths[k]).length)) k = i
+      }
       for (const b of boxes) if (b.group === g) b.box.checked = b.i !== k
     }
     recount()
   }
+  // (directly in the folder searched: its name — it said ".")
   const rel = (p: string): string => {
     const d = parentOf(p) ?? ''
-    return d.toLowerCase().startsWith(root.toLowerCase()) ? d.slice(root.length).replace(/^\\/, '') || '.' : d
+    return d.toLowerCase().startsWith(root.toLowerCase()) ? d.slice(root.length).replace(/^\\/, '') || baseName(root) || root : d
   }
   const wasted = r.groups.reduce((s, g) => s + g.size * (g.paths.length - 1), 0)
   const v = await modal({
@@ -134,14 +145,23 @@ async function showGroups(pane: PaneView, root: string, r: DupeResult): Promise<
       const list = el('div', 'dup-list')
       for (const g of groups) {
         const box = el('div', 'dup-group')
-        box.append(el('div', 'dup-group-head', t('{size}・{n} 個', { size: formatSize(g.size), n: g.paths.length })))
+        const sameTime = g.mtimes.every((m) => timeOrder(m, g.mtimes[0]) === 0)
+        box.append(
+          el(
+            'div',
+            'dup-group-head',
+            t('{size}・{n} 個', { size: formatSize(g.size), n: g.paths.length }) + (sameTime && g.paths.length > 1 ? t('・日時も同じ（名前の短いものを残します）') : '')
+          )
+        )
         g.paths.forEach((p, i) => {
           const row = el('label', 'dup-row')
           const cb = el('input')
           cb.type = 'checkbox'
           cb.addEventListener('change', recount)
           boxes.push({ box: cb, path: p, group: g, i })
-          row.title = p
+          // (opened to look at it before choosing: there was no way from here — the two clicks leave its box as it was)
+          row.addEventListener('dblclick', () => void api.shell.open(p).then((err) => err && infoToast(err, 4000)))
+          row.title = p + '\n' + t('ダブルクリックで開く')
           row.append(cb, el('span', 'dup-name', baseName(p)), el('span', 'dup-dir', rel(p)), el('span', 'dup-date', formatDate(g.mtimes[i])))
           box.append(row)
         })
@@ -150,6 +170,7 @@ async function showGroups(pane: PaneView, root: string, r: DupeResult): Promise<
       const notes: string[] = []
       if (r.groups.length > SHOW_MAX) notes.push(t('大きい順に {n} 組を表示しています', { n: SHOW_MAX }))
       if (r.cloudSkipped) notes.push(t('クラウドのみのファイル {n} 個は比べていません', { n: r.cloudSkipped }))
+      if (r.unread) notes.push(t('読み取れなかったファイル {n} 個は比べていません', { n: r.unread }))
       if (r.truncated) notes.push(t('ファイルが多いため、途中までで比べました'))
       c.append(head, list, ...(notes.length ? [el('p', 'dialog-note', notes.join('　'))] : []))
       setTimeout(() => {

@@ -28,7 +28,7 @@ const known = new Set(Object.keys(en))
 
 // the same key translated differently in two area files: the later one silently wins
 {
-  const areas = ['common', 'pane', 'renderer', 'page', 'main', 'features', 'settings', 'v014', 'v015', 'v016']
+  const areas = ['common', 'pane', 'renderer', 'page', 'main', 'features', 'settings', 'v014', 'v015', 'v016', 'v017']
   const seen = new Map()
   for (const a of areas) {
     const src = readFileSync(join(root, `src/shared/locales/en/${a}.ts`), 'utf8')

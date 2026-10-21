@@ -17,7 +17,7 @@ export async function restoreTrash(items: Array<{ path: string; since: number; u
   const list = (Array.isArray(items) ? items : [])
     .filter((i) => i && typeof i.path === 'string' && typeof i.since === 'number')
     .map((i) => ({ path: i.path, since: i.since, ...(typeof i.until === 'number' ? { until: i.until } : {}) }))
-  const out: RestoreResult = { restored: [], missing: [], blocked: [], failed: [] }
+  const out: RestoreResult = { restored: [], missing: [], blocked: [], failed: [], each: [] }
   if (!list.length) return out
   if (!host.available()) throw new Error(t('補助プロセスが動いていないため、ごみ箱から戻せません'))
   for (let i = 0; i < list.length; i += 5000) {
@@ -32,6 +32,9 @@ export async function restoreTrash(items: Array<{ path: string; since: number; u
     out.missing.push(...r.missing)
     out.blocked.push(...r.blocked)
     out.failed.push(...r.failed)
+    // (one answer per item asked, chunk by chunk; an older helper without them: none at all)
+    if (out.each && Array.isArray(r.each) && r.each.length === Math.min(5000, list.length - i)) out.each.push(...r.each)
+    else delete out.each
   }
   return out
 }
@@ -44,7 +47,8 @@ export async function restoreTrash(items: Array<{ path: string; since: number; u
 export async function trashList(folder: string, max: number): Promise<TrashItem[]> {
   if (typeof folder !== 'string' || !/^[A-Za-z]:\\/.test(folder) || serverOf(folder)) return []
   if (!host.available()) throw new Error(t('補助プロセスが動いていないため、ごみ箱を読めません'))
-  const n = Math.min(5000, Math.max(1, Math.floor(Number(max) || 0)))
+  // (one past the page's 5,000: it tells there were more)
+  const n = Math.min(5001, Math.max(1, Math.floor(Number(max) || 0)))
   try {
     const r = await host.call<TrashItem[]>('trashList', { folder, max: n }, 60_000)
     return Array.isArray(r) ? r : []
@@ -62,7 +66,7 @@ export async function purgeTrash(items: Array<{ path: string; since: number; unt
   const list = (Array.isArray(items) ? items : [])
     .filter((i) => i && typeof i.path === 'string' && typeof i.since === 'number')
     .map((i) => ({ path: i.path, since: i.since, ...(typeof i.until === 'number' ? { until: i.until } : {}) }))
-  const out: PurgeResult = { deleted: [], missing: [], failed: [] }
+  const out: PurgeResult = { deleted: [], missing: [], failed: [], each: [] }
   if (!list.length) return out
   if (!host.available()) throw new Error(t('補助プロセスが動いていないため、ごみ箱を操作できません'))
   for (let i = 0; i < list.length; i += 5000) {
@@ -76,6 +80,8 @@ export async function purgeTrash(items: Array<{ path: string; since: number; unt
     out.deleted.push(...r.deleted)
     out.missing.push(...r.missing)
     out.failed.push(...r.failed)
+    if (out.each && Array.isArray(r.each) && r.each.length === Math.min(5000, list.length - i)) out.each.push(...r.each)
+    else delete out.each
   }
   return out
 }

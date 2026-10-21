@@ -80,7 +80,9 @@ function pump(): void {
     const w = waiting.shift()!
     const id = uid()
     jobs.set(id, w)
-    void api.fs.dirSize({ id, path: w.path })
+    // (always counted anew: this side has decided it is due — its own minute passed, it was marked stale, or asked again
+    // — and the main process's minute gave the old total back as new, the mark gone: R5)
+    void api.fs.dirSize({ id, path: w.path, fresh: true })
   }
 }
 

@@ -13,7 +13,7 @@ import { isNetworkPath } from './exists'
 import { HomeView } from './home'
 import { TrashView } from './trash'
 import { isRecycleBinName } from '@shared/trash'
-import { alert, confirm, infoToast, isDialogOpen, modal, ProgressToast, prompt } from './dialog'
+import { alert, confirm, infoToast, isDialogOpen, modal, prompt } from './dialog'
 import { noteArchive, readOnlyNotice } from './archives'
 import {
   baseName,
@@ -32,10 +32,12 @@ import {
   isTrashPath,
   TRASH_PATH,
   isInsideOf,
+  isSameFolderTransfer,
   isSamePath,
   joinPath,
   normalizePath,
   parentOf,
+  pathKey,
   rememberTypeNames,
   sortEntries,
   stubEntry,
@@ -54,10 +56,12 @@ import { G } from './glyphs'
 import {
   askRemovePermanent,
   canPaste,
+  cancelCut,
   compressPaths,
   copyOrMove,
   copyToClipboard,
   ensureArchivePassword,
+  hasCut,
   isCut,
   packBase,
   pasteInto,
@@ -70,7 +74,7 @@ import {
   zipPaths
 } from './ops'
 import { packDialog } from './pack-dialog'
-import { convertDialog } from './image-dialog'
+import { computeHash, convertSelected, FILM_EXTS, isPicture, ROTATABLE, rotateSelected, unblockSelected } from './pane-tools'
 import {
   clampColumn,
   COLUMN_ORDER,
@@ -88,7 +92,6 @@ import {
   rememberFolderView,
   settings,
   sortForFolder,
-  VIEW_LABEL,
   VIEW_MODES,
   WHEEL_MODES,
   isGridView,
@@ -106,17 +109,18 @@ import {
   type Tab,
   type ViewMode
 } from './state'
-import { isMediaFile, isPictureOrVideo, MEDIA_VIDEO_EXTS } from '@shared/formats'
+import { isMediaFile } from '@shared/formats'
 import { labelWithUndo, pushUndo, redoLabel, undoLabel } from './undo'
 import { isHeld } from './held'
 import { keyLabel, keyNote, withKey } from './keys'
 import { EASE, motionOk } from './motion'
 import { apps, openInCode, shareFiles } from './apps'
 import { batchRenameDialog, type RenamePair } from './rename-dialog'
-import { commonLabel, forgetLabels, LABEL_COLORS, LABEL_HEX, LABEL_NAME, labeledPaths, labelOf, labelsUnder, setLabel, type LabelColor } from './labels'
+import { commonLabel, forgetLabels, LABEL_COLORS, LABEL_HEX, LABEL_NAME, labeledPaths, labelOf, labelsUnder, type LabelColor } from './labels'
 import { listFolder } from './listfolder'
 import { cancelSize, dropWaiting, folderSize, onSizeUpdate, requestSize } from './dirsize'
 import { rankThumbs, shellThumb, thumbKey, videoThumb } from './thumbs'
+import { setPressed } from './aria'
 
 
 /** Tabs whose folder is being opened (a non-silent load in flight). Shared by both panes: Ctrl+U hands a tab to the
@@ -130,8 +134,20 @@ let draggingTab: { from: PaneView; id: string } | null = null
 let draggedPaths: Set<string> | null = null
 window.addEventListener('pointerdown', () => (draggedPaths = null), true)
 
+/** items on their way to the recycle bin (lower-cased paths), from either pane. Delete pressed again before it ended
+ *  (the list still showing what was going) sent the same items again — "could not delete", and its undo twice over
+ *  (R4); held per pane, it also ignored a Delete in another tab of the pane until the first one ended (R5) */
+const deletingPaths = new Set<string>()
+
 /** グループで表示: the height of a group's header band */
 const GROUP_HEAD_H = 34
+/** a drag held over a folder: the pointer is at rest while it stays this close to where the wait began */
+const SPRING_REST_PX = 6
+/** 上へ (Alt+↑): the folder above; from a drive's or a server's top, the home page — Explorer goes to PC, whose drives
+ *  are on the home page here (it did nothing at all: R5, the user's choice 2026-10-21). Null on a page */
+function upFrom(p: string): string | null {
+  return parentOf(p) ?? (isPagePath(p) ? null : HOME_PATH)
+}
 /** 撮影日時 / 寸法 / 長さ already read, by lower-cased path and modified time */
 const takenCache = new Map<string, MediaProps>()
 const NO_MEDIA: MediaProps = { taken: 0, w: 0, h: 0, dur: 0 }
@@ -272,16 +288,6 @@ const COMPARE_TITLE: Record<Exclude<CompareMark, 'same'>, string> = {
  * offers copy/link only, so "move" is requested only when it is actually on the table. The copy-vs-move
  * decision for the file operation itself is made at drop time from the modifier keys and drives.
  */
-/**
- * Videos: Explorer draws their thumbnails in a film strip (it is the view's doing — Windows hands out the frame
- * alone), so they are told from photos at a glance. The containers known as video, and .ts / .mts (a camcorder's; a
- * TypeScript file gets no thumbnail and never gets here).
- */
-const FILM_EXTS = new Set([...VIDEO_EXT, ...MEDIA_VIDEO_EXTS, '.ts', '.mts'])
-/** 画像を回転 (F4): the formats Windows can write again (a JPEG's turn is its orientation tag, when it has one) */
-const ROTATABLE = new Set(['.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.bmp', '.gif', '.tif', '.tiff', '.jxr', '.wdp'])
-/** 画像を変換 (F4): a picture Windows' codecs read (not a video, not SVG: drawn by Chromium, no codec) */
-const isPicture = (ext: string): boolean => isPictureOrVideo(ext) && !FILM_EXTS.has(ext) && ext !== '.svg'
 /** Shortcuts and links (junctions, symbolic links): Explorer puts an arrow on their icon — a junction looks like any
  *  folder otherwise, and emptying it empties what it points at */
 const isLinkLike = (e: Entry): boolean => e.isLink || (!e.isDir && (e.ext === '.lnk' || e.ext === '.url'))
@@ -417,7 +423,8 @@ export class PaneView {
   private modClick: { path: string; shift: boolean; ctrl: boolean } | null = null
   /** in-place rename in progress (F2): the row must survive re-renders until Enter / Esc / blur. `ext`: the extension
    *  kept out of the box (extensions hidden, as Explorer does), put back on when it is done */
-  private editing: { path: string; row: HTMLElement; input: HTMLInputElement; done: boolean; ext: string } | null = null
+  /** `checking`: a commit is asking whether the name is taken — another Enter, or a click away, waits for it */
+  private editing: { path: string; row: HTMLElement; input: HTMLInputElement; done: boolean; ext: string; checking?: boolean } | null = null
   private refreshAfterEdit = false
 
   /** the start page, shown instead of the list while the tab's path is `home:` */
@@ -501,11 +508,14 @@ export class PaneView {
 
   /** 前回のタブ: these tabs back in this pane — in place of the lone home tab this start opened (not one more beside
    *  them), else after the tabs open now; the one that was current is current again. */
-  restoreTabs(tabs: Array<{ path: string; view?: ViewMode }>, current: number): void {
+  restoreTabs(tabs: Array<{ path: string; view?: ViewMode }>, current: number): boolean {
     // (a pinned tab is open already — it comes back at every start: not a second time)
     const pinned = this.tabs.filter((x) => x.pinned)
+    const was = tabs[current]
     tabs = tabs.filter((x) => !pinned.some((q) => isSamePath(q.path, x.path)))
-    if (!tabs.length) return
+    if (!tabs.length) return false
+    // (the current one by itself, not by its place before the pinned ones were taken out: it was one off — R5)
+    current = Math.max(0, was ? tabs.indexOf(was) : 0)
     // the lone home tab this start opened, after the pinned tabs (it stayed, beside the tabs brought back)
     const lone = this.tabs.length === pinned.length + 1 && this.isHome
     if (lone && pinned.length) {
@@ -514,7 +524,7 @@ export class PaneView {
       this.switchTab(pinned.length + Math.max(0, Math.min(current, made.length - 1)), null)
       for (const x of made) void this.load(x, x !== this.tab)
       this.host.persist()
-      return
+      return true
     }
     const made = tabs.map((x) => newTab(x.path, x.view ?? 'details'))
     const prev = this.tabs[this.active] ?? null
@@ -523,6 +533,7 @@ export class PaneView {
     this.switchTab(first + Math.max(0, Math.min(current, made.length - 1)), lone ? null : prev)
     for (const x of made) void this.load(x, x !== this.tab)
     this.host.persist()
+    return true
   }
 
   get isHome(): boolean {
@@ -541,7 +552,7 @@ export class PaneView {
     return !!this.tab?.archive
   }
   /** true — and says so — when the folder shown is inside an archive (the write it was asked for does not happen) */
-  private readOnly(): boolean {
+  readOnly(): boolean {
     if (!this.inArchive) return false
     readOnlyNotice()
     return true
@@ -614,6 +625,14 @@ export class PaneView {
       }
     }
     this.clampIndices()
+  }
+  /** The window went to a monitor of another scale: rows made again, their icons and thumbnails asked at its size
+   *  (they stayed at the old one, blurred or too sharp: R5). Not under a name being edited */
+  redrawForScale(): void {
+    if (this.editing) return
+    if (this.isHome) return void this.home.render()
+    this.invalidate()
+    this.renderList()
   }
   /** The entries themselves changed (load, refresh): rebuild the row DOM on the next render. */
   invalidate(): void {
@@ -717,6 +736,9 @@ export class PaneView {
     this.filterMode.append(svg(ICON.search))
     // × clears the filter (or leaves the search) — shown while one is in force, which the box's underline also says
     this.filterClear.addEventListener('mousedown', (e) => e.preventDefault())
+    // not a Tab stop (Esc does it from the box): Tab after typing, then Enter to open the match, took the filter away (R5)
+    this.filterClear.tabIndex = -1
+    this.filterClear.setAttribute('aria-label', t('絞り込み・検索を解除'))
     this.filterClear.addEventListener('click', () => {
       this.clearFilterAndSearch()
       this.focus()
@@ -724,7 +746,7 @@ export class PaneView {
     this.filterWrap.append(this.filterInput, this.filterClear, this.contentBtn, this.filterMode)
     this.contentBtn.addEventListener('click', () => {
       this.searchContent = !this.searchContent
-      this.contentBtn.classList.toggle('on', this.searchContent)
+      setPressed(this.contentBtn, this.searchContent)
       const q = this.tab.search?.query
       if (this.tab.searchMode && q && !this.tab.search?.kind) void this.startSearch(q)
       else this.filterInput.focus()
@@ -742,6 +764,8 @@ export class PaneView {
     this.keepListFocus(this.crumbs)
     this.keepListFocus(this.statusViews)
     this.scroller.append(this.spacer, this.rows, this.empty)
+    // (said when it says something — an empty folder, an error, no matches: a screen reader heard nothing, R5)
+    this.empty.setAttribute('role', 'status')
     // status bar: counts on the left, the two layout toggles on the right (like Explorer)
     for (const [mode, label, shortcut] of [['details', t('詳細'), 'Ctrl+Shift+6'], ['large', t('大アイコン'), 'Ctrl+Shift+2']] as const) {
       const b = this.keyTip(h('button', 'sb-view', { 'data-mode': mode }, svg(ICON[mode])), label, 'view-' + mode, shortcut)
@@ -1162,13 +1186,30 @@ export class PaneView {
       this.scroller.classList.toggle('drop-here', !into)
       // held over a folder: it opens, and the drag goes on inside it (E2)
       const dir = into ? into.path : null
-      this.springOver(dir && 'row:' + dir.toLowerCase(), () => dir && void this.navigate(dir))
+      this.springOver(dir && 'row:' + dir.toLowerCase(), () => dir && void this.navigate(dir), { x: e.clientX, y: e.clientY })
     })
     this.scroller.addEventListener('dragleave', (e) => {
       if (!this.scroller.contains(e.relatedTarget as Node)) {
         this.clearDropHints()
         this.springOver(null)
       }
+    })
+    // files dropped on the recycle bin page go into the bin (Shift: for good), as onto Explorer's ごみ箱 — there was no
+    // drop there, and the window's own default said a drop would do something (R5)
+    this.trash.root.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer?.types.includes('Files') || draggingTab) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'move'
+      this.trash.root.classList.add('drop-here')
+    })
+    this.trash.root.addEventListener('dragleave', (e) => {
+      if (!this.trash.root.contains(e.relatedTarget as Node)) this.trash.root.classList.remove('drop-here')
+    })
+    this.trash.root.addEventListener('drop', (e) => {
+      e.preventDefault()
+      this.trash.root.classList.remove('drop-here')
+      draggedPaths = null
+      void this.binDropped(api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? [])), e.shiftKey)
     })
     this.scroller.addEventListener('drop', (e) => {
       e.preventDefault()
@@ -1296,7 +1337,9 @@ export class PaneView {
     // filter / search box
     // 入力しながら検索: not on the letters an IME is still converting (かな → 漢字) — when they are settled
     this.filterInput.addEventListener('compositionend', () => {
-      if (this.tab.searchMode) this.typedSearch()
+      // (a page narrows its own list, as the input does below: a search mode left from a folder started a search rooted
+      // at "trash:" here, and the page's filter was gone — R5)
+      if (this.tab.searchMode && !this.isPage) this.typedSearch()
     })
     this.filterInput.addEventListener('input', (e) => {
       // the recycle bin page narrows its own list (it searches nothing below)
@@ -1395,9 +1438,10 @@ export class PaneView {
       const tab = this.tabs[i]
       // (only the marks: the hover timer runs on while the files stay over the same tab — dragover comes every 50 ms)
       this.clearTabDropMarks(tab?.id)
-      if (!tabEl || !tab || isPagePath(tab.path) || tab.archive) return // (nothing goes into an archive)
+      // (nothing goes into an archive, nor onto the home page; onto the recycle bin's tab: into the bin)
+      if (!tabEl || !tab || (isPagePath(tab.path) && !isTrashPath(tab.path)) || tab.archive) return
       e.preventDefault()
-      e.dataTransfer.dropEffect = dropEffectFor(e)
+      e.dataTransfer.dropEffect = isTrashPath(tab.path) ? 'move' : dropEffectFor(e)
       tabEl.classList.add('drop-target')
       if (this.tabHover?.id !== tab.id) {
         if (this.tabHover) clearTimeout(this.tabHover.timer)
@@ -1427,6 +1471,10 @@ export class PaneView {
       const tabEl = (e.target as HTMLElement).closest<HTMLElement>('.tab')
       const tab = tabEl ? this.tabs[Number(tabEl.dataset['i'])] : undefined
       this.clearTabDropMarks()
+      if (tab && isTrashPath(tab.path)) {
+        draggedPaths = null
+        return void this.binDropped(api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? [])), e.shiftKey)
+      }
       if (!tab || isPagePath(tab.path) || tab.archive) return
       const paths = api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? []))
       void this.dropPaths(paths, tab.path, e.ctrlKey ? 'copy' : e.shiftKey ? 'move' : null)
@@ -1521,14 +1569,18 @@ export class PaneView {
 
   /** Files held over one place (`key`) while dragging: `open` it after 高度な設定's time, as the tabs already did — a
    *  folder in the list, a part of the path (E2). Moving to another place starts over; null: off any. */
-  private spring: { key: string; timer: number } | null = null
-  private springOver(key: string | null, open?: () => void): void {
-    if (this.spring?.key === key) return
-    if (this.spring) clearTimeout(this.spring.timer)
+  private spring: { key: string; timer: number; at?: { x: number; y: number } } | null = null
+  /** `at`: where the pointer is — the time is counted from when it came to rest there (it moves on: counted anew). A
+   *  folder passed over slowly on the way to another one opened under the drag, and its rows became where it went (R5) */
+  private springOver(key: string | null, open?: () => void, at?: { x: number; y: number }): void {
+    const s = this.spring
+    if (s?.key === key && (!at || !s.at || Math.hypot(at.x - s.at.x, at.y - s.at.y) <= SPRING_REST_PX)) return
+    if (s) clearTimeout(s.timer)
     this.spring = null
     if (!key || !open) return
     this.spring = {
       key,
+      at,
       timer: window.setTimeout(() => {
         this.spring = null
         open()
@@ -1551,7 +1603,9 @@ export class PaneView {
     this.bgRun = !activate && cur ? { from: cur.id, at } : null
     this.tabs.splice(at, 0, t)
     this.newTabId = t.id // its first drawing slides it in (the tab strip is redrawn on every render)
-    if (activate) this.switchTab(at)
+    // (the tab that was showing, as switchTab asks after a splice: a duplicate of a tab to the left of it took its
+    // number, and its scroll position — R5)
+    if (activate) this.switchTab(at, cur ?? null)
     else {
       this.renderTabs()
       this.host.persist() // a background tab (middle click, Ctrl+Shift+Enter) is part of the session too
@@ -1598,9 +1652,10 @@ export class PaneView {
   }
   /** closed tabs for Ctrl+Shift+T: where each stood and its 戻る / 進む — it came back next to the current tab with no
    *  history, and those of 他のタブを閉じる did not come back at all */
-  private closedTabs: Array<{ path: string; at: number; view: ViewMode; history: string[]; historyIndex: number }> = []
+  private closedTabs: Array<{ path: string; at: number; view: ViewMode; history: string[]; historyIndex: number; pinned?: boolean }> = []
   private noteClosed(tb: Tab, at: number): void {
-    this.closedTabs.push({ path: tb.path, at, view: tb.view, history: [...tb.history], historyIndex: tb.historyIndex })
+    // (pinned too: one closed from its menu came back unpinned — R5)
+    this.closedTabs.push({ path: tb.path, at, view: tb.view, history: [...tb.history], historyIndex: tb.historyIndex, ...(tb.pinned ? { pinned: true } : {}) })
   }
   /** Ctrl+Shift+T remembers this many (高度な設定) */
   private trimClosed(): void {
@@ -1609,7 +1664,8 @@ export class PaneView {
   }
   /** `force`: the tab's own menu's 閉じる — a pinned one closes then too (Ctrl+W, the middle button and the × do not) */
   closeTab(i: number, force = false): void {
-    if (this.tabs[i]?.pinned && !force) return void infoToast(t('固定したタブは閉じません（タブの右クリック →「タブの固定を外す」）'), 3000)
+    // (the way it closes: its own menu's タブを閉じる — the note sent to タブの固定を外す, which is another thing: R5)
+    if (this.tabs[i]?.pinned && !force) return void infoToast(t('固定したタブは閉じません（閉じるときはタブの右クリック →「タブを閉じる」）'), 3000)
     if (this.tabs.length <= 1) {
       // the last one: a home tab takes its place, as when the last is dragged to the other pane (Ctrl+W did nothing:
       // R4). Ctrl+Shift+T brings it back. The home page itself stays
@@ -1659,13 +1715,17 @@ export class PaneView {
     const tb = newTab(c.path, c.view)
     tb.history = c.history.length ? c.history : [c.path]
     tb.historyIndex = Math.min(Math.max(0, c.historyIndex), tb.history.length - 1)
+    if (c.pinned) tb.pinned = true
     // back where it stood — in place of the home tab that took the place of the last one closed
     const lone = this.tabs.length === 1 && this.isHome
     const at = lone ? 0 : Math.min(c.at, this.tabs.length)
+    // (the tab showing now, taken before the splice: back to the left of it, its number pointed at its neighbour, and
+    // its scroll position was written there — R5)
+    const prev = lone ? null : this.tab
     this.tabs.splice(at, lone ? 1 : 0, tb)
     this.newTabId = tb.id
     this.orderPinned()
-    this.switchTab(this.tabs.indexOf(tb))
+    this.switchTab(this.tabs.indexOf(tb), prev)
     void this.load(tb).then((ok) => {
       if (ok && tb === this.tab && this.host.isActive(this)) this.focus()
     })
@@ -1758,6 +1818,13 @@ export class PaneView {
       t.historyIndex = t.history.length - 1
     }
     for (const e of this.selectedEntries) if (e.isDir) cancelSize(e.path) // leaving: stop counting
+    // 容量の内訳 ends on the way to the home page or the recycle bin: it stayed on there, so 戻る asked it to close (which
+    // a page refuses) and did nothing, a folder opened from a card came up counting, and the folder left went on being
+    // counted (R5)
+    if (t.usage && isPagePath(p)) {
+      dropWaiting(t.entries.filter((e) => e.isDir).map((e) => e.path), t)
+      t.usage = false
+    }
     // the address being typed is dropped, and the search box shows the new folder's (empty) filter — a 戻る pressed
     // while typing in either left the old text there: Enter in the address went back to where it came from, and the
     // box said "abc" over a list that was not filtered
@@ -1893,8 +1960,9 @@ export class PaneView {
   }
   up(): void {
     const from = this.tab.path
-    const p = parentOf(from)
-    if (p) void this.navigate(p).then(() => this.focusName(baseName(from)))
+    const p = upFrom(from)
+    if (p === HOME_PATH) void this.navigate(p)
+    else if (p) void this.navigate(p).then(() => this.focusName(baseName(from)))
   }
   /** 「最新の情報に更新」 from anywhere (F5, Ctrl+R, the ⟳ button, the menus, the palette): on search results, the search
    *  again — only F5 did that (R4), the others read the folder again and left the results as they were. */
@@ -2355,7 +2423,7 @@ export class PaneView {
   }
   /** Inside an archive: say why `message` cannot be done here (each its own reason — not the read-only notice, which
    *  speaks of taking items out: R4) and give true. */
-  private notInArchive(message: string): boolean {
+  notInArchive(message: string): boolean {
     if (!this.inArchive) return false
     infoToast(message, 3500)
     return true
@@ -2387,7 +2455,8 @@ export class PaneView {
    *  started by the typing — Everything and the index only, no walk. */
   private async startSearch(query: string, walkAll = false, live = false): Promise<void> {
     const tab = this.tab
-    if (!query.trim()) return
+    // (nothing below the home page or the recycle bin to search: rooted at "home:" / "trash:", R5)
+    if (!query.trim() || this.isPage) return
     if (!live) clearTimeout(this.liveTimer)
     if (tab.search?.running) await api.search.cancel(tab.search.id)
     tab.search = { id: uid(), query, running: true, hits: [], scanned: 0, truncated: false, ...(live ? { live: true } : {}) }
@@ -2975,16 +3044,23 @@ export class PaneView {
     const folderLike = (e: Entry): boolean => e.isDir || (!e.virt && isArchiveExt(e.ext))
     const files = sel.filter((e) => !folderLike(e))
     const dirs = sel.filter(folderLike)
-    const go = (): void => {
-      for (const f of files) this.openEntry(f)
+    const go = async (): Promise<void> => {
+      // a shortcut to a folder is a folder here: a tab of its own (each one took this tab in turn, the last one kept it: R5)
+      const folders = dirs.map((d) => d.path)
+      for (const f of files) {
+        const s = f.ext === '.lnk' && !f.virt ? await api.shell.readShortcut(f.path).catch(() => null) : null
+        if (s?.isDir) folders.push(s.target)
+        else if (s) void api.shell.open(f.path).then((err) => err && void alert(t('開けませんでした'), err))
+        else this.openEntry(f)
+      }
       // next to the current tab each one lands before the previous: reversed keeps their order (at the end, as is)
-      const rest = dirs.slice(1)
-      for (const d of settings.newTabAtEnd ? rest : rest.reverse()) void this.openTab(d.path, false)
-      if (dirs[0]) void this.navigate(dirs[0].path)
+      const rest = folders.slice(1)
+      for (const d of settings.newTabAtEnd ? rest : rest.reverse()) void this.openTab(d, false)
+      if (folders[0]) void this.navigate(folders[0])
     }
     if (files.length > 10) {
-      void confirmMany(files.length).then((ok) => ok && go())
-    } else go()
+      void confirmMany(files.length).then((ok) => void (ok && go()))
+    } else void go()
   }
   /**
    * 新しいフォルダー, as Explorer makes one: there at once under a name that is free ("新しいフォルダー", then
@@ -3011,7 +3087,9 @@ export class PaneView {
    * cannot happen: it is empty), then its name edited in its row. Undone in two steps: the move, then the folder.
    */
   async newFolderWithSelection(): Promise<void> {
-    if (this.isPage || this.readOnly()) return
+    // (a list of results: refused as 新しいフォルダー is — the items of many folders went into a folder made out of
+    // sight where the search started, R5)
+    if (this.isPage || this.readOnly() || !this.inFolderList()) return
     const paths = this.selectedPaths
     if (!paths.length) return void infoToast(t('フォルダーにまとめる項目を選んでください'), 2500)
     const tab = this.tab
@@ -3054,100 +3132,33 @@ export class PaneView {
   }
   private lastPattern = ''
 
-  /** F4 (0.14): the selected pictures a quarter turn (a JPEG's orientation tag where it has one: nothing lost);
-   *  Ctrl+Z turns them back */
-  async rotateSelected(cw: boolean): Promise<void> {
-    if (this.readOnly()) return
-    const pics = this.selectedEntries.filter((e) => !e.isDir && ROTATABLE.has(e.ext))
-    if (!pics.length) return void infoToast(t('回転できる画像（JPEG・PNG・BMP・GIF・TIFF）を選んでください'), 3000)
-    const tab = this.tab
-    const dir = tab.path
-    const done: string[] = []
-    const failed: string[] = []
-    for (const e of pics) {
-      try {
-        await api.shell.rotateImage(e.path, cw)
-        done.push(e.path)
-      } catch (err) {
-        failed.push(`${e.name}: ${(err as Error).message}`)
-      }
-    }
-    if (done.length) pushUndo({ kind: 'rotate', paths: done, cw, label: cw ? t('右に回転') : t('左に回転') })
-    if (failed.length) void alert(t('回転できなかった画像があります'), failed.join('\n'))
-    // (the same names: the rows show the new pictures once the list is read again)
-    await this.afterOp(tab, dir, () => this.selectPaths(done))
+  // ---------- ファイルのツール (pane-tools.ts) ----------
+  rotateSelected(cw: boolean): Promise<void> {
+    return rotateSelected(this, cw)
   }
-
-  /** F5 (0.14): ブロックの解除 — the internet's mark taken off the selected files (asked first: it is what makes
-   *  Windows warn before a downloaded program runs) */
-  async unblockSelected(): Promise<void> {
-    if (this.readOnly()) return
-    const files = this.selectedEntries.filter((e) => !e.isDir)
-    if (!files.length) return void infoToast(t('ファイルを選んでください'), 2500)
-    const ok = await confirm(
-      t('ブロックの解除'),
-      t('{n} 個のファイルから「インターネットから入手した」印を外しますか？ 外すと、プログラムを開くときの Windows の警告や Office の保護ビューが出なくなります。入手元を信頼できるファイルだけにしてください。', { n: files.length }),
-      t('解除する')
-    )
-    if (!ok) return
-    const r = await api.fs.unblock(files.map((e) => e.path)).catch((err: Error) => {
-      void alert(t('ブロックを解除できませんでした'), err.message)
-      return null
-    })
-    if (!r) return
-    if (r.failed) void alert(t('ブロックを解除できませんでした'), t('{n} 個のファイルは変更できませんでした（使用中か、アクセスが拒否されました）', { n: r.failed }))
-    infoToast(r.unblocked ? t('{n} 個のファイルのブロックを解除しました', { n: r.unblocked }) : t('ブロックされたファイルはありませんでした'), 2500)
-  }
-
-  /** F4 (0.14): 画像を変換 — new JPEG / PNG copies, upright, smaller if asked, beside the originals */
-  async convertSelected(): Promise<void> {
-    if (this.readOnly()) return
-    const pics = this.selectedEntries.filter((e) => !e.isDir && e.cloud !== 1 && isPicture(e.ext))
-    if (!pics.length) return void infoToast(t('変換する画像を選んでください'), 2500)
-    const choice = await convertDialog(pics.length)
-    if (!choice) return
-    const tab = this.tab
-    const dir = tab.path
-    const ext = choice.format === 'png' ? '.png' : '.jpg'
-    const made: Array<{ from: string; to: string; made: number; size: number }> = []
-    const failed: string[] = []
-    // progress, and a way to stop (100 photos ran with nothing on screen and no way out); the one being made finishes
-    let stop = false
-    const toast = pics.length > 1 ? new ProgressToast(t('画像を変換: {n} 個', { n: pics.length }), () => (stop = true)) : null
-    for (const [k, e] of pics.entries()) {
-      if (stop) break
-      toast?.update(k, pics.length, e.name)
-      const folder = parentOf(e.path) ?? dir
-      const base = e.ext ? e.name.slice(0, e.name.length - e.ext.length) : e.name
-      let out: string | null = null
-      for (let n = 1; n < 100 && !out; n++) {
-        const name = n === 1 ? `${base}${ext}` : `${base} (${n})${ext}`
-        const dest = joinPath(folder, name)
-        try {
-          await api.shell.convertImage({ path: e.path, dest, format: choice.format, max: choice.max, quality: choice.quality })
-          out = dest
-        } catch (err) {
-          if (/EEXIST|already exists|既に存在/i.test((err as Error).message)) continue
-          failed.push(`${e.name}: ${(err as Error).message}`)
-          break
-        }
-      }
-      if (out) made.push({ from: e.path, to: out, made: Date.now(), size: (await api.fs.stat(out))?.size ?? 0 })
+  /** These of `tab`'s results read again (time, size), the rows that show them made again. */
+  async restatHits(tab: Tab, paths: string[]): Promise<void> {
+    const hits = tab.search?.hits
+    if (!hits) return
+    const want = new Set(paths.map((p) => p.toLowerCase()))
+    let any = false
+    for (let i = 0; i < hits.length; i++) {
+      if (!want.has(hits[i].path.toLowerCase())) continue
+      const st = await api.fs.stat(hits[i].path).catch(() => null)
+      if (!st) continue
+      hits[i] = { ...hits[i], mtime: st.mtime, size: st.size }
+      any = true
     }
-    if (toast) toast.finish(stop ? t('中止しました（{n} 個は作成済み）', { n: made.length }) : t('完了'))
-    // one step for them all (one per picture filled the undo list and pushed out the steps before)
-    if (made.length)
-      pushUndo({
-        kind: 'convert',
-        items: made,
-        format: choice.format,
-        max: choice.max,
-        quality: choice.quality,
-        label: made.length === 1 ? t('変換: {name}', { name: baseName(made[0].to) }) : t('変換 {n} 件', { n: made.length })
-      })
-    if (failed.length) void alert(t('変換できなかった画像があります'), failed.join('\n'))
-    if (made.length && !toast) infoToast(t('{n} 個の画像を作りました', { n: made.length }))
-    await this.afterOp(tab, dir, () => this.selectPaths(made.map((m) => m.to)))
+    if (any && tab === this.tab) {
+      this.invalidate()
+      this.renderList()
+    }
+  }
+  unblockSelected(): Promise<void> {
+    return unblockSelected(this)
+  }
+  convertSelected(): Promise<void> {
+    return convertSelected(this)
   }
   /** A new file: a text document, or one of the kinds Windows' 「新規作成」 offers (Word, Excel…, from its template) —
    *  made at once under a free name, then named in its row, as a new folder is. */
@@ -3185,6 +3196,20 @@ export class PaneView {
     await alert(t('作成できませんでした'), t('使える名前が見つかりませんでした'))
     return null
   }
+  /** The first of "base (2).ext", "base (3).ext"… free in `dir` for `name` (a rename onto a name taken: Explorer offers
+   *  it); null when none is found. */
+  private async freeSibling(dir: string, name: string): Promise<string | null> {
+    const dot = name.lastIndexOf('.')
+    const base = dot > 0 ? name.slice(0, dot) : name
+    const ext = dot > 0 ? name.slice(dot) : ''
+    const taken = new Set(this.tab.entries.map((e) => e.name.toLowerCase()))
+    for (let n = 2; n < 1000; n++) {
+      const next = `${base} (${n})${ext}`
+      if (taken.has(next.toLowerCase())) continue
+      if (!(await api.fs.exists(joinPath(dir, next)).catch(() => true))) return next
+    }
+    return null
+  }
   /** The new item in the list, its name being edited (the part before the extension selected). */
   private async editNew(dir: string, name: string): Promise<void> {
     if (this.tab.path !== dir) return
@@ -3199,7 +3224,9 @@ export class PaneView {
     }
     if (i < 0) return this.focusName(name)
     this.selectOnly(i)
-    this.beginInlineRename(i)
+    // (not while the other pane is the one in use — 新しいフォルダーにまとめる ends after its move: what was being typed
+    // there went into the new folder's name, R5)
+    if (this.host.isActive(this)) this.beginInlineRename(i)
   }
   /** F2: one item edits its name in place; several open the batch dialog. */
   async rename(): Promise<void> {
@@ -3307,11 +3334,13 @@ export class PaneView {
    *  picked another item, keep that selection rather than going back to the renamed one. */
   private async commitInlineRename(fromBlur = false): Promise<boolean> {
     const ed = this.editing
-    if (!ed || ed.done) return false
+    // (one commit at a time: a second Enter while the first asked about the name renamed twice, and the second said it
+    // could not — on a slow share, R5)
+    if (!ed || ed.done || ed.checking) return false
     const oldName = baseName(ed.path)
     // (the extension kept out of the box goes back on; an empty box is no name, extension or not)
     const typed = ed.input.value.replace(/[. ]+$/, '')
-    const name = typed ? typed + ed.ext : ''
+    let name = typed ? typed + ed.ext : ''
     if (!name || name === oldName) {
       this.cancelInlineRename()
       if (!fromBlur) this.scroller.focus({ preventScroll: true })
@@ -3334,8 +3363,40 @@ export class PaneView {
     // a name another item has: said now, with the typed name kept to fix (it ended with an error and the name was gone,
     // R4). (Only the case differing is a rename of this item.)
     const dest = joinPath(parentOf(ed.path) ?? this.tab.path, name)
-    if (name.toLowerCase() !== oldName.toLowerCase() && (await api.fs.exists(dest)))
-      return again(t('名前を変更できませんでした'), t('「{name}」という名前の項目が既にあります', { name }))
+    ed.checking = true
+    const taken = name.toLowerCase() !== oldName.toLowerCase() && (await api.fs.exists(dest).catch(() => false))
+    ed.checking = false
+    if (this.editing !== ed || ed.done) return false
+    if (taken) {
+      // a file: offered the next free name, as Explorer offers 「… (2).docx」 (the user's choice, R5); a folder is not
+      // merged by a rename — said, the name kept to put right
+      const isDirNow = this.view.find((x) => x.path === ed.path)?.isDir ?? false
+      const free = isDirNow ? null : await this.freeSibling(parentOf(ed.path) ?? this.tab.path, name)
+      if (this.editing !== ed || ed.done) return false
+      if (!free) return again(t('名前を変更できませんでした'), t('「{name}」という名前の項目が既にあります', { name }))
+      ed.done = true
+      const v = await modal({
+        title: t('名前の変更'),
+        body: (c) => c.append(h('p', 'dialog-text', {}, t('この場所には既に「{name}」という名前のファイルがあります。「{free}」に変更しますか？', { name, free }))),
+        buttons: [
+          { label: t('名前を直す'), value: 'fix' },
+          { label: t('「{free}」にする', { free }), value: 'free', primary: true }
+        ]
+      })
+      if (this.editing !== ed) return false
+      ed.done = false
+      if (v !== 'free') {
+        ed.done = true
+        const i = this.view.findIndex((x) => x.path === ed.path)
+        this.editing = null
+        ed.input.remove()
+        ed.row.querySelector('.rename-tip')?.remove()
+        ed.row.classList.remove('editing')
+        if (i >= 0) this.beginInlineRename(i, ed.input.value)
+        return false
+      }
+      name = free
+    }
     // a file's extension changed: asked first, as Explorer asks — the file may no longer open (R4)
     const extOfName = (n: string): string => (n.lastIndexOf('.') > 0 ? n.slice(n.lastIndexOf('.')).toLowerCase() : '')
     const isDir = this.view.find((x) => x.path === ed.path)?.isDir ?? false
@@ -3422,28 +3483,45 @@ export class PaneView {
     await this.refresh(false)
     if (here()) select()
   }
-  /** a delete on its way: Delete pressed again before it ended (the list still showing what was going) sent the same
-   *  items again — "could not delete", and its undo twice over (R4) */
-  private deleting = false
+  /** Files dropped on the recycle bin (its page, its tab, the navigation pane's ごみ箱): into the bin as Delete puts
+   *  them — asked as 設定 says, for good on a drive with no bin; Shift held: for good, asked always (Explorer's way) */
+  async binDropped(paths: string[], permanent: boolean): Promise<void> {
+    if (!paths.length) return
+    const keys = paths.map(pathKey)
+    if (keys.some((k) => deletingPaths.has(k))) return
+    for (const k of keys) deletingPaths.add(k)
+    try {
+      if (!(await this.removeItems(paths, permanent))) return
+    } finally {
+      for (const k of keys) deletingPaths.delete(k)
+    }
+    // (where they came from, and the bin's page: read again — dragged in from another window, this one was not in front
+    // and its watch was looking only now and then)
+    for (const p of [this, this.host.other(this)]) if (!p.isHome) void p.refresh()
+  }
   async deleteSelected(permanent: boolean): Promise<void> {
     // (the recycle bin page: 削除 is out of the bin for good, asked first — as Explorer's 削除 there)
     if (this.isTrash) return this.trash.purgeSelected()
     const paths = this.selectedPaths
-    if (!paths.length || this.readOnly() || this.deleting) return
+    if (!paths.length || this.readOnly()) return
+    const keys = paths.map(pathKey)
+    if (keys.some((k) => deletingPaths.has(k))) return
     const tab = this.tab
     const dir = tab.path
     const i = tab.cursor
     const next = this.survivorAfter(paths)
-    this.deleting = true
+    for (const k of keys) deletingPaths.add(k)
     try {
       if (!(await this.removeItems(paths, permanent))) return
       await this.afterOp(tab, dir, () => {
         if (next) this.focusPath(next)
         else this.selectOnly(Math.min(i, this.view.length - 1))
-        this.focus()
+        // (the keyboard back here only while this is the pane in use: moved on to the other one during a long delete,
+        // it was taken back unseen, and the next Delete went to the item picked here — R5)
+        if (this.host.isActive(this)) this.focus()
       })
     } finally {
-      this.deleting = false
+      for (const k of keys) deletingPaths.delete(k)
     }
   }
   /**
@@ -3538,6 +3616,12 @@ export class PaneView {
     }
     if (other.inArchive) {
       readOnlyNotice()
+      return null
+    }
+    // results there (a search, フラット表示, a label's items), not a folder: they went into the folder the search started
+    // in, out of sight (R5)
+    if (other.tab.search) {
+      await alert(t('反対側は検索結果です'), t('反対側のペインでフォルダーを開いてから実行してください。'))
       return null
     }
     return other
@@ -3733,6 +3817,13 @@ export class PaneView {
       if (!this.selectedPaths.length) this.selectAll()
       return this.transferToOther('copy')
     }
+    // an archive inside an archive is opened from its copy taken out to %TEMP% (exploreme-open): "the folder the archive
+    // is in" was that hidden one, emptied a day later, and what came out was nowhere to be seen — where it goes is asked
+    // instead (コピー先…, R5)
+    if (/\\exploreme-open\\/i.test(arc.file)) {
+      if (!this.selectedPaths.length) this.selectAll()
+      return this.host.sendTo(this, 'copy')
+    }
     const paths = this.selectedPaths.length ? this.selectedPaths : this.view.map((e) => e.path)
     const dest = parentOf(arc.file)
     if (!paths.length || !dest) return
@@ -3742,7 +3833,12 @@ export class PaneView {
     if (!paths.length || isPagePath(dest)) return
     // nothing goes into an archive (it is shown read-only)
     if (this.tab.archive && isInsideOf(dest, this.tab.archive.file)) return readOnlyNotice()
-    if (transferProblem(paths, dest)) return // same folder / into itself: silently a no-op, like Explorer
+    // dropped on a list of results, not on one of its folders: the folder the search started in is not on show — as a
+    // paste there, said (it moved there out of sight: R5)
+    if (this.tab.search && isSamePath(dest, this.tab.path) && !this.inFolderList()) return
+    // Ctrl held, into the folder they are in: copies beside them, "(2)" — Explorer makes "- コピー" (it did nothing: R5)
+    const duplicate = force === 'copy' && isSameFolderTransfer(paths, dest)
+    if (!duplicate && transferProblem(paths, dest)) return // same folder / into itself: silently a no-op, like Explorer
     // Explorer: a drag within one drive (or one network share) moves, across them it copies
     const kind = force ?? (sameVolume(paths[0], dest) ? 'move' : 'copy')
     let landed: string[] = []
@@ -3803,7 +3899,8 @@ export class PaneView {
       const cur = this.view[t.cursor]
       if (e.altKey) return this.showProperties()
       if (!cur) return
-      if (ctrl && e.shiftKey) return cur.isDir ? void this.openTab(cur.path, false) : void api.shell.openWith(cur.path)
+      // (in front, as the menu's 新しいタブで開く that shows this key — it opened behind: R5. Behind is the middle click's)
+      if (ctrl && e.shiftKey) return cur.isDir ? void this.openTab(cur.path) : void api.shell.openWith(cur.path)
       if (ctrl) {
         if (!cur.isDir) return void api.shell.openWith(cur.path)
         return this.host.otherVisible() ? void this.host.other(this).navigate(cur.path) : void this.openTab(cur.path)
@@ -3823,6 +3920,9 @@ export class PaneView {
       handled()
       if (t.search || t.filter) this.clearFilterAndSearch()
       else if (t.usage) this.toggleUsage()
+      // items cut and waiting to be pasted: no longer (Explorer's Esc; the faded items stayed until something else was
+      // copied — R5, the user's choice 2026-10-21)
+      else if (hasCut()) void cancelCut()
       else {
         t.selected.clear()
         this.renderList()
@@ -4207,7 +4307,8 @@ export class PaneView {
     ]
     const items: MenuItem[] = [
       { label: t('開く'), icon: G.open, shortcut: 'Enter', action: () => this.openSelected() },
-      ...(one && !one.isDir ? [{ label: t('プログラムから開く'), icon: G.openWith, action: () => void api.shell.openWith(one.path) }] : []),
+      // (its key said nowhere: R5)
+      ...(one && !one.isDir ? [{ label: t('プログラムから開く'), icon: G.openWith, shortcut: 'Ctrl+Enter', action: () => void api.shell.openWith(one.path) }] : []),
       ...(one && one.isDir
         ? [
             { label: t('新しいタブで開く'), icon: G.newTab, shortcut: 'Ctrl+Shift+Enter', action: () => void this.openTab(one.path) },
@@ -4310,13 +4411,14 @@ export class PaneView {
       ...(sel.some((e) => e.isDir) ? [{ label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: keyLabel('size', 'Alt+S'), action: () => this.computeSelectedSizes() }] : []),
       { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), action: () => this.copyPaths(this.selectedPaths.join('\r\n')) },
       // a file's hash and the internet's mark (F5: Explorer has it as a box in the properties): rarely wanted, together
-      ...(sel.length && sel.every((e) => !e.isDir)
+      // (ブロックの解除 for folders too: the files in them)
+      ...(sel.length
         ? [
             {
               label: t('ファイルのツール'),
               icon: G.tools,
               submenu: [
-                ...(one ? [{ label: t('ハッシュ (SHA-256) を計算'), icon: G.hash, shortcut: keyLabel('hash', ''), action: () => void this.computeHash(one) }] : []),
+                ...(one && !one.isDir ? [{ label: t('ハッシュ (SHA-256) を計算'), icon: G.hash, shortcut: keyLabel('hash', ''), action: () => void this.computeHash(one) }] : []),
                 { label: t('ブロックの解除…'), icon: G.unblock, shortcut: keyLabel('unblock', ''), action: () => void this.unblockSelected() }
               ]
             }
@@ -4384,8 +4486,8 @@ export class PaneView {
           ]
         },
         { separator: true },
-        { label: u ? t('元に戻す: {label}', { label: u }) : t('元に戻す'), icon: G.undo, shortcut: keyLabel('undo', 'Ctrl+Z'), disabled: !u, action: () => this.host.undo() },
-        { label: r ? t('やり直す: {label}', { label: r }) : t('やり直す'), icon: G.redo, shortcut: keyLabel('redo', 'Ctrl+Y'), disabled: !r, action: () => this.host.redo() },
+        { label: u ? t('元に戻す（{label}）', { label: u }) : t('元に戻す'), icon: G.undo, shortcut: keyLabel('undo', 'Ctrl+Z'), disabled: !u, action: () => this.host.undo() },
+        { label: r ? t('やり直す（{label}）', { label: r }) : t('やり直す'), icon: G.redo, shortcut: keyLabel('redo', 'Ctrl+Y'), disabled: !r, action: () => this.host.redo() },
         ...(feature('history')
           ? [
               { label: t('操作の履歴…'), icon: G.history, shortcut: keyLabel('history', 'Ctrl+Shift+H'), action: () => this.host.openHistory('steps') },
@@ -4804,7 +4906,7 @@ export class PaneView {
       const label = found ? found.query : tb.path.length <= 3 ? tb.path.slice(0, 2) : baseName(tb.path)
       const [ico, lbl] = [tab.children[0] as HTMLElement, tab.children[1] as HTMLElement]
       if (lbl.textContent !== label) lbl.textContent = label
-      // (a pinned tab shows its icon only: its name is said, and shown in its tooltip)
+      // (a pinned tab shows the start of its name only: the whole is said, and shown in its tooltip)
       tab.setAttribute('aria-label', tb.pinned ? t('{name}（固定）', { name: label }) : label)
       // the folder's own icon, as in Explorer (a drive, Downloads' arrow…); the home page has a house, the bin a can
       const key = found ? 'search:' : tb.path.toLowerCase()
@@ -4907,43 +5009,8 @@ export class PaneView {
     return tab
   }
 
-  /**
-   * A file's SHA-256 (to compare with the one a download page gives): computed with a progress toast that can stop
-   * it, then shown to copy. An online-only file would be downloaded for it: asked first.
-   */
-  async computeHash(e: Entry | null = this.selectedEntries.length === 1 ? this.selectedEntries[0] : this.cursorEntry): Promise<void> {
-    if (!e || e.isDir || this.notInArchive(t('書庫の中の項目のハッシュは計算できません。取り出してから計算してください'))) return
-    if (e.cloud === 1 && !(await confirm(t('クラウドにのみあるファイルです'), t('ハッシュを計算するにはダウンロードが必要です。続けますか？'), t('続ける')))) return
-    const id = uid()
-    const toast = new ProgressToast(t('SHA-256 を計算: {name}', { name: e.name }), () => void api.fs.cancel(id))
-    toast.update(0, 1, e.name)
-    let hex: string
-    try {
-      hex = await api.fs.hash({ id, path: e.path })
-    } catch (err) {
-      const msg = (err as Error).message
-      toast.finish(msg === t('中止しました') ? msg : t('エラー: {msg}', { msg }), msg !== t('中止しました'))
-      return
-    }
-    toast.finish(t('完了'))
-    // 照合: the value the download page gave, pasted — said whether it is the same (case and spaces do not count)
-    const expected = h('input', 'input hash-expected', { placeholder: t('照合する値を貼り付け（任意）'), spellcheck: 'false', 'aria-label': t('照合する値') })
-    const verdict = h('div', 'hash-verdict', { role: 'status' })
-    expected.addEventListener('input', () => {
-      const v = expected.value.replace(/\s+/g, '').toLowerCase()
-      verdict.className = 'hash-verdict' + (!v ? '' : v === hex.toLowerCase() ? ' ok' : ' bad')
-      verdict.textContent = !v ? '' : v === hex.toLowerCase() ? t('一致しました') : t('一致しません')
-    })
-    const r = await modal({
-      title: 'SHA-256',
-      wide: true,
-      body: (c) => c.append(h('p', 'dialog-text', {}, e.name), h('code', 'hash-value', {}, hex), expected, verdict),
-      buttons: [
-        { label: t('コピー'), value: 'copy', primary: true },
-        { label: t('閉じる'), value: 'close' }
-      ]
-    })
-    if (r === 'copy') await api.shell.copyText(hex)
+  computeHash(e: Entry | null = this.selectedEntries.length === 1 ? this.selectedEntries[0] : this.cursorEntry): Promise<void> {
+    return computeHash(this, e)
   }
 
   /** A path separator clicked: the folders inside the part left of it, the one the path goes on to checked. */
@@ -5027,7 +5094,7 @@ export class PaneView {
     // (a list in place of the folder: 戻る goes back to the folder)
     btns[0].disabled = tab.historyIndex <= 0 && !tab.search && !tab.usage
     btns[1].disabled = tab.historyIndex >= tab.history.length - 1
-    btns[2].disabled = !parentOf(tab.path)
+    btns[2].disabled = !upFrom(tab.path)
     this.applySearchMode()
   }
   private renderHeader(): void {
@@ -5036,7 +5103,7 @@ export class PaneView {
     this.header.hidden = t.view !== 'details'
     if (this.header.dataset['sig'] !== columnSig()) this.buildHeader()
     for (const m of VIEW_MODES) this.scroller.classList.toggle('mode-' + m, t.view === m)
-    for (const b of this.statusViews.querySelectorAll<HTMLElement>('.sb-view')) b.classList.toggle('on', b.dataset['mode'] === t.view)
+    for (const b of this.statusViews.querySelectorAll<HTMLElement>('.sb-view')) setPressed(b, b.dataset['mode'] === t.view)
     for (const c of this.header.querySelectorAll<HTMLElement>('.col')) {
       const on = c.dataset['key'] === t.sortKey
       c.classList.toggle('sorted', on)
@@ -5056,6 +5123,9 @@ export class PaneView {
     const v = this.view
     if (tab.usage && !tab.search) this.usageTotal = v.reduce((s, e) => s + Math.max(0, this.usageOf(e)), 0)
     this.spacer.style.height = this.geometry().height + 'px'
+    // a button here had the keyboard (再試行 pressed with Enter, パスワードを入力… after the dialog): it is made again
+    // below, and the keyboard went to <body> — taken back to the list (CLAUDE.md: what is made again keeps it, R5)
+    const hadKeys = this.empty.contains(document.activeElement)
     this.empty.textContent = tab.error
       ? tab.error
       : tab.loading
@@ -5115,6 +5185,7 @@ export class PaneView {
     }
     this.empty.classList.toggle('loading', tab.loading && !tab.error && !v.length)
     this.empty.style.display = v.length ? 'none' : ''
+    if (hadKeys && !this.empty.contains(document.activeElement)) this.scroller.focus({ preventScroll: true })
     this.renderRows()
     this.renderStatus()
     this.host.cursorChanged(this)
@@ -5634,6 +5705,10 @@ export class PaneView {
       let pending = 0
       for (const e of v) if (e.isDir && !e.isLink && !folderSize(e.path)?.done) pending++
       text = t('容量の内訳: 合計 {size}（Esc で戻る）', { size: formatSize(this.usageTotal) }) + (pending ? t(' ・あと {n} フォルダーを集計中', { n: pending }) : '')
+    } else if ((tab.loading && !v.length) || tab.error) {
+      // no count while the folder is on its way, or could not be read: it said 「0 個の項目」 at every opening, and for
+      // a folder it could not list (R5)
+      text = ''
     } else {
       // Explorer's wording: "10 個の項目"
       text = t('{n} 個の項目', { n: v.length.toLocaleString() })

@@ -178,9 +178,28 @@ export async function wicImage(ctx: ViewCtx): Promise<void> {
   }
   if (r.frames && r.frames > 1) ctx.row(t('ページ'), t('{n} ページ（1 ページ目を表示）', { n: r.frames }))
   // the pictures either side of it in the list, for the next arrow key (after this one: they never hold it up)
+  const near = new Set([decodeKey(e, px)])
+  const next: Entry[] = []
   for (const n of ctx.neighbors())
-    if (!n.isDir && n.cloud !== 1 && formatKind(n.ext) === 'wic') void decode(n, px, ctx.key('ahead|' + n.path.toLowerCase()), false)
+    if (!n.isDir && n.cloud !== 1 && formatKind(n.ext) === 'wic') {
+      near.add(decodeKey(n, px))
+      next.push(n)
+    }
+  const gone = [...ahead].filter(([k]) => !near.has(k))
+  for (const [k] of gone) ahead.delete(k)
+  if (gone.length) void api.thumb.cancel(gone.map(([, key]) => key))
+  for (const n of next) {
+    const k = decodeKey(n, px)
+    if (decoded.has(k) || decoding.has(k)) continue
+    const key = 'pv|ahead|' + k
+    ahead.set(k, key)
+    void decode(n, px, key, false).finally(() => ahead.get(k) === key && ahead.delete(k))
+  }
 }
+/** the neighbours being decoded ahead (decodeKey → the helper's key), not under the keys of the picture on show: the
+ *  arrow key onto one cancelled it mid-decode as the preview left the one before, and it was decoded again (a RAW:
+ *  0.3 s twice, R5). Those no longer next to the one on show are cancelled when it changes */
+const ahead = new Map<string, string>()
 
 const FONT_SIZES = [12, 18, 24, 36, 48, 72]
 

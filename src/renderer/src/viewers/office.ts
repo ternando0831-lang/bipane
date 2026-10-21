@@ -178,10 +178,14 @@ export function showSheets(ctx: ViewCtx, sheets: Sheet[]): void {
       )
   }
   // a sheet that cannot be read (the file changed or went away, a damaged part) says so instead of 読み込み中… forever
-  const open = (i: number): void =>
-    void show(i).catch(() => {
-      if (ctx.alive()) grid.replaceChildren(el('div', 'pv-empty', t('読み込めませんでした')))
+  // (only the sheet still asked for: a sheet left for another that then failed wrote over the other's table: R5)
+  const open = (i: number): void => {
+    const shown = show(i)
+    const my = seq // (show takes its turn before it waits)
+    void shown.catch(() => {
+      if (ctx.alive() && seq === my) grid.replaceChildren(el('div', 'pv-empty', t('読み込めませんでした')))
     })
+  }
   if (sheets.length > 1) sheets.forEach((s, i) => tabs.append(button(s.name, () => open(i), 'pv-sheet-tab')))
   else tabs.remove()
   open(0)

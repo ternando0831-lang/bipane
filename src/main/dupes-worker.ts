@@ -36,6 +36,8 @@ export interface DupeJob {
   skip: string[]
   /** a read that gets no data for this long is given up, with the rest of its server's files */
   stallMs: number
+  /** the mapped network drives ("Z:"): servers, as \\server\share is */
+  mapped: string[]
 }
 
 /** worker → main */
@@ -80,12 +82,19 @@ function list(dir: string): Promise<DupeItem[] | null> {
   })
 }
 
-/** where a path's reads go: its share (\\server\share) or its drive */
-function serverKey(p: string): string {
+/** where a path's reads go when that is a server: its share (\\server\share) or its mapped drive; null for this PC's
+ *  own drives — a stalled read there (a bad sector) is that file's, not a reason to leave the drive's others out, as
+ *  it was (R5) */
+const mapped = new Set((job.mapped ?? []).map((d) => d.toLowerCase()))
+function serverKey(p: string): string | null {
   const unc = /^\\\\[^\\]+\\[^\\]+/.exec(p)
-  return (unc ? unc[0] : p.slice(0, 2)).toLowerCase()
+  if (unc) return unc[0].toLowerCase()
+  const drive = p.slice(0, 2).toLowerCase()
+  return mapped.has(drive) ? drive : null
 }
 const stalled = new Set<string>()
+/** files not read (an error, a stall, a stalled server's): said in the result */
+let unread = 0
 
 /**
  * SHA-256 of the first `max` bytes (Infinity: all); null when it could not be read, was cancelled or stalled. A
@@ -95,7 +104,10 @@ const stalled = new Set<string>()
  */
 function hashOf(p: string, max: number): Promise<string | null> {
   const key = serverKey(p)
-  if (stalled.has(key)) return Promise.resolve(null)
+  if (key && stalled.has(key)) {
+    unread++
+    return Promise.resolve(null)
+  }
   return new Promise((resolve) => {
     const h = createHash('sha256')
     let ok = false
@@ -106,13 +118,14 @@ function hashOf(p: string, max: number): Promise<string | null> {
       settled = true
       clearTimeout(timer)
       stopRead = null
+      if (v === null && !cancelled) unread++
       resolve(v)
     }
     const s = createReadStream(p, max === Infinity ? {} : { start: 0, end: max - 1 })
     const arm = (): void => {
       clearTimeout(timer)
       timer = setTimeout(() => {
-        stalled.add(key)
+        if (key) stalled.add(key)
         s.destroy()
         finish(null)
       }, job.stallMs)
@@ -200,7 +213,7 @@ async function run(): Promise<DupeResult> {
   // the most room to win first
   groups.sort((a, b) => b.size * (b.paths.length - 1) - a.size * (a.paths.length - 1))
   progress({ phase: 'done', done: 0, total: 0 }, true)
-  return { groups, cancelled: false, scanned: files.length, cloudSkipped, truncated }
+  return { groups, cancelled: false, scanned: files.length, cloudSkipped, truncated, ...(unread ? { unread } : {}) }
 }
 
 void run().then((result) => send({ type: 'done', result }))

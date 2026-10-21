@@ -76,10 +76,11 @@ namespace ShellHost {
 
     /// <summary>Turned pixel by pixel and written again in its own format; the original's place taken at the end</summary>
     static void RotatePixels(string path, bool cw) {
-      string dir = Path.GetDirectoryName(path);
+      string dir = Listing.ParentDir(path);
       string tmp = Path.Combine(dir, "~exploreme-" + Guid.NewGuid().ToString("N").Substring(0, 12) + ".part");
       try {
         using (var fs = Win.OpenRead(path)) {
+          CheckSize(fs);
           BitmapDecoder dec = Decode(fs, BitmapCacheOption.OnLoad);
           if (dec.Frames.Count > 1) throw new HostError("ENOTSUP", "several frames (an animation, a multi-page TIFF)");
           var frame = dec.Frames[0];
@@ -106,11 +107,11 @@ namespace ShellHost {
       bool jpeg = format == "jpeg";
       quality = Math.Max(30, Math.Min(100, quality));
       using (var fs = Win.OpenRead(path)) {
+        CheckSize(fs);
         BitmapDecoder dec = Decode(fs, BitmapCacheOption.OnLoad);
         var frame = dec.Frames[0];
         BitmapSource src = frame;
         int w = frame.PixelWidth, h = frame.PixelHeight;
-        if ((long)w * h > WicImage.MaxPixels) throw new HostError("ETOOBIG", "too big");
         double s = max > 0 ? Math.Min(1.0, (double)max / Math.Max(w, h)) : 1.0;
         if (s < 1) src = new TransformedBitmap(src, new ScaleTransform(s, s));
         var turn = WicImage.OrientTransform(WicImage.Orientation(frame));
@@ -120,14 +121,33 @@ namespace ShellHost {
         if (jpeg) {
           src = OnWhite(src);
           enc = new JpegBitmapEncoder { QualityLevel = quality };
-          // a JPEG from a JPEG keeps the camera's details, upright now
-          if (dec is JpegBitmapDecoder) md = Upright(frame);
+          // a JPEG from a JPEG keeps the camera's details, upright now; from another format (HEIC, a camera's RAW), the
+          // date taken and the camera at least (the new file had none: R5)
+          md = dec is JpegBitmapDecoder ? Upright(frame) : Carried(frame);
         } else {
           enc = new PngBitmapEncoder();
         }
         enc.Frames.Add(BitmapFrame.Create(src, null, md, null));
         using (var outFs = CreateNew(dest)) enc.Save(outFs);
         return J.Obj("w", src.PixelWidth.ToString(), "h", src.PixelHeight.ToString());
+      }
+    }
+
+    /// <summary>The size the file claims, read from its header before it is decoded whole (OnLoad decodes at once, and a
+    /// few bytes can claim 100,000 × 100,000): past WicImage.MaxPixels it is refused, as the preview refuses it. The
+    /// stream is back where it was. (Rotating had no such check, converting made it after the whole decode: R5)</summary>
+    static void CheckSize(Stream fs) {
+      long at = fs.Position;
+      try {
+        var peek = BitmapDecoder.Create(fs, BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
+        var f = peek.Frames[0];
+        if ((long)f.PixelWidth * f.PixelHeight > WicImage.MaxPixels) throw new HostError("ETOOBIG", "too big");
+      } catch (NotSupportedException) {
+        throw new HostError("ENOCODEC", "no codec");
+      } catch (FileFormatException) {
+        throw new HostError("EBADIMAGE", "cannot decode");
+      } finally {
+        fs.Position = at;
       }
     }
 
@@ -166,6 +186,30 @@ namespace ShellHost {
           if (md.GetQuery("/xmp/tiff:Orientation") != null) md.SetQuery("/xmp/tiff:Orientation", "1");
         } catch { }
         return md;
+      } catch {
+        return null;
+      }
+    }
+
+    /// <summary>For a JPEG made from another format: the date taken and the camera, asked of the source by their
+    /// property names (as Upright writes the orientation); null when the source has none of them or its metadata cannot
+    /// be read</summary>
+    static BitmapMetadata Carried(BitmapFrame frame) {
+      try {
+        var from = frame.Metadata as BitmapMetadata;
+        if (from == null) return null;
+        var md = new BitmapMetadata("jpg");
+        bool any = false;
+        foreach (var q in new[] { "System.Photo.DateTaken", "System.Photo.CameraManufacturer", "System.Photo.CameraModel" }) {
+          object v = null;
+          try { v = from.GetQuery(q); } catch { }
+          if (v == null) continue;
+          try {
+            md.SetQuery(q, v);
+            any = true;
+          } catch { }
+        }
+        return any ? md : null;
       } catch {
         return null;
       }

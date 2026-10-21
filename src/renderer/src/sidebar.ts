@@ -24,7 +24,9 @@ export interface SidebarHost {
   /** two panes shown (「反対側のペインで開く」 means nothing with one: it opened in the pane out of sight) */
   otherVisible(): boolean
   /** files dropped onto a folder item */
-  drop(paths: string[], dest: string, forceCopy: boolean): void
+  drop(paths: string[], dest: string, mode: 'copy' | 'move' | null): void
+  /** files dropped onto ごみ箱: into the bin (`permanent`: Shift held, for good) */
+  binDrop(paths: string[], permanent: boolean): void
   /** folders dropped onto the pinned section */
   pin(paths: string[]): void
   /** a pin's ピン留めを外す (from Quick Access while sharing) */
@@ -38,6 +40,8 @@ export interface SidebarHost {
   overwriteWorkspace(id: string): void
   /** カラーラベル: list every item with this color in the active pane */
   showLabel(color: LabelColor): void
+  /** the keyboard back to the active pane's list (Esc, F6, Tab) */
+  focusList(): void
 }
 
 export const PLACE_ICONS: Record<QuickPlace['kind'], string> = {
@@ -80,6 +84,30 @@ function el(cls: string, text?: string): HTMLDivElement {
   return e
 }
 
+/** what the keyboard walks in the navigation pane, in order: its rows, and the buttons among them (ワークスペース's ＋,
+ *  仮置き's 移動 / コピー / クリア) */
+const KEY_ROWS = '.side-item, .side-head-btn, .tray-btn'
+const shown = (e: HTMLElement): boolean => e.getClientRects().length > 0
+const focusKey = (e: HTMLElement): string | null => e.dataset['key'] ?? e.dataset['path'] ?? null
+
+/**
+ * Rebuild a group of the navigation pane (`build`) and keep the keyboard where it was: on the row of the same key (its
+ * path), else on the one now in its place. The rows are made anew, and the focus went with them to <body> — the keys
+ * went nowhere after a click on PC or › (the branch opened), a workspace saved or a shelf item taken out (R5).
+ */
+export function keepFocus(group: HTMLElement, build: () => void): void {
+  const a = document.activeElement
+  if (!(a instanceof HTMLElement) || !group.contains(a)) return build()
+  const key = focusKey(a)
+  const at = [...group.querySelectorAll<HTMLElement>(KEY_ROWS)].indexOf(a)
+  build()
+  if (a.isConnected && shown(a)) return // (not made anew: a button of the group's)
+  const now = [...group.querySelectorAll<HTMLElement>(KEY_ROWS)].filter(shown)
+  const back = (key !== null ? now.find((x) => focusKey(x) === key) : undefined) ?? now[Math.min(Math.max(at, 0), now.length - 1)]
+  // (the group emptied: the pane's first row)
+  ;(back ?? group.closest('#sidebar')?.querySelector<HTMLElement>('.side-item'))?.focus({ preventScroll: true })
+}
+
 interface ItemOpts {
   sub?: string
   fill?: number
@@ -91,6 +119,8 @@ interface ItemOpts {
   expanded?: boolean
   onToggle?: () => void
   pinned?: boolean
+  /** ごみ箱: files dropped on it go into the bin, as onto Explorer's (it took no drop: R5) */
+  binDrop?: boolean
 }
 
 /**
@@ -114,13 +144,33 @@ export class Sidebar {
     private host: SidebarHost
   ) {
     root.append(this.top, el('side-sep'), this.pinned, el('side-sep'), this.tree, el('side-sep'), this.spaces, this.labelGroup, host.tray.root)
+    // the keyboard (F6 comes here from the list, main.ts): ↑ ↓ through every row, → ← open and close a branch or go in
+    // and out of it, Enter opens — there was no way here without the mouse (R5)
+    root.setAttribute('role', 'navigation')
+    root.setAttribute('aria-label', t('ナビゲーション ウィンドウ'))
+    const groups: Array<[HTMLElement, string]> = [
+      [this.top, t('ホーム')],
+      [this.pinned, t('ピン留め')],
+      [this.tree, t('PC')],
+      [this.spaces, t('ワークスペース')],
+      [this.labelGroup, t('カラーラベル')]
+    ]
+    for (const [g, name] of groups) {
+      g.setAttribute('role', 'tree')
+      g.setAttribute('aria-label', name)
+    }
+    root.addEventListener('keydown', (e) => this.onKey(e))
+    root.addEventListener('focusin', (e) => {
+      const row = (e.target as HTMLElement).closest<HTMLElement>(KEY_ROWS)
+      if (row) this.lastFocused = row
+    })
     this.renderWorkspaces()
     this.renderLabels()
     onWorkspacesChanged(() => this.renderWorkspaces())
     onLabelsChanged(() => this.renderLabels())
     // a folder on show changed: the tree's branch for it follows (folders made, renamed, deleted in the list)
     api.fs.onChanged((dir) => this.branchChanged(dir))
-    this.top.append(this.item(t('ホーム'), HOME_PATH, icon(PLACE_ICONS.home)), this.item(t('ごみ箱'), TRASH_PATH, icon(G.delete)))
+    this.top.append(this.item(t('ホーム'), HOME_PATH, icon(PLACE_ICONS.home)), this.item(t('ごみ箱'), TRASH_PATH, icon(G.delete), { binDrop: true }))
     // dropping folders on the pinned list pins them
     this.pinned.addEventListener('dragover', (e) => {
       if (!e.dataTransfer?.types.includes('Files') || (e.target as HTMLElement).closest('.side-item')) return
@@ -178,7 +228,89 @@ export class Sidebar {
         window.setTimeout(() => e.classList.remove('just-current'), 300)
       }
       e.classList.toggle('current', on)
+      if (e.getAttribute('role') === 'treeitem') e.setAttribute('aria-selected', String(on))
     }
+  }
+
+  // ---------- the keyboard ----------
+  /** the row the keyboard was on here last */
+  private lastFocused: HTMLElement | null = null
+  private keyRows(): HTMLElement[] {
+    return [...this.root.querySelectorAll<HTMLElement>(KEY_ROWS)].filter(shown)
+  }
+  /** F6 from the list: onto the row of the folder on show, else the one the keyboard left, else the first. False when
+   *  there is nothing to go to. */
+  focus(): boolean {
+    const rows = this.keyRows()
+    const to =
+      rows.find((r) => r.classList.contains('current')) ?? (this.lastFocused && rows.includes(this.lastFocused) ? this.lastFocused : undefined) ?? rows[0]
+    if (!to) return false
+    to.focus({ preventScroll: true })
+    to.scrollIntoView({ block: 'nearest' })
+    return true
+  }
+  /** a letter typed: the next row whose name starts with what was typed in the last second */
+  private typed = ''
+  private typedAt = 0
+  private onKey(e: KeyboardEvent): void {
+    if (e.isComposing || e.keyCode === 229) return
+    const at = e.target as HTMLElement
+    const rows = this.keyRows()
+    const i = rows.indexOf(at)
+    if (i < 0) return
+    const row = at.classList.contains('side-item') ? at : null
+    const plain = !e.ctrlKey && !e.altKey && !e.metaKey
+    const go = (n: number): void => {
+      const r = rows[Math.max(0, Math.min(rows.length - 1, n))]
+      r.focus({ preventScroll: true })
+      r.scrollIntoView({ block: 'nearest' })
+    }
+    const path = row?.dataset['path']
+    if (plain && !e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) go(i + (e.key === 'ArrowDown' ? 1 : -1))
+    else if (plain && !e.shiftKey && (e.key === 'Home' || e.key === 'End')) go(e.key === 'Home' ? 0 : rows.length - 1)
+    else if (plain && !e.shiftKey && e.key === 'ArrowRight' && row) {
+      // closed: opened; open: into its first folder
+      const open = row.getAttribute('aria-expanded')
+      if (open === 'false') this.toggleRow(row)
+      else if (open === 'true') go(i + 1)
+    } else if (plain && !e.shiftKey && e.key === 'ArrowLeft' && row) {
+      // open: closed; else up to the folder it is in
+      if (row.getAttribute('aria-expanded') === 'true') this.toggleRow(row)
+      else {
+        const depth = Number(row.dataset['depth'] ?? -1)
+        const up = depth > 0 ? rows.slice(0, i).reverse().find((r) => Number(r.dataset['depth'] ?? -1) === depth - 1) : undefined
+        if (up) go(rows.indexOf(up))
+      }
+    } else if ((e.key === 'Enter' || e.key === ' ') && !e.altKey && row) {
+      // (as in the list: Ctrl+Enter the other pane, Ctrl+Shift+Enter a new tab)
+      if (path && path !== PC_PATH && e.key === 'Enter' && e.ctrlKey) this.host.navigate(path, e.shiftKey ? 'tab' : this.host.otherVisible() ? 'other' : 'tab')
+      else if (!e.ctrlKey && !e.shiftKey) row.click()
+      else return
+    } else if ((e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey && !e.ctrlKey && !e.altKey)) && row) {
+      const r = row.getBoundingClientRect()
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 24, clientY: r.bottom - 4 }))
+    } else if (plain && !e.shiftKey && e.key === 'Delete' && row?.classList.contains('tray-item')) {
+      // a shelf item: out of the shelf (not deleted: what its × does)
+      row.querySelector<HTMLElement>('.tray-x')?.click()
+    } else if (plain && !e.shiftKey && e.key === 'Escape') this.host.focusList()
+    else if (plain && e.key.length === 1 && e.key !== ' ') {
+      const now = performance.now()
+      this.typed = (now - this.typedAt < 1000 ? this.typed : '') + e.key.toLowerCase()
+      this.typedAt = now
+      const name = (r: HTMLElement): string => (r.querySelector('.side-label')?.textContent ?? r.textContent ?? '').toLowerCase()
+      // (the same letter again: the next one with it; more letters: from this one on)
+      const from = this.typed.length === 1 ? i + 1 : i
+      const order = [...rows.slice(from), ...rows.slice(0, from)]
+      const hit = order.find((r) => name(r).startsWith(this.typed)) ?? (this.typed.length > 1 ? undefined : order.find((r) => name(r).startsWith(e.key.toLowerCase())))
+      if (hit) go(rows.indexOf(hit))
+    } else return
+    e.preventDefault()
+    e.stopPropagation()
+  }
+  /** a tree row's branch opened or closed, as its › does */
+  private toggleRow(row: HTMLElement): void {
+    if (row.dataset['path'] === PC_PATH) row.click()
+    else row.querySelector<HTMLElement>('.side-chevron')?.click()
   }
 
   private item(label: string, path: string, ic: Element, opts: ItemOpts = {}): HTMLElement {
@@ -186,7 +318,14 @@ export class Sidebar {
     row.className = 'side-item' + (opts.fill !== undefined ? ' drive' : '') + (isSamePath(path, this.currentPath) ? ' current' : '') + (opts.expanded ? ' expanded' : '')
     row.title = isPagePath(path) ? baseName(path) : path === PC_PATH ? t('PC') : path
     row.dataset['path'] = path
+    // (focusable by the keyboard's own moves and a click, not a Tab stop: Tab goes back to the list)
+    row.tabIndex = -1
+    row.setAttribute('role', 'treeitem')
+    row.setAttribute('aria-selected', String(isSamePath(path, this.currentPath)))
+    if (opts.expandable) row.setAttribute('aria-expanded', String(!!opts.expanded))
     if (opts.depth !== undefined) {
+      row.dataset['depth'] = String(opts.depth)
+      row.setAttribute('aria-level', String(opts.depth + 1))
       // steps narrow past the fourth level: 14 px a level left a name 3 px wide at depth 10 in a 216 px pane
       row.style.paddingLeft = 10 + Math.min(opts.depth, 4) * 14 + Math.max(0, opts.depth - 4) * 6 + 'px'
       const chev = el('side-chevron' + (opts.expandable ? '' : ' leaf'))
@@ -269,7 +408,24 @@ export class Sidebar {
         stopSpring()
         row.classList.remove('drop-target')
         const paths = api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? []))
-        if (paths.length) this.host.drop(paths, path, e.ctrlKey)
+        if (paths.length) this.host.drop(paths, path, e.ctrlKey ? 'copy' : e.shiftKey ? 'move' : null)
+      })
+    }
+    if (opts.binDrop) {
+      row.addEventListener('dragover', (e) => {
+        if (!e.dataTransfer?.types.includes('Files')) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'move'
+        row.classList.add('drop-target')
+      })
+      row.addEventListener('dragleave', (e) => {
+        if (!row.contains(e.relatedTarget as Node)) row.classList.remove('drop-target')
+      })
+      row.addEventListener('drop', (e) => {
+        e.preventDefault()
+        row.classList.remove('drop-target')
+        const paths = api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? []))
+        if (paths.length) this.host.binDrop(paths, e.shiftKey)
       })
     }
     return row
@@ -349,8 +505,10 @@ export class Sidebar {
         })
       )
     })
-    this.pinned.replaceChildren(...rows)
-    if (!list.length) this.pinned.append(el('side-hint', t('フォルダーをここにドロップしてピン留め')))
+    keepFocus(this.pinned, () => {
+      this.pinned.replaceChildren(...rows)
+      if (!list.length) this.pinned.append(el('side-hint', t('フォルダーをここにドロップしてピン留め')))
+    })
     this.markMissing(this.pinned)
   }
 
@@ -361,9 +519,12 @@ export class Sidebar {
   private labelGroup = el('side-group side-labels')
 
   /** A row that runs something instead of opening a folder (workspaces, labels). */
-  private actionItem(label: string, ic: Element, run: () => void, opts: { sub?: string; menu?: MenuItem[]; title?: string } = {}): HTMLElement {
+  private actionItem(label: string, ic: Element, run: () => void, opts: { sub?: string; menu?: MenuItem[]; title?: string; key: string }): HTMLElement {
     const row = document.createElement('div')
     row.className = 'side-item'
+    row.tabIndex = -1
+    row.setAttribute('role', 'treeitem')
+    row.dataset['key'] = opts.key
     if (opts.title) row.title = opts.title
     const text = el('side-text')
     text.append(el('side-label', label))
@@ -387,6 +548,9 @@ export class Sidebar {
     const add = document.createElement('button')
     add.className = 'side-head-btn'
     add.title = t('今のタブをワークスペースとして保存')
+    add.setAttribute('aria-label', add.title)
+    add.dataset['key'] = 'ws-add'
+    add.tabIndex = -1
     add.append(icon('M8 3v10M3 8h10'))
     add.addEventListener('click', () => this.host.saveWorkspace())
     head.append(add)
@@ -394,6 +558,7 @@ export class Sidebar {
     for (const w of workspaces()) {
       rows.push(
         this.actionItem(w.name, icon(ICON_SPACE), () => this.host.openWorkspace(w.id), {
+          key: 'ws:' + w.id,
           sub: workspaceSummary(w),
           title: w.panes.flatMap((p) => p.tabs.map((x) => (isPagePath(x) ? baseName(x) : x))).join('\n'),
           menu: [
@@ -422,24 +587,25 @@ export class Sidebar {
       )
     }
     if (!workspaces().length) rows.push(el('side-hint', t('今開いているタブ一式に名前を付けて保存し、あとで丸ごと開き直せます')))
-    this.spaces.replaceChildren(...rows)
+    keepFocus(this.spaces, () => this.spaces.replaceChildren(...rows))
   }
 
   /** カラーラベル: one row per color in use, with its count. Hidden while nothing is labeled. */
   renderLabels(): void {
     const counts = labelCounts()
     const used = LABEL_COLORS.filter((c) => counts[c] > 0)
-    this.labelGroup.hidden = !used.length
-    if (!used.length) return this.labelGroup.replaceChildren()
-    const rows: HTMLElement[] = [el('side-head', t('カラーラベル'))]
+    const rows: HTMLElement[] = used.length ? [el('side-head', t('カラーラベル'))] : []
     for (const c of used) {
       const dot = el('side-swatch')
       dot.style.setProperty('--sw', LABEL_HEX[c])
-      const row = this.actionItem(LABEL_NAME[c], dot, () => this.host.showLabel(c), { title: t('{name} のラベルが付いた項目', { name: LABEL_NAME[c] }) })
+      const row = this.actionItem(LABEL_NAME[c], dot, () => this.host.showLabel(c), { key: 'label:' + c, title: t('{name} のラベルが付いた項目', { name: LABEL_NAME[c] }) })
       row.append(el('side-count', String(counts[c])))
       rows.push(row)
     }
-    this.labelGroup.replaceChildren(...rows)
+    keepFocus(this.labelGroup, () => {
+      this.labelGroup.hidden = !used.length
+      this.labelGroup.replaceChildren(...rows)
+    })
   }
 
   /** Pinned folders that no longer exist get dimmed (not removed: a network drive may just be offline). Asked through
@@ -519,7 +685,7 @@ export class Sidebar {
         this.addNode(rows, d.path, label, 1, iconEl(stubEntry(d.path, true, 0, true), 16), menu)
       }
     }
-    this.tree.replaceChildren(...rows)
+    keepFocus(this.tree, () => this.tree.replaceChildren(...rows))
   }
 
   private addNode(rows: HTMLElement[], path: string, label: string, depth: number, ic?: Element, menu?: MenuItem[]): void {
@@ -584,6 +750,13 @@ export class Sidebar {
     this.expanded = new Set([...this.expanded].map(re))
     this.children = new Map([...this.children].map(([k, v]) => [re(k), v]))
     for (const p of pairs) for (const d of [parentOf(p.from), parentOf(p.to)]) if (d) this.branchChanged(d)
+  }
+
+  /** Drawn again (a monitor of another scale: the icons at its size) */
+  redraw(): void {
+    this.renderFavorites()
+    this.renderTree()
+    this.host.tray.render()
   }
 
   /** 隠しファイル shown / hidden: the open branches are read again (hidden folders come or go with it). */

@@ -5,6 +5,7 @@ import { validateName } from './format'
 import { settings } from './state'
 import { photoGroups } from './companions'
 import { expandSeqPattern, usesDate } from './renamepattern'
+import { setPressed } from './aria'
 
 export interface RenameOptions {
   /** 撮影日時 into `taken` for these items (the pattern's {date}); resolves once they have it */
@@ -226,7 +227,7 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opt
       ]
       const setMode = (m: Mode): void => {
         mode = m
-        for (const [k, b] of btns) b.classList.toggle('on', k === m)
+        for (const [k, b] of btns) setPressed(b, k === m)
         for (const k of Object.keys(panels) as Mode[]) panels[k].hidden = k !== m
         compute()
       }

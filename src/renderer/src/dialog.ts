@@ -4,6 +4,7 @@ import { timeOrder } from '@shared/compare'
 import { formatDate, formatSize } from './format'
 import { closeMenu } from './menu'
 import { tune } from './tune'
+import { TUNING } from '@shared/tuning'
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag)
@@ -57,6 +58,12 @@ export function modal(opts: ModalOpts): Promise<string> {
     main.append(title)
     const content = el('div', 'dialog-body')
     opts.body(content)
+    // and describes it by what it says first: a question's words were not read out with its title (R5)
+    const said = content.querySelector<HTMLElement>('.dialog-text, p')
+    if (said) {
+      said.id ||= `dialog-text-${dialogSeq}`
+      box.setAttribute('aria-describedby', said.id)
+    }
     main.append(content)
     box.append(main)
     const row = el('div', 'dialog-buttons')
@@ -299,50 +306,144 @@ export async function alert(title: string, message: string): Promise<void> {
  * item with the one there (size, date, which is newer) as Explorer's 「ファイルの置換またはスキップ」 does, and
  * 「新しい方だけ上書き」 replaces only what is older.
  */
-export async function conflict(items: Array<string | ConflictInfo>, destDir: string, note = ''): Promise<ConflictPolicy | null> {
+/** The conflict dialog's answer: one way for all, and (項目ごとに選ぶ) a way of each name's own, by lower-cased name */
+export interface ConflictChoice {
+  policy: ConflictPolicy
+  each?: Map<string, ConflictPolicy>
+}
+
+/** A conflict's row: the name, then both sides' size and date (files), or what merging does (folders) */
+function conflictRow(x: string | ConflictInfo): HTMLLIElement {
+  const info = typeof x === 'string' ? null : x
+  const li = el('li', 'conflict-row')
+  li.append(el('span', 'conflict-name', typeof x === 'string' ? x : x.name))
+  if (info && !info.src.isDir && !info.dest.isDir) {
+    const side = (label: string, s: ConflictInfo['src'], newer: boolean): HTMLElement => {
+      const d = el('span', 'conflict-side' + (newer ? ' newer' : ''))
+      d.append(el('span', 'conflict-label', label), el('span', '', `${formatSize(s.size)} · ${formatDate(s.mtime)}`))
+      if (newer) d.append(el('span', 'conflict-badge', t('新しい')))
+      return d
+    }
+    // (the 2 seconds 新しい方だけ上書き and フォルダーの比較 go by: @shared/compare)
+    const newer = timeOrder(info.src.mtime, info.dest.mtime)
+    li.append(side(t('入ってくる項目'), info.src, newer > 0), side(t('既にある項目'), info.dest, newer < 0))
+  } else if (info?.src.isDir && info.dest.isDir) {
+    // and how many of the files in it meet one of their name (it said only "merged": R5)
+    const n = info.inner
+    li.append(
+      el(
+        'span',
+        'conflict-note muted',
+        !n
+          ? t('フォルダーの中身を統合します')
+          : !n.same && !n.more
+            ? t('フォルダーの中身を統合します（同じ名前のファイルはありません）')
+            : n.more
+              ? t('フォルダーの中身を統合します（同じ名前のファイル {n} 個以上）', { n: n.same.toLocaleString() })
+              : t('フォルダーの中身を統合します（同じ名前のファイル {n} 個）', { n: n.same.toLocaleString() })
+      )
+    )
+  } else if (info) li.append(el('span', 'conflict-note muted', t('種類が違うため、上書きできません')))
+  return li
+}
+
+export async function conflict(items: Array<string | ConflictInfo>, destDir: string, note = ''): Promise<ConflictChoice | null> {
   const infos = items.map((x) => (typeof x === 'string' ? null : x))
   // 新しい方だけ上書き for folders too: they merge, and the files inside are compared by date (fsops.ts does that) — it
   // was offered only when a file met a file, and a backup copied again to a USB stick could not use it
   const anyInfo = infos.some(Boolean)
   const anyFolder = infos.some((x) => x?.src.isDir && x.dest.isDir)
+  for (;;) {
+    const r = await modal({
+      title: t('同じ名前の項目があります'),
+      wide: infos.some(Boolean),
+      body: (c) => {
+        c.append(el('p', 'dialog-text', t('{dest} に既に存在します:', { dest: destDir })))
+        // (a drive without a recycle bin: what 上書き replaces is gone for good there — 上書きした側をごみ箱へ can't keep it)
+        if (note) c.append(el('p', 'dialog-note', note))
+        if (anyFolder) c.append(el('p', 'dialog-note', t('フォルダーは中身を統合します。［新しい方だけ上書き］は、中のファイルを日時で比べます。')))
+        const ul = el('ul', 'dialog-list conflict-list')
+        for (const x of items.slice(0, 8)) ul.append(conflictRow(x))
+        if (items.length > 8) ul.append(el('li', 'muted', t('…他 {n} 件', { n: items.length - 8 })))
+        c.append(ul)
+      },
+      buttons: [
+        { label: t('上書き'), value: 'overwrite', primary: true, danger: true },
+        ...(anyInfo ? [{ label: t('新しい方だけ上書き'), value: 'newer' }] : []),
+        { label: t('両方残す'), value: 'rename' },
+        { label: t('スキップ'), value: 'skip' },
+        // (one way for them all only: the user's choice 2026-10-21 — one to replace, one to keep, could not be had)
+        ...(anyInfo && items.length > 1 ? [{ label: t('項目ごとに選ぶ…'), value: 'each' }] : []),
+        { label: t('キャンセル'), value: 'cancel' }
+      ]
+    })
+    if (r === 'cancel') return null
+    if (r !== 'each') return { policy: r as ConflictPolicy }
+    const each = await chooseEach(infos.filter((x): x is ConflictInfo => !!x), destDir)
+    // (戻る: the dialog for all again)
+    if (each) return { policy: 'overwrite', each }
+  }
+}
+
+/** 項目ごとに選ぶ: each name taken, with what to do about it; null: back */
+async function chooseEach(infos: ConflictInfo[], destDir: string): Promise<Map<string, ConflictPolicy> | null> {
+  const picks: Array<{ name: string; sel: HTMLSelectElement }> = []
+  const all = (p: ConflictPolicy): void => {
+    for (const x of picks) if ([...x.sel.options].some((o) => o.value === p)) x.sel.value = p
+  }
   const r = await modal({
-    title: t('同じ名前の項目があります'),
-    wide: infos.some(Boolean),
+    title: t('同じ名前の項目をひとつずつ選ぶ'),
+    wide: true,
+    className: 'conflict-each',
     body: (c) => {
-      c.append(el('p', 'dialog-text', t('{dest} に既に存在します:', { dest: destDir })))
-      // (a drive without a recycle bin: what 上書き replaces is gone for good there — 上書きした側をごみ箱へ can't keep it)
-      if (note) c.append(el('p', 'dialog-note', note))
-      if (anyFolder) c.append(el('p', 'dialog-note', t('フォルダーは中身を統合します。［新しい方だけ上書き］は、中のファイルを日時で比べます。')))
-      const ul = el('ul', 'dialog-list conflict-list')
-      items.slice(0, 8).forEach((x, i) => {
-        const info = infos[i]
-        const li = el('li', 'conflict-row')
-        li.append(el('span', 'conflict-name', typeof x === 'string' ? x : x.name))
-        if (info && !info.src.isDir && !info.dest.isDir) {
-          const side = (label: string, s: ConflictInfo['src'], newer: boolean): HTMLElement => {
-            const d = el('span', 'conflict-side' + (newer ? ' newer' : ''))
-            d.append(el('span', 'conflict-label', label), el('span', '', `${formatSize(s.size)} · ${formatDate(s.mtime)}`))
-            if (newer) d.append(el('span', 'conflict-badge', t('新しい')))
-            return d
-          }
-          // (the 2 seconds 新しい方だけ上書き and フォルダーの比較 go by: @shared/compare)
-          const newer = timeOrder(info.src.mtime, info.dest.mtime)
-          li.append(side(t('入ってくる項目'), info.src, newer > 0), side(t('既にある項目'), info.dest, newer < 0))
-        } else if (info?.src.isDir && info.dest.isDir) li.append(el('span', 'conflict-note muted', t('フォルダーの中身を統合します')))
+      c.append(el('p', 'dialog-text', t('{dest} に既にある項目ごとに、どうするかを選びます。', { dest: destDir })))
+      const quick = el('div', 'conflict-quick')
+      for (const [p, label] of [
+        ['overwrite', t('すべて上書き')],
+        ['skip', t('すべてスキップ')],
+        ['rename', t('すべて両方残す')]
+      ] as Array<[ConflictPolicy, string]>) {
+        const b = el('button', 'btn', label)
+        b.type = 'button'
+        b.addEventListener('click', () => all(p))
+        quick.append(b)
+      }
+      const ul = el('ul', 'dialog-list conflict-list conflict-each-list')
+      for (const info of infos) {
+        const li = conflictRow(info)
+        const sel = el('select', 'input conflict-pick')
+        sel.setAttribute('aria-label', info.name)
+        // (a file and a folder of one name: neither replaces the other)
+        const same = info.src.isDir === info.dest.isDir
+        const options: Array<[ConflictPolicy, string]> = [
+          ...(same
+            ? ([
+                ['overwrite', t('上書き')],
+                ['newer', t('新しい方だけ上書き')]
+              ] as Array<[ConflictPolicy, string]>)
+            : []),
+          ['rename', t('両方残す')],
+          ['skip', t('スキップ')]
+        ]
+        for (const [v, label] of options) {
+          const o = el('option', '', label)
+          o.value = v
+          sel.append(o)
+        }
+        sel.value = same ? 'overwrite' : 'rename'
+        li.append(sel)
+        picks.push({ name: info.name, sel })
         ul.append(li)
-      })
-      if (items.length > 8) ul.append(el('li', 'muted', t('…他 {n} 件', { n: items.length - 8 })))
-      c.append(ul)
+      }
+      c.append(quick, ul)
     },
     buttons: [
-      { label: t('上書き'), value: 'overwrite', primary: true, danger: true },
-      ...(anyInfo ? [{ label: t('新しい方だけ上書き'), value: 'newer' }] : []),
-      { label: t('両方残す'), value: 'rename' },
-      { label: t('スキップ'), value: 'skip' },
-      { label: t('キャンセル'), value: 'cancel' }
+      { label: t('OK'), value: 'ok', primary: true },
+      { label: t('戻る'), value: 'cancel' }
     ]
   })
-  return r === 'cancel' ? null : (r as ConflictPolicy)
+  if (r !== 'ok') return null
+  return new Map(picks.map((x) => [x.name.toLowerCase(), x.sel.value as ConflictPolicy]))
 }
 
 /** Short non-modal notice (no progress bar), e.g. 「元に戻しました」. */
@@ -351,8 +452,9 @@ export function infoToast(message: string, ms?: number): void {
   root.append(el('div', 'toast-label', message))
   document.getElementById('toasts')!.prepend(root) // (the stack is column-reverse: first = drawn last, at the bottom)
   // long enough to read (a sentence of 30 characters went in 1.8 s), and held while the pointer is on it, as the
-  // 元に戻す toast is
-  const time = ms ?? Math.min(6000, Math.max(tune.doneToastS * 1000, 1200 + [...message].length * 70))
+  // 元に戻す toast is. A time given (「パスをコピーしました」 1.5 s) goes with 高度な設定 → 完了の通知を出しておく時間 too, as
+  // its default (1.8 s) is to the one set — it named them and changed none of them (R5)
+  const time = ms !== undefined ? Math.round((ms * tune.doneToastS) / TUNING.doneToastS.def) : Math.min(6000, Math.max(tune.doneToastS * 1000, 1200 + [...message].length * 70))
   let timer = window.setTimeout(() => root.remove(), time)
   root.addEventListener('mouseenter', () => clearTimeout(timer))
   root.addEventListener('mouseleave', () => {
@@ -438,8 +540,11 @@ export class ProgressToast {
   private bar = el('div', 'toast-bar')
   private label = el('div', 'toast-label')
   private sub = el('div', 'toast-sub')
-  /** `onCancel` null: no 中止 (the recycle bin's own operation cannot be stopped from outside) */
-  constructor(title: string, onCancel: (() => void) | null) {
+  /** set while the toast waits to be shown (`delayMs`) */
+  private waiting: number | null = null
+  /** `onCancel` null: no 中止 (the recycle bin's own operation cannot be stopped from outside). `delayMs`: shown only
+   *  once it has run that long — a small copy flashed a toast for a moment before the 元に戻す one took its place */
+  constructor(title: string, onCancel: (() => void) | null, delayMs = 0) {
     const head = el('div', 'toast-head')
     head.append(el('span', '', title))
     if (onCancel) {
@@ -453,6 +558,11 @@ export class ProgressToast {
     // the stack is a live region: busy while it runs, so a screen reader does not read every step of the count out (it
     // reads the end, when finish() clears it)
     this.root.setAttribute('aria-busy', 'true')
+    if (delayMs > 0) this.waiting = window.setTimeout(() => this.attach(), delayMs)
+    else this.attach()
+  }
+  private attach(): void {
+    this.waiting = null
     document.getElementById('toasts')!.prepend(this.root)
   }
   private started = performance.now()
@@ -502,9 +612,18 @@ export class ProgressToast {
   }
   /** Gone without a word (what comes next says how it ended: the list, the 元に戻す toast) */
   dismiss(): void {
+    if (this.waiting !== null) clearTimeout(this.waiting)
+    this.waiting = null
     this.root.remove()
   }
-  finish(message: string, isError = false): void {
+  /** `quiet`: a plain success that something else tells (the 元に戻す toast) — not shown at all if it was still
+   *  waiting to be */
+  finish(message: string, isError = false, quiet = false): void {
+    if (this.waiting !== null) {
+      if (quiet && !isError) return this.dismiss()
+      clearTimeout(this.waiting)
+      this.attach()
+    }
     this.root.classList.remove('indeterminate')
     this.root.removeAttribute('aria-busy')
     this.root.classList.add(isError ? 'error' : 'done')

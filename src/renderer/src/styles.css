@@ -786,7 +786,8 @@ body.resizing * {
   /* a folder's icon is an <img>: on the text's baseline it sat about 2px higher than the home and search icons */
   display: grid;
 }
-/* タブの固定 (F7): the icon alone, at the left, not shrinking with the others; no × (it is not closed by accident) */
+/* タブの固定 (F7): the icon and the start of the name, at the left, not shrinking with the others; no × (it is not
+   closed by accident). The icon alone could not tell two folders apart (R5, the user's choice 2026-10-21) */
 .tab.pinned {
   flex: 0 0 auto;
   width: auto;
@@ -794,7 +795,10 @@ body.resizing * {
   max-width: none;
   padding: 0 12px;
 }
-.tab.pinned .tab-label,
+.tab.pinned .tab-label {
+  flex: 0 1 auto;
+  max-width: 80px;
+}
 .tab.pinned .tab-close {
   display: none;
 }
@@ -1355,7 +1359,8 @@ html.bg-window #sidebar {
 html.bg-window #preview {
   --surface-2: var(--surface-2-tint);
 }
-.list.drop-here {
+.list.drop-here,
+.trash.drop-here {
   box-shadow: inset 0 0 0 2px var(--accent-soft);
 }
 /* details on a pane narrower than its columns: scroll sideways (the header follows, pane.ts) instead of cutting
@@ -1494,6 +1499,30 @@ html.bg-window #preview {
   background: var(--accent-soft);
   color: var(--accent-text);
   font-size: 11px;
+}
+/* 項目ごとに選ぶ: every name taken, each with its own choice on its right; quick ways to set them all above */
+.dialog-list.conflict-each-list {
+  max-height: min(420px, 55vh);
+}
+.conflict-each-list .conflict-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 12px;
+  align-items: center;
+}
+.conflict-each-list .conflict-row > :not(.conflict-pick) {
+  grid-column: 1;
+}
+.conflict-each-list .conflict-pick {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+  width: auto;
+  min-width: 10em;
+}
+.conflict-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 4px;
 }
 /* the report at the end of a copy / move: each item that failed, and why */
 .dialog-list.failure-list {
@@ -2464,6 +2493,10 @@ html.has-bg .hlast {
   border: 1px solid var(--flyout-border);
   box-shadow: var(--flyout-shadow);
 }
+/* (it holds the keyboard for a screen reader, menu.ts: its lit item shows where the keys are, no ring round it all) */
+.menu:focus {
+  outline: none;
+}
 .menu {
   position: fixed;
   z-index: 240;
@@ -3051,16 +3084,17 @@ html.has-bg .hlast {
 /* ---------- toasts ---------- */
 /* newest at the bottom (dialog.ts puts each new one first; column-reverse draws it last and keeps the scroll at it):
    more than fit scroll inside the stack — they were pushed off the top of the window, 中止 and all */
+/* above the status bar (28px): over it, a toast hid the count and the selection it was about (R5) */
 #toasts {
   position: fixed;
   right: 16px;
-  bottom: 16px;
+  bottom: 40px;
   z-index: 235;
   display: flex;
   flex-direction: column-reverse;
   gap: 8px;
   width: 340px;
-  max-height: calc(100vh - 32px);
+  max-height: calc(100vh - 56px);
   overflow-y: auto;
   scrollbar-width: thin;
 }
@@ -4128,6 +4162,11 @@ html.bg-window #preview .pv-sheet th {
   filter: blur(6px);
   box-shadow: none;
 }
+/* the picture before, while the next one decodes with nothing to stand in for it */
+.pv-image.pv-stale {
+  opacity: 0.3;
+  transition: opacity var(--t-fast);
+}
 /* no viewer: Windows' thumbnail, what to say, what to do */
 .pv-stage:has(> .pv-fallback) {
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
@@ -4627,6 +4666,12 @@ html.bg-window #preview .pv-sheet th {
   html.has-bg .list.mode-xlarge:focus .row.cursor .name {
     background-image: none;
   }
+  /* the column's sort chevron is a background cut to shape: forced colors took the background, and the chevron with
+     it (R5) — drawn in the text color */
+  .sort-ind::before {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
   /* a カラーラベル is its color: keep it (with a ring in the text color so it shows on any background) */
   .menu-swatch,
   .side-swatch::before,
@@ -4712,6 +4757,7 @@ html.bg-window #preview .pv-sheet th {
   .filter-content.on,
   .rn-mode.on,
   .list.drop-here,
+  .trash.drop-here,
   .hcard.selected,
   .cmd.open,
   .cmd.on,

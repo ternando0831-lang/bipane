@@ -201,5 +201,38 @@ if (Want 'T7old') {
   Check 'nothing in Programs' ($a.Def -eq '-') $a.Def
 }
 
+# a packaged folder that was never installed (no uninstaller in it: dist\win-unpacked), running and saying where it
+# runs, while One is the installed copy (2026-10-21, R5)
+$Loose = Join-Path $Root 'Loose'
+function LooseCopy {
+  Reset
+  if (Test-Path -LiteralPath $Loose) { Remove-Item -LiteralPath $Loose -Recurse -Force }
+  [void](Run $V1 "/S /currentuser /D=$One" $null)
+  Start-Sleep -Milliseconds 300
+  Copy-Item -LiteralPath $One -Destination $Loose -Recurse
+  Remove-Item -LiteralPath (Join-Path $Loose 'Uninstall BipaneTest.exe') -Force
+}
+
+if (Want 'T8') {
+  "T8 a folder never installed (no uninstaller) running, One installed: the update goes into One, the folder and"
+  "   the registration are left alone"
+  LooseCopy; $b = Snap
+  $code = Run $V2 '--updated /S' $Loose; $a = Snap; Show $b $a; "  exit $code"
+  Check 'One got 1.0.2' ($a.One -eq '1.0.2') $a.One
+  Check 'the loose folder left as it was' ((Marker $Loose) -eq '1.0.1') (Marker $Loose)
+  Check 'registration still points at One' ($a.InstallLocation -eq $One) $a.InstallLocation
+  Check 'the uninstaller registered is One''s' ($a.UninstallString -like "*Copy One\Uninstall BipaneTest.exe*") $a.UninstallString
+  Check 'nothing in Programs' ($a.Def -eq '-') $a.Def
+  if (Test-Path -LiteralPath $Loose) { Remove-Item -LiteralPath $Loose -Recurse -Force }
+}
+
+if (Want 'T8old') {
+  "T8old T8 without the change (expected to FAIL: the registration is pointed at the loose folder)"
+  LooseCopy; $b = Snap
+  $code = Run $V2old '--updated /S' $Loose; $a = Snap; Show $b $a; "  exit $code"
+  Check 'registration still points at One' ($a.InstallLocation -eq $One) $a.InstallLocation
+  if (Test-Path -LiteralPath $Loose) { Remove-Item -LiteralPath $Loose -Recurse -Force }
+}
+
 Reset
 "fails: $script:fails"

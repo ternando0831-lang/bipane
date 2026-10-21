@@ -77,12 +77,40 @@ export function withoutRemoved(places: JumpPlaces, removedArgs: string[], max: n
   return { pinned: max > 0 ? pinned.slice(0, max) : pinned, recent }
 }
 
+/** A folder the user took off the list, kept here: Windows names it only up to the next list set, and the one after
+ *  brought it back (R5). `otherFirst`: another folder has been the most recent since — once it is the most recent
+ *  again, it was opened again, and it may show again (as Explorer brings an item back when it is used). */
+export interface RemovedJump {
+  arg: string
+  otherFirst: boolean
+}
+/** what is kept of them at most */
+export const REMOVED_MAX = 200
+
+/** The folders kept off the list now: those kept before, with the ones Windows names now (`fresh`, its args), less one
+ *  opened again; `firstArg` is the most recent folder's (null when none). */
+export function keepRemoved(kept: readonly RemovedJump[], fresh: readonly string[], firstArg: string | null): RemovedJump[] {
+  const key = (a: string): string => a.trim().toLowerCase()
+  const first = firstArg === null ? null : key(firstArg)
+  const out = new Map<string, RemovedJump>()
+  for (const r of kept) {
+    const k = key(r.arg)
+    const otherFirst = r.otherFirst || (first !== null && first !== k)
+    if (first === k && r.otherFirst) continue // opened again
+    out.set(k, { arg: r.arg, otherFirst })
+  }
+  for (const a of fresh) if (!out.has(key(a))) out.set(key(a), { arg: a, otherFirst: first !== null && first !== key(a) })
+  return [...out.values()].slice(-REMOVED_MAX)
+}
+
 /** The categories for Electron's setJumpList (empty ones left out: Windows refuses a category without items) */
 export function jumpCategories(places: JumpPlaces, launch: JumpLaunch, names: { pinned: string; recent: string }): JumpCategory[] {
   const item = (title: string, p: string): JumpItem => ({
     type: 'task',
     title,
-    description: p,
+    // (at most 260 characters, or Windows leaves the item out — Electron's documentation; a long path's end is what
+    // tells it apart: R5)
+    description: p.length < 260 ? p : '…' + p.slice(p.length - 258),
     program: launch.program,
     args: [...launch.baseArgs, folderArg(p)].join(' '),
     iconPath: launch.iconPath,

@@ -58,7 +58,10 @@ function join(a: string, b: string): string {
 export function shellFolder(text: string, env: (k: string) => string, known: (k: KnownFolder) => string): string | null {
   const m = /^shell:([^\\/:]+)(?:[\\/](.*))?$/i.exec(text.trim())
   if (!m) return null
-  const make = NAMES[m[1].trim().toLowerCase()]
+  // (its own names only: "shell:constructor" found Object, and "shell:__proto__" its prototype — the address bar showed
+  // "s.match is not a function": R5)
+  const key = m[1].trim().toLowerCase()
+  const make = Object.hasOwn(NAMES, key) ? NAMES[key] : undefined
   if (!make) return null
   const root = make(env, known)
   if (!root) return null

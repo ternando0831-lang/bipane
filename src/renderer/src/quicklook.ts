@@ -528,7 +528,9 @@ export class QuickLook {
   private labelKey(n: number): void {
     const h = this.host
     const e = this.current
-    if (!h || !e) return
+    // (not while a delete or an undo is on its way: it set `removing` back to null under the delete waiting on Windows,
+    // and the delete's sync() then closed the viewer — a label put on the file that went, with its undo: R5)
+    if (!h || !e || this.busy) return
     if (!feature('labels')) {
       // (switched off in 設定 → 機能: said, once while the viewer is up — not silently nothing)
       if (!this.toldNoLabels) infoToast(t('カラーラベルはオフになっています（設定 → 機能）'), 3000)

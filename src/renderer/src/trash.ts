@@ -9,21 +9,22 @@
 import type { Entry, PurgeResult, RestoreResult, TrashItem } from '@shared/types'
 import { t } from '@shared/i18n'
 import { fold } from '@shared/textmatch'
-import { mergeTrash, trashTotals } from '@shared/trash'
+import { binAnswers, mergeTrash, restoreAnswers, restoreWhy, trashTotals } from '@shared/trash'
 import { api } from './api'
-import { alert, confirm, infoToast } from './dialog'
+import { alert, confirm, infoToast, modal, ProgressToast } from './dialog'
 import { compileFilter } from './filter'
-import { baseName, formatDate, formatSize, isSamePath, parentOf, stubEntry, typeLabel } from './format'
+import { baseName, formatDate, formatSize, isSamePath, parentOf, rememberTypeNames, stubEntry, typeLabel, typeNameKnown, typeNamesVersion } from './format'
+import { typeKey } from '@shared/rows'
 import { G } from './glyphs'
 import { dateSlot } from './groups'
-import { labelsOf } from './history-panel'
+import { labelsOfMany } from './history-panel'
 import { iconEl } from './icons'
 import { forgetRestored } from './journal'
 import { batchLabelChanges, setLabel } from './labels'
 import { showMenu, type MenuItem } from './menu'
 import { askRemovePermanent } from './ops'
 import { displayName, hideExtensions, settings } from './state'
-import { onUndoPushed, onUndoStepped } from './undo'
+import { forgetPutBack, onUndoPushed, onUndoStepped } from './undo'
 
 export interface TrashHost {
   /** 元の場所を開く: the folder an item came from (the item itself is not there: nothing to select) */
@@ -49,24 +50,52 @@ const keyOf = (item: TrashItem): string => `${item.path}|${item.deleted}`
 /** the bin's record of an item, as the helper finds it again: by where it was and when it went */
 const asked = (items: TrashItem[]): Array<{ path: string; since: number; until: number }> =>
   items.map((x) => ({ path: x.path, since: x.deleted, until: x.deleted }))
-
 // ---- the columns: Explorer's bin has these (更新日時 too, which the bin's record does not keep) ----
 type Col = 'name' | 'where' | 'deleted' | 'size' | 'ext'
 const COLS: Array<{ key: Col; label: () => string; width: number }> = [
   { key: 'name', label: () => t('名前'), width: 280 },
-  { key: 'where', label: () => t('元の場所'), width: 280 },
+  // (narrower than the name: 938 px in all, past a pane's width with two of them — R5)
+  { key: 'where', label: () => t('元の場所'), width: 200 },
   { key: 'deleted', label: () => t('削除日時'), width: 144 },
   { key: 'size', label: () => t('サイズ'), width: 84 },
   { key: 'ext', label: () => t('種類'), width: 150 }
 ]
-/** widths dragged on the header's edges (both panes' pages, while the app runs) */
-const widths: Partial<Record<Col, number>> = {}
+/** how the page was left — widths, order, date groups — kept for the next start, as the folders' list keeps its own
+ *  (they went back each time: R5). This viewer's convenience: lost with the browser storage, the defaults come back */
+const VIEW_KEY = 'explore-me:trash-view'
+const kept = ((): { widths?: Partial<Record<Col, number>>; sortKey?: Col; sortAsc?: boolean; grouped?: boolean } => {
+  try {
+    const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? 'null') as Record<string, unknown> | null
+    if (!v || typeof v !== 'object') return {}
+    const cols = new Set<string>(COLS.map((c) => c.key))
+    const w: Partial<Record<Col, number>> = {}
+    if (v['widths'] && typeof v['widths'] === 'object')
+      for (const [k, n] of Object.entries(v['widths'] as object)) if (cols.has(k) && typeof n === 'number' && n >= 40 && n <= 900) w[k as Col] = Math.round(n)
+    return {
+      widths: w,
+      sortKey: typeof v['sortKey'] === 'string' && cols.has(v['sortKey']) ? (v['sortKey'] as Col) : undefined,
+      sortAsc: typeof v['sortAsc'] === 'boolean' ? v['sortAsc'] : undefined,
+      grouped: typeof v['grouped'] === 'boolean' ? v['grouped'] : undefined
+    }
+  } catch {
+    return {}
+  }
+})()
+function keepView(): void {
+  try {
+    localStorage.setItem(VIEW_KEY, JSON.stringify({ widths, sortKey, sortAsc, grouped }))
+  } catch {
+    /* not kept: fine */
+  }
+}
+/** widths dragged on the header's edges (both panes' pages) */
+const widths: Partial<Record<Col, number>> = kept.widths ?? {}
 const widthOf = (c: Col): number => widths[c] ?? COLS.find((x) => x.key === c)!.width
 /** the order (both panes' pages): newest first, as the bin is mostly looked into for what just went */
-let sortKey: Col = 'deleted'
-let sortAsc = false
+let sortKey: Col = kept.sortKey ?? 'deleted'
+let sortAsc = kept.sortAsc ?? false
 /** 今日 / 昨日 / 先週… over the rows, by when they were deleted (the list's own date groups) */
-let grouped = true
+let grouped = kept.grouped ?? true
 
 /** the list's geometry (pane.ts: CELL / CELL_COMPACT, GROUP_HEAD_H, `.list-rows` 6px down, 4 rows drawn past the edges) */
 const ROWS_TOP = 6
@@ -85,10 +114,14 @@ const collator = new Intl.Collator(['ja', 'en'], { numeric: true, sensitivity: '
 
 /** what the bins held when a page last read them (both panes' pages share it): shown at once, then read again */
 let known: TrashItem[] | null = null
+/** that read: none of the bins could be read (why), a drive's had more than PER_DRIVE */
+let knownError: string | undefined
+let knownTruncated = false
 /** when a read of the bins last ended */
 let readAt = 0
 /** the pages made (one per pane): where one is on show, the bins are read again when they change */
 const views = new Set<TrashView>()
+let pageSeq = 0
 let soon = 0
 
 /** The bins changed (a delete to the bin in this app, a step undone or done again), or may have (the window is back from
@@ -127,12 +160,16 @@ export class TrashView {
   /** 名前ジャンプ: what was typed, and when */
   private typed = ''
   private typedAt = 0
+  /** the keyboard's row's element id (aria-activedescendant): one per page — both panes may show one */
+  private readonly cursorId = `trash-cursor-${++pageSeq}`
 
   constructor(private host: TrashHost) {
     this.list.tabIndex = 0
     this.list.setAttribute('role', 'listbox')
     this.list.setAttribute('aria-multiselectable', 'true')
     this.list.setAttribute('aria-label', t('ごみ箱'))
+    // (said when it says something — the bin empty, unreadable: a screen reader heard nothing, R5)
+    this.emptyEl.setAttribute('role', 'status')
     this.list.append(this.spacer, this.rowsEl, this.emptyEl)
     this.buildHeader()
     this.root.append(this.header, this.list)
@@ -151,6 +188,12 @@ export class TrashView {
       if (e.button !== 0 && e.button !== 2) return
       e.preventDefault()
       this.list.focus({ preventScroll: true })
+    })
+    // the header's right click: the order and the date headings (the columns here are the bin's own, all shown — the
+    // folders' header offers its columns there; this one offered nothing: R5)
+    this.header.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      showMenu(e.clientX, e.clientY, this.sortMenu())
     })
     if (!views.size) {
       // (the steps, not the history's journal: that one is kept only while 操作の履歴 is on)
@@ -189,6 +232,8 @@ export class TrashView {
     if (!this.read) return { text: '', sel: '' }
     let text = t('{n} 個の項目', { n: this.shown.length.toLocaleString() })
     if (this.host.filter().trim()) text += t('（{n} 個中）', { n: this.items.length.toLocaleString() })
+    // (more than is read: said — the bin seemed to hold exactly 5,000)
+    if (knownTruncated) text += t('（ドライブごとに新しい {n} 個まで表示）', { n: PER_DRIVE.toLocaleString() })
     const picked = this.picked()
     if (!picked.length) return { text, sel: '' }
     const size = picked.reduce((s, x) => s + x.size, 0)
@@ -223,9 +268,9 @@ export class TrashView {
     }
     this.changed()
   }
-  /** 削除 (the command bar, Delete): what is selected — or the keyboard's item — out of the bin for good (asked first). */
+  /** 削除 (the command bar, Delete): what is selected out of the bin for good (asked first). */
   purgeSelected(): Promise<void> {
-    return this.purge(this.targets())
+    return this.purge(this.picked())
   }
   /** 元の場所に戻す (the command bar): what is selected; with nothing selected every item shown (asked first). */
   async restoreSelected(): Promise<void> {
@@ -234,7 +279,7 @@ export class TrashView {
     if (!this.shown.length || this.busy) return
     const ok = await confirm(
       t('すべての項目を元の場所に戻す'),
-      t('{n} 項目をすべて元の場所に戻します。', { n: this.shown.length.toLocaleString() }),
+      t('{n} 個の項目をすべて元の場所に戻します。', { n: this.shown.length.toLocaleString() }),
       t('元の場所に戻す')
     )
     if (ok) await this.restore([...this.shown])
@@ -260,10 +305,12 @@ export class TrashView {
       this.read = true
     }
     this.draw()
-    const items = await readBins()
+    const r = await readBins()
     if (my !== this.seq) return
-    known = items
-    this.items = items
+    known = r.items
+    knownError = r.error
+    knownTruncated = r.truncated
+    this.items = r.items
     this.read = true
     this.draw()
   }
@@ -285,6 +332,7 @@ export class TrashView {
       grip.addEventListener('dblclick', (e) => {
         e.stopPropagation()
         delete widths[c.key]
+        keepView()
         for (const v of views) applyWidths(v.root)
       })
       col.append(grip)
@@ -305,6 +353,7 @@ export class TrashView {
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', up)
       document.body.classList.remove('resizing')
+      keepView()
     }
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)
@@ -312,10 +361,12 @@ export class TrashView {
   private sortBy(key: Col, asc: boolean): void {
     sortKey = key
     sortAsc = asc
+    keepView()
     for (const v of views) if (v.onShow || v === this) v.draw()
   }
   private setGrouped(on: boolean): void {
     grouped = on
+    keepView()
     for (const v of views) if (v.onShow || v === this) v.draw()
   }
 
@@ -389,7 +440,15 @@ export class TrashView {
     const last = this.bands[this.bands.length - 1]
     this.spacer.style.height = (last ? last.top + (grouped ? GROUP_HEAD_H : 0) + last.count * pitch : 0) + 'px'
     // (the list keeps the keyboard while it reads and while it is empty: no row has to hold it)
-    this.emptyEl.textContent = this.shown.length ? '' : !this.read ? t('ごみ箱を読んでいます…') : query ? t('一致する項目はありません') : t('ごみ箱は空です')
+    this.emptyEl.textContent = this.shown.length
+      ? ''
+      : !this.read
+        ? t('ごみ箱を読んでいます…')
+        : knownError && !this.items.length
+          ? t('ごみ箱を読めませんでした: {message}', { message: knownError })
+          : query
+            ? t('一致する項目はありません')
+            : t('ごみ箱は空です')
     this.emptyEl.classList.toggle('loading', !this.read)
     this.emptyEl.style.display = this.shown.length ? 'none' : ''
     this.renderRows()
@@ -412,7 +471,8 @@ export class TrashView {
     const y1 = top + this.list.clientHeight + OVERSCAN * pitch
     const wanted = new Set<string>()
     const heads = new Set<string>()
-    const sig = `${settings.checkboxes ? 'chk' : ''}|${hideExtensions() ? 'noext' : ''}|${settings.dateFormat}|${settings.sizeFormat}`
+    // (the type names learnt too: a row drawn before Windows named its type is drawn again)
+    const sig = `${settings.checkboxes ? 'chk' : ''}|${hideExtensions() ? 'noext' : ''}|${settings.dateFormat}|${settings.sizeFormat}|${typeNamesVersion()}`
     for (const b of this.bands) {
       const rowsTop = b.top + head
       if (rowsTop + b.count * pitch < y0 || b.top > y1) continue
@@ -442,6 +502,8 @@ export class TrashView {
         row.classList.toggle('selected', selected)
         row.classList.toggle('cursor', i === this.cursor)
         row.setAttribute('aria-selected', String(selected))
+        if (i === this.cursor) row.id = this.cursorId
+        else if (row.id) row.removeAttribute('id')
         row.style.transform = `translateY(${rowsTop + r * pitch}px)`
         wanted.add(key)
       }
@@ -451,6 +513,10 @@ export class TrashView {
       el.remove()
       this.rowEls.delete(k)
     }
+    // a screen reader follows the keyboard's item, as in the folders' list (the keyboard stays on the list: it read
+    // nothing as the arrows went down the rows — R5)
+    if (document.getElementById(this.cursorId)?.parentElement === this.rowsEl) this.list.setAttribute('aria-activedescendant', this.cursorId)
+    else this.list.removeAttribute('aria-activedescendant')
     for (const [label, el] of this.heads) {
       if (heads.has(label)) continue
       el.remove()
@@ -483,8 +549,12 @@ export class TrashView {
     const e = stubEntry(item.path, item.isDir)
     const name = h('div', 'col col-name')
     if (settings.checkboxes) name.append(h('span', 'chk'))
-    // (the name as a folder shows it: without its extension when Explorer hides them)
-    name.append(iconEl(e, 16), h('span', 'name', displayName(e)))
+    // (the name as a folder shows it: without its extension when Explorer hides them; the whole of it in its tooltip,
+    // as a folder's long names have — cut short, it could not be read: R5)
+    // (the icon by the item itself in the bin: a shortcut's or a program's own — asked by where it came from, there is
+    // no file there, and every one had the plain icon: R5)
+    name.append(iconEl(item.bin && !item.isDir ? stubEntry(item.bin, false) : e, 16), h('span', 'name', displayName(e)))
+    name.title = baseName(item.path)
     const where = parentOf(item.path) ?? ''
     const whereCell = h('div', 'col col-where', where)
     whereCell.title = where
@@ -658,8 +728,9 @@ export class TrashView {
     if (ctrl && e.shiftKey && low === 'a') return e.preventDefault(), this.deselectAll()
     if (ctrl && !e.shiftKey && low === 'i') return e.preventDefault(), this.invertSelection()
     if (k === 'Escape' && this.sel.size) return e.preventDefault(), this.deselectAll()
-    // Delete (and Shift+Delete): out of the bin for good, asked first
-    if (k === 'Delete' && !e.ctrlKey && !e.altKey) return e.preventDefault(), void this.purge(this.targets())
+    // Delete (and Shift+Delete): what is selected out of the bin for good, asked first — not the keyboard's item alone, as
+    // in a folder (the first row went when nothing was picked: R5)
+    if (k === 'Delete' && !e.ctrlKey && !e.altKey) return e.preventDefault(), void this.purge(this.picked())
     if (k === 'F5' && !e.ctrlKey && !e.altKey && !e.shiftKey) return e.preventDefault(), void this.render()
     if (k === 'ContextMenu' || (k === 'F10' && e.shiftKey)) {
       e.preventDefault()
@@ -708,6 +779,8 @@ export class TrashView {
       this.busy = false
       this.host.changedSelection()
       await this.render()
+      // (the other pane's page too: both on the bin, one emptied it and the other went on listing it all — R5)
+      for (const v of views) if (v !== this && v.onShow) void v.render()
     }
   }
 
@@ -717,8 +790,21 @@ export class TrashView {
     if (!gone.length) return
     const keys = new Set(gone.map(keyOf))
     for (const k of keys) this.sel.delete(k)
+    // the keyboard on the item after what went, else the one before (the folders' survivorAfter): kept by its number, it
+    // landed as many rows on as went, off the screen, and the next Delete asked about an item nobody was looking at (R5)
+    if (this.cursorKey && keys.has(this.cursorKey)) {
+      const stays = (x: TrashItem): boolean => !keys.has(keyOf(x))
+      const next = this.shown.slice(this.cursor + 1).find(stays) ?? this.shown.slice(0, Math.max(0, this.cursor)).reverse().find(stays)
+      this.cursorKey = next ? keyOf(next) : null
+      this.anchor = -1
+    }
     known = this.items = this.items.filter((x) => !keys.has(keyOf(x)))
     this.draw()
+    if (this.cursor >= 0) {
+      this.anchor = this.cursor
+      this.scrollTo(this.cursor)
+      this.renderRows()
+    }
   }
 
   /** 元の場所に戻す: with the bin's own restore (and the カラーラベル they had); what could not, said. */
@@ -732,28 +818,39 @@ export class TrashView {
         await alert(t('元の場所に戻せませんでした'), (err as Error).message)
         return
       }
-      const back = new Set(r.restored.map((p) => p.toLowerCase()))
-      const done = items.filter((x) => back.has(x.path.toLowerCase()))
+      const answer = restoreAnswers(items, r)
+      const done = items.filter((_, k) => answer[k] === 'restored')
       if (done.length) {
+        const labels = labelsOfMany(done)
         batchLabelChanges(() => {
-          for (const x of done) for (const [p, c] of labelsOf(x)) setLabel([p], c)
+          for (const list of labels) for (const [p, c] of list) setLabel([p], c)
         })
-        for (const x of done) forgetRestored(x.path, x.deleted)
+        forgetRestored(done)
+        // (Ctrl+Z's stack too: its delete of these went on offering them — UC-02, R5)
+        forgetPutBack(done)
         this.drop(done)
-        infoToast(done.length === 1 ? t('元の場所に戻しました: {label}', { label: baseName(done[0].path) }) : t('{n} 項目を元の場所に戻しました', { n: done.length }))
+        infoToast(done.length === 1 ? t('元の場所に戻しました: {label}', { label: baseName(done[0].path) }) : t('{n} 個の項目を元の場所に戻しました', { n: done.length }))
         this.host.changed()
       }
-      const left = items.filter((x) => !back.has(x.path.toLowerCase()))
+      const left = items.map((x, k) => ({ x, a: answer[k] })).filter((l) => l.a !== 'restored')
       if (!left.length) return
-      const why = (p: string): string =>
-        r.blocked.some((x) => isSamePath(x, p))
-          ? t('元の場所に同じ名前の項目があります')
-          : r.missing.some((x) => isSamePath(x, p))
-            ? t('ごみ箱に見つかりません')
-            : t('ごみ箱から戻せませんでした')
-      const lines = left.slice(0, 8).map((x) => `${baseName(x.path)}: ${why(x.path)}`)
+      const lines = left.slice(0, 8).map((l) => `${baseName(l.x.path)}: ${restoreWhy(l.a)}`)
       if (left.length > 8) lines.push(t('…他 {n} 件', { n: left.length - 8 }))
-      await alert(done.length ? t('一部を元の場所に戻せませんでした') : t('元の場所に戻せませんでした'), lines.join('\n'))
+      const title = done.length ? t('一部を元の場所に戻せませんでした') : t('元の場所に戻せませんでした')
+      // an item of the same name where it goes: that folder offered, to rename or move the one there and try again (it
+      // ended at the message: R5)
+      const blocked = left.find((l) => l.a === 'blocked')
+      const where = blocked ? parentOf(blocked.x.path) : null
+      if (!where) return void (await alert(title, lines.join('\n')))
+      const v = await modal({
+        title,
+        body: (c) => c.append(h('p', 'dialog-text', lines.join('\n')), h('p', 'dialog-note', t('元の場所にある項目の名前を変えるか移動してから、もう一度戻してください。'))),
+        buttons: [
+          { label: t('閉じる'), value: 'cancel' },
+          { label: t('元の場所を開く'), value: 'open', primary: true }
+        ]
+      })
+      if (v === 'open') this.host.reveal(where)
     })
   }
 
@@ -763,23 +860,29 @@ export class TrashView {
     if (!(await askRemovePermanent(items.map((x) => x.path)))) return
     await this.run(async () => {
       let r: PurgeResult
+      // a long one says so, as a delete does (thousands went with nothing on screen: R5); no 中止 — the helper deletes
+      // each item's pair of files in one go
+      const toast = new ProgressToast(items.length === 1 ? t('「{name}」を完全に削除しています', { name: baseName(items[0].path) }) : t('{n} 個の項目を完全に削除しています', { n: items.length }), null, 600)
+      toast.busy(t('しばらくお待ちください…'))
       try {
         r = await api.fs.purgeTrash(asked(items))
       } catch (err) {
         await alert(t('削除できませんでした'), (err as Error).message)
         return
+      } finally {
+        toast.dismiss()
       }
-      const gone = new Set(r.deleted.map((p) => p.toLowerCase()))
-      const done = items.filter((x) => gone.has(x.path.toLowerCase()))
+      const answer = binAnswers(items, r.each, (p) =>
+        r.deleted.some((x) => isSamePath(x, p)) ? 'deleted' : r.missing.some((x) => isSamePath(x, p)) ? 'missing' : 'failed'
+      )
+      const done = items.filter((_, k) => answer[k] === 'deleted')
       if (done.length) {
         this.drop(done)
-        infoToast(done.length === 1 ? t('完全に削除しました: {label}', { label: baseName(done[0].path) }) : t('{n} 項目を完全に削除しました', { n: done.length }))
+        infoToast(done.length === 1 ? t('完全に削除しました: {label}', { label: baseName(done[0].path) }) : t('{n} 個の項目を完全に削除しました', { n: done.length }))
       }
-      const left = items.filter((x) => !gone.has(x.path.toLowerCase()))
+      const left = items.map((x, k) => ({ x, a: answer[k] })).filter((l) => l.a !== 'deleted')
       if (!left.length) return
-      const lines = left
-        .slice(0, 8)
-        .map((x) => `${baseName(x.path)}: ${r.missing.some((p) => isSamePath(p, x.path)) ? t('ごみ箱に見つかりません') : t('ごみ箱から削除できませんでした')}`)
+      const lines = left.slice(0, 8).map((l) => `${baseName(l.x.path)}: ${l.a === 'missing' ? t('ごみ箱に見つかりません') : t('ごみ箱から削除できませんでした')}`)
       if (left.length > 8) lines.push(t('…他 {n} 件', { n: left.length - 8 }))
       await alert(done.length ? t('一部を削除できませんでした') : t('削除できませんでした'), lines.join('\n'))
     })
@@ -791,7 +894,10 @@ export class TrashView {
     const { count, size } = trashTotals(this.items)
     const ok = await confirm(
       t('ごみ箱を空にする'),
-      t('ごみ箱の {n} 項目（{size}）を完全に削除します。この操作は元に戻せません。', { n: count.toLocaleString(), size: formatSize(size) }),
+      // (more than is read: no count — it said 5,000 and emptied them all, a question that cannot be undone, R5)
+      knownTruncated
+        ? t('ごみ箱のすべての項目（{n} 個の項目より多く）を完全に削除します。この操作は元に戻せません。', { n: count.toLocaleString() })
+        : t('ごみ箱の {n} 個の項目（{size}）を完全に削除します。この操作は元に戻せません。', { n: count.toLocaleString(), size: formatSize(size) }),
       t('ごみ箱を空にする'),
       true
     )
@@ -824,13 +930,35 @@ function applyWidths(root: HTMLElement): void {
   root.style.setProperty('--details-max', COLS.reduce((s, c) => s + widthOf(c.key), 0) + 'px')
 }
 
-/** Every fixed drive's bin of this user, in one list (a drive that cannot be read gives none: the others still show). */
-async function readBins(): Promise<TrashItem[]> {
+/** what is read of a drive's bin at most (its newest: TrashList.cs sorts before it cuts) */
+const PER_DRIVE = 5000
+
+/**
+ * Every fixed drive's bin of this user, in one list (a drive that cannot be read gives none: the others still show).
+ * `error`: none could be read (the helper not running): said instead of 「ごみ箱は空です」, which it said, the empty
+ * button off too (R5). `truncated`: a drive had more than PER_DRIVE — said, as the count 空にする asks with (it empties
+ * them all) is short then (R5). Windows' type names for what is in it asked for here: no listing brings them (R5).
+ */
+async function readBins(): Promise<{ items: TrashItem[]; error?: string; truncated: boolean }> {
   try {
-    const drives = await api.fs.drives().catch(() => [])
+    const drives = await api.fs.drives().catch((err: Error) => err)
+    if (drives instanceof Error) return { items: [], error: drives.message, truncated: false }
     const fixed = drives.filter((d) => (d.type === 3 || d.type === undefined) && /^[A-Za-z]:\\$/.test(d.path))
-    const lists = await Promise.all(fixed.map((d) => api.fs.trashList(d.path, 5000).catch((): TrashItem[] => [])))
-    return mergeTrash(lists)
+    let error: string | undefined
+    let ok = 0
+    const lists = await Promise.all(
+      fixed.map((d) =>
+        api.fs.trashList(d.path, PER_DRIVE + 1).then(
+          (list) => (ok++, list),
+          (err: Error): TrashItem[] => ((error ??= err.message), [])
+        )
+      )
+    )
+    const truncated = lists.some((l) => l.length > PER_DRIVE)
+    const items = mergeTrash(lists.map((l) => l.slice(0, PER_DRIVE)))
+    const keys = [...new Set(items.map((x) => typeKey(x.isDir, baseName(x.path))))].filter((k) => !typeNameKnown(k))
+    if (keys.length) rememberTypeNames(await api.fs.typeNames(keys).catch(() => undefined))
+    return { items, truncated, ...(fixed.length && !ok && error ? { error } : {}) }
   } finally {
     readAt = Date.now()
   }

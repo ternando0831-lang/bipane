@@ -50,7 +50,6 @@ export const page: Record<string, Phrase> = {
   '1 画面 / 2 画面の切り替え': 'Switch between one and two panes',
   'ペインの切替 / 左 / 右': 'Switch panes / left / right',
   '選択項目を反対側へコピー / 移動': 'Copy / move the selection to the other pane',
-  フォルダーを反対側で開く: 'Open the folder in the other pane',
   '左右を入れ替え / 反対側を同じフォルダーにする': 'Swap left and right / match the other pane to this folder',
   'ペインの同期ナビゲーション（サブフォルダーへ入る / 上へ戻る操作に反対側が追従）':
     'Sync navigation between panes (the other pane follows when you go into a subfolder or go up a level)',
@@ -70,8 +69,6 @@ export const page: Record<string, Phrase> = {
   選択済みの名前をクリック: 'click a selected name',
   '名前の変更（その場で編集、Tab で次へ）。複数選択は連番・置換・前後追加のまとめて変更':
     'Rename (edit in place; Tab for the next item). With multiple items selected, rename them all at once — numbering, find and replace, or add a prefix/suffix',
-  '元に戻す / やり直す（移動・コピー・名前変更・新規作成・圧縮・展開・ごみ箱への削除）':
-    'Undo / redo (move, copy, rename, create, compress, extract, and moving to the Recycle Bin)',
   ドラッグ: 'Drag',
   '同じドライブ内は移動、別ドライブはコピー（Ctrl でコピー、Shift で移動）': 'Same drive moves, different drive copies (Ctrl to copy, Shift to move)',
   // help dialog: right-click menu

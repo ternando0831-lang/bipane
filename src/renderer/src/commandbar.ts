@@ -2,7 +2,7 @@ import { G } from './glyphs'
 import { closeMenu, isMenuOpen, showMenu, svgIcon, type MenuItem } from './menu'
 import { canPaste } from './ops'
 import type { PaneView } from './pane'
-import { COLUMNS, feature, GROUP_KEYS, settings, type ColumnKey } from './state'
+import { COLUMNS, feature, GROUP_KEYS, type ColumnKey } from './state'
 import { viewMenuItems } from './viewmenu'
 import { keyLabel, withKey } from './keys'
 import { apps, openInCode } from './apps'
@@ -175,8 +175,9 @@ export class CommandBar {
           { separator: true },
           { label: t('違いだけ表示'), checked: host.compareOnlyDiff(), action: () => host.setCompareOnlyDiff(!host.compareOnlyDiff()) },
           { label: t('違う項目を選ぶ'), disabled: p().isPage, action: () => p().selectCompared() },
-          // (the folders on both sides are not compared inside: going into one on both sides at once is this)
-          { label: t('同期ナビゲーション'), checked: host.syncNavOn(), action: () => host.setSyncNav(!host.syncNavOn()) },
+          // (the folders on both sides are not compared inside: going into one on both sides at once is this — while
+          // 設定 → 機能 has it: switched off there, it came on from here all the same, R5)
+          ...(feature('syncNav') ? [{ label: t('同期ナビゲーション'), checked: host.syncNavOn(), action: () => host.setSyncNav(!host.syncNavOn()) }] : []),
           { separator: true },
           { label: t('新しい方を反対側へコピー（{way}）', { way }), icon: G.toOtherCopy, disabled: p().isPage, action: () => void p().sendCompared('newer') },
           { label: t('こちらだけの項目を反対側へコピー（{way}）', { way }), icon: G.toOtherCopy, disabled: p().isPage, action: () => void p().sendCompared('only') }

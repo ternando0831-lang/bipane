@@ -9,6 +9,10 @@ const A_SYSTEM = 0x4
 
 const cache = new Map<string, string>()
 const pending = new Map<string, Promise<string>>()
+/** the icons of files themselves (an .exe's, a shortcut's), oldest first: held at most PER_FILE_MAX — every one seen
+ *  in a session was kept (R5). A type's icons are few and stay */
+const perFile: string[] = []
+const PER_FILE_MAX = 2000
 
 /**
  * Folders marked read-only / system are the ones Windows lets carry their own icon (desktop.ini: Downloads,
@@ -44,7 +48,13 @@ export function iconFor(e: Entry, cssSize: number, onReady: (url: string) => voi
   let p = pending.get(key)
   if (!p) {
     p = api.icon.get({ path: e.path, mode, px }).then((url) => {
-      if (url) cache.set(key, url)
+      if (url) {
+        cache.set(key, url)
+        if (mode === 'file') {
+          perFile.push(key)
+          while (perFile.length > PER_FILE_MAX) cache.delete(perFile.shift()!)
+        }
+      }
       pending.delete(key)
       return url
     })

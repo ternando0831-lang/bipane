@@ -52,7 +52,10 @@ export function closeMenu(): void {
   window.removeEventListener('blur', closeMenu)
   const back = restoreTo
   restoreTo = null
-  if (back?.isConnected && (document.activeElement === document.body || !document.activeElement)) back.focus({ preventScroll: true })
+  focusing = false
+  // (the menu had the keyboard and is gone: its element may still be the active one until the page catches up)
+  const a = document.activeElement
+  if (back?.isConnected && (!a || a === document.body || !a.isConnected)) back.focus({ preventScroll: true })
   const cb = closed
   closed = null
   cb?.()
@@ -61,6 +64,21 @@ export function closeMenu(): void {
 export function isMenuOpen(): boolean {
   return stack.length > 0
 }
+
+/** The menus take the keyboard's focus — not from a text box, whose blur ends its editing — and say which item is lit
+ *  (aria-activedescendant): a screen reader read nothing, the focus staying on the list behind the menu (R5). The keys
+ *  are the document's either way (onDocKey). */
+let focusing = false
+let itemSeq = 0
+function said(m: HTMLElement): void {
+  const on = m.querySelector<HTMLElement>('.menu-item.hover, .menu-iconbtn.hover, .menu-swatch.hover')
+  if (on) {
+    on.id ||= `menu-item-${++itemSeq}`
+    m.setAttribute('aria-activedescendant', on.id)
+  } else m.removeAttribute('aria-activedescendant')
+  if (focusing && m.isConnected && document.activeElement !== m) m.focus({ preventScroll: true })
+}
+const isTextField = (e: Element | null): boolean => e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement || (e instanceof HTMLElement && e.isContentEditable)
 
 function onDocDown(ev: MouseEvent): void {
   if (stack.length && !stack.some((m) => m.contains(ev.target as Node))) closeMenu()
@@ -83,6 +101,7 @@ function onDocKey(ev: KeyboardEvent): void {
   const highlight = (next: number): void => {
     items.forEach((i, n) => i.classList.toggle('hover', n === next))
     items[next]?.scrollIntoView({ block: 'nearest' })
+    said(m)
   }
   const sub = idx >= 0 ? (items[idx] as HTMLElement & { openSub?: (byKey?: boolean) => void }).openSub : undefined
   if (ev.key === 'Escape' || (ev.key === 'ArrowLeft' && stack.length > 1)) {
@@ -138,6 +157,7 @@ function closeLevel(level: number): void {
   const parent = stack[stack.length - 1]
   parent?.querySelector('.menu-item.sub-open')?.classList.remove('sub-open')
   typed = ''
+  if (parent) said(parent)
 }
 
 export function svgIcon(d: string, size = 16): SVGSVGElement {
@@ -167,6 +187,8 @@ export function showMenu(x: number, y: number, items: MenuItem[], iconRow?: Menu
   const m = build(items, iconRow, 0)
   document.body.append(m)
   place(m, x, y)
+  focusing = !isTextField(had)
+  said(m)
   // a menu that scrolls opens at its checked item (the folder you are in, in a › list of hundreds)
   const checked = m.querySelector<HTMLElement>('.menu-item[aria-checked="true"]')
   if (checked && m.scrollHeight > m.clientHeight) m.scrollTop = checked.offsetTop - (m.clientHeight - checked.offsetHeight) / 2
@@ -194,6 +216,7 @@ function build(items: MenuItem[], iconRow: MenuIconButton[] | undefined, level: 
   const m = document.createElement('div')
   m.className = 'menu flyout' + (level ? ' submenu' : '')
   m.setAttribute('role', 'menu')
+  m.tabIndex = -1
   // a press on the menu keeps the keyboard where it was (an item is a <div>: Chromium moved the focus to <body>)
   m.addEventListener('mousedown', (e) => e.preventDefault())
   // the pointer reaching a submenu keeps it: a switch pending from crossing the parent's items is off
@@ -203,6 +226,7 @@ function build(items: MenuItem[], iconRow: MenuIconButton[] | undefined, level: 
   const lit = (el: HTMLElement): void => {
     m.querySelectorAll('.hover').forEach((e) => e.classList.remove('hover'))
     el.classList.add('hover')
+    said(m)
   }
   /** the pointer on an item of this menu: after a moment, the deeper menus go and this item's own opens (back on the
    *  item whose submenu is open: it stays) */

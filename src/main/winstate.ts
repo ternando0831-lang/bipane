@@ -59,12 +59,14 @@ export function loadWindowState(): WindowState {
   return s
 }
 
-/** Save on move / resize (debounced) and on close; the normal bounds are kept while maximized. */
-export function trackWindowState(win: BrowserWindow): void {
+/** Save on move / resize (debounced) and on close; the normal bounds are kept while maximized. `maximizeWaiting`: the
+ *  window is to be maximized when first shown (started hidden at sign-in) — it is not yet, and a quit before that wrote
+ *  "not maximized" (R5). */
+export function trackWindowState(win: BrowserWindow, maximizeWaiting: () => boolean = () => false): void {
   let timer: NodeJS.Timeout | null = null
   const snapshot = (): WindowState => {
     const b = win.isMaximized() ? win.getNormalBounds() : win.getBounds()
-    return { x: b.x, y: b.y, width: b.width, height: b.height, maximized: win.isMaximized() }
+    return { x: b.x, y: b.y, width: b.width, height: b.height, maximized: win.isMaximized() || maximizeWaiting() }
   }
   const save = (): void => {
     if (win.isDestroyed() || win.isMinimized()) return

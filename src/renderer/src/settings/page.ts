@@ -161,8 +161,11 @@ function card(o: CardOpts): HTMLElement {
   // squeezed into a column of seven characters a line
   if (o.control && (o.control.classList.contains('s-folder') || (o.control.classList.contains('s-actions') && o.control.querySelectorAll('button').length >= 3)))
     c.classList.add('s-card-wide')
-  // the choices and the buttons are found too (「前回のタブ」, 「すべて既定に戻す」 found nothing)
-  const words = o.control ? [...o.control.querySelectorAll<HTMLElement>('option, button')].map((x) => x.dataset['label'] ?? x.textContent ?? '') : []
+  // the choices and the buttons are found too (「前回のタブ」, 「すべて既定に戻す」 found nothing), under the title row as
+  // well (背景の画像's 「全体を覆う」「並べる」 found nothing: R5)
+  const words = [o.control, o.body].flatMap((x) =>
+    x ? [...x.querySelectorAll<HTMLElement>('option, button, .s-bg-label')].map((y) => y.dataset['label'] ?? y.textContent ?? '') : []
+  )
   if (o.control?.matches('button')) words.push(o.control.textContent ?? '')
   c.dataset['search'] = fold([o.title, o.desc ?? '', o.keywords ?? '', ...words].join(' '), true)
   if (o.when) {
@@ -725,6 +728,31 @@ function tuningText(k: TuningKey): [string, string] {
   }
 }
 
+/** the numbers that serve a feature (設定 → 機能) only: usable while one of these is on */
+const TUNING_FEATURE: Partial<Record<TuningKey, FeatureKey[]>> = {
+  qlPrefetch: ['quickLook'],
+  historyDays: ['history'],
+  thumbWorkers: ['thumbnails'],
+  liveSearchMs: ['everything', 'indexSearch']
+}
+/** a feature's name, as 設定 → 機能 calls it */
+function featureName(k: FeatureKey): string {
+  switch (k) {
+    case 'quickLook':
+      return t('クイックルック')
+    case 'history':
+      return t('操作の履歴')
+    case 'thumbnails':
+      return t('サムネイル')
+    case 'everything':
+      return t('Everything で検索')
+    case 'indexSearch':
+      return t('Windows のインデックスで検索')
+    default:
+      return k
+  }
+}
+
 const TUNING_GROUPS: Array<[TuningGroup, () => string]> = [
   ['look', () => t('見た目')],
   ['timing', () => t('操作のタイミング')],
@@ -764,8 +792,11 @@ function numberBox(k: TuningKey): HTMLElement {
     // (the tabs' least width above their width was set back silently by the main window: here, and said)
     if (k === 'tabMin' && v > prefs.tuning.tabMax) v = prefs.tuning.tabMax
     said.textContent = v !== typed && input.value !== '' ? t('{value} にしました（{range}）', { value: v, range: rangeText(k) }) : ''
-    input.value = String(v)
-    if (v !== prefs.tuning[k]) update({ tuning: { ...prefs.tuning, [k]: v } })
+    input.value = spec.auto && v === 0 ? '' : String(v)
+    // the width below the least width: the least width comes down with it (it stayed above, the page saying both while
+    // the window used the smaller: R5)
+    const least = k === 'tabMax' && v < prefs.tuning.tabMin ? { tabMin: clampTuning('tabMin', v) } : {}
+    if (v !== prefs.tuning[k] || 'tabMin' in least) update({ tuning: { ...prefs.tuning, [k]: v, ...least } })
   }
   input.addEventListener('change', commit)
   input.addEventListener('keydown', (e) => {
@@ -781,9 +812,13 @@ function numberBox(k: TuningKey): HTMLElement {
     if (prefs) update({ tuning: { ...prefs.tuning, [k]: spec.def } })
   })
   syncers.push((p) => {
-    if (document.activeElement !== input) input.value = String(p.tuning[k])
+    // 自動 (0): the word in the empty box, no unit — it read "0 個 自動" (R5). Emptied, the box goes back to it
+    const isAuto = !!spec.auto && p.tuning[k] === 0
+    if (document.activeElement !== input) input.value = isAuto ? '' : String(p.tuning[k])
+    input.placeholder = spec.auto ? t('自動') : ''
     unit.textContent = unitLabel(spec.unit, p.tuning[k])
-    auto.hidden = !(spec.auto && p.tuning[k] === 0)
+    auto.hidden = true
+    unit.hidden = isAuto
     reset.hidden = p.tuning[k] === spec.def
   })
   return wrap
@@ -940,11 +975,23 @@ function manageCard(): HTMLElement {
           note.textContent = t('Bipane の設定ファイルではありません')
           return
         }
-        // only what this version knows, each value checked; the background picture stays as it is here
+        // only what this version knows, each value checked; the background picture stays as it is here, and so does what
+        // reaches into Windows (as 既定に戻す leaves it: from another PC's file, the pins were written into this one's
+        // Quick Access and the sign-in start was switched — R5)
         const patch = sanitizePatch(body['prefs'])
         delete patch.bgImage
-        update(patch)
-        note.textContent = t('読み込みました')
+        delete patch.shareQuickAccess
+        delete patch.resident
+        // (asked first: every setting here is replaced)
+        void confirm(
+          t('設定を読み込む'),
+          t('ファイルの設定で、今の設定を置き換えますか？ 背景の画像と、Windows に関わる設定（クイック アクセスとの共有・常駐とサインイン時の起動・既定のファイラー・Win+E）はそのままです。'),
+          t('読み込む')
+        ).then((ok) => {
+          if (!ok) return
+          update(patch)
+          note.textContent = t('読み込みました')
+        })
       },
       (err: unknown) => (note.textContent = t('読み込めませんでした: {message}', { message: (err as Error).message }))
     )
@@ -953,14 +1000,16 @@ function manageCard(): HTMLElement {
     void confirm(
       t('すべての設定を既定に戻す'),
       t(
-        'すべての設定（ショートカットと高度な設定を含む）を既定に戻しますか？ タブ・ピン留め・ラベルと、Windows に関わる設定（クイック アクセスとの共有・常駐とサインイン時の起動・既定のファイラー・Win+E）はそのままです。'
+        'すべての設定（ショートカット・高度な設定・背景の画像を含む）を既定に戻しますか？ 背景の画像はアプリの中の写しも削除します。タブ・ピン留め・ラベルと、Windows に関わる設定（クイック アクセスとの共有・常駐とサインイン時の起動・既定のファイラー・Win+E）はそのままです。'
       ),
       t('戻す')
     ).then((ok) => {
       if (!ok || !prefs) return
       // what reaches into Windows stays as it is: back to the default, the Bipane-only pins were written into Quick
-      // Access (and Explorer's), and the sign-in start was taken off, with nothing in the question to say so
-      const { bgImage: _bg, shareQuickAccess: _qa, resident: _res, ...defaults } = DEFAULT_PREFS
+      // Access (and Explorer's), and the sign-in start was taken off, with nothing in the question to say so. The
+      // background picture goes with the rest (it stayed, its strength and fit back to the default under it, and the
+      // question did not say so: R5, the user's choice 2026-10-21)
+      const { shareQuickAccess: _qa, resident: _res, ...defaults } = DEFAULT_PREFS
       update(JSON.parse(JSON.stringify(defaults)) as Partial<Prefs>)
       note.textContent = t('既定に戻しました')
     })
@@ -983,8 +1032,19 @@ function buildAdvanced(into: HTMLElement): void {
     for (const k of TUNING_KEYS) {
       if (TUNING[k].group !== g) continue
       const [title, desc] = tuningText(k)
-      // (the range and the default in the text: only the pointer's tooltip had them, never the keyboard)
-      into.append(card({ title, desc: `${desc} ${rangeText(k)}`, keywords: k, control: numberBox(k) }))
+      // one that serves a feature switched off: dimmed, and said (it looked in force: R5)
+      const off = TUNING_FEATURE[k]
+      const c = card({
+        title,
+        desc,
+        keywords: k,
+        control: numberBox(k),
+        ...(off ? { when: (p: Prefs) => off.some((f) => p.features[f] !== false), whenNote: t('設定 → 機能 で「{name}」をオンにすると使えます', { name: off.map(featureName).join(t('・')) }) } : {})
+      })
+      // (the range and the default in the text — only the pointer's tooltip had them, never the keyboard — on a line of
+      // their own: after the description they ran into its brackets)
+      c.querySelector('.s-card-desc')?.after(el('div', 's-card-desc s-card-range', rangeText(k)))
+      into.append(c)
     }
     if (g === 'search') into.append(skipDirsCard())
   }
@@ -1058,6 +1118,9 @@ function defaultFmCard(): HTMLElement {
     text.textContent = on ? t('オン') : t('オフ')
   }
   void api.app.isDefaultFileManager().then(show)
+  // (read again when the window comes back: changed meanwhile — another copy, an uninstall — it said what it read when
+  // it opened)
+  window.addEventListener('focus', () => void (input.disabled || api.app.isDefaultFileManager().then((on) => input.disabled || show(on))))
   input.addEventListener('change', () => {
     const on = input.checked
     input.disabled = true
@@ -1099,6 +1162,7 @@ function winECard(): HTMLElement {
     text.textContent = on ? t('オン') : t('オフ')
   }
   void api.app.isWinE().then(show)
+  window.addEventListener('focus', () => void (input.disabled || api.app.isWinE().then((on) => input.disabled || show(on))))
   input.addEventListener('change', () => {
     const on = input.checked
     input.disabled = true
@@ -1156,6 +1220,9 @@ function loginItemCard(): HTMLElement {
   }
   const read = (): void => void api.app.loginItem().then(show)
   read()
+  // (read again when the window comes back: switched off in Windows' 設定 → スタートアップ meanwhile, it still said on)
+  let changing = false
+  window.addEventListener('focus', () => changing || read())
   // (turning 常駐 off takes this off too, in the main process)
   syncers.push((p) => {
     const was = resident
@@ -1167,6 +1234,7 @@ function loginItemCard(): HTMLElement {
     const on = input.checked
     input.disabled = true
     note.textContent = ''
+    changing = true
     void api.app
       .setLoginItem(on)
       .then(read)
@@ -1174,6 +1242,7 @@ function loginItemCard(): HTMLElement {
         read()
         setTimeout(() => (note.textContent = `${t('サインイン時の起動を変更できませんでした')}: ${err.message}`), 100)
       })
+      .finally(() => (changing = false))
   })
   const c = card({
     title: t('サインイン時に起動する'),
@@ -1369,8 +1438,10 @@ let stopRecording: (() => void) | null = null
 function buildShortcuts(into: HTMLElement): void {
   const cmds = commands()
   const head = el('div', 's-keys-head')
-  // (「ショートカットキー」「キー割り当て」 found nothing: the rows are named for what they do)
-  head.dataset['search'] = fold('shortcut keys keyboard ショートカット ショートカットキー キー割り当て キーボード キーの変更', true)
+  // (「ショートカットキー」「キー割り当て」 found nothing: the rows are named for what they do). Words of the page, as
+  // its title is: they bring every row. As a result of its own the block was found and hidden by the search's style
+  // — the title alone, Enter on its hidden button (R5)
+  head.dataset['pageWords'] = fold('shortcut keys keyboard ショートカット ショートカットキー キー割り当て キーボード キーの変更', true)
   head.append(el('p', 's-lead', t('変えたい操作の「変更」を押してから、新しいキーを押します（Esc でやめる）。')))
   // (named for what it resets: two buttons were 「すべて既定に戻す」, one of them for every setting)
   const resetAll = el('button', 's-button', t('ショートカットをすべて既定に戻す'))
@@ -1501,8 +1572,9 @@ function buildShortcuts(into: HTMLElement): void {
         if (!ok) return
       }
     }
-    // the default key again: no entry needed
-    if (sameCombo(combo, cmd.shortcut ?? '') && !other) delete next[cmd.id]
+    // the default key again: no entry needed — taken back from another command too (its own entry, '', says it gave the
+    // key up; this one's left behind kept 変更あり and the reset button on a row at its default: R5)
+    if (sameCombo(combo, cmd.shortcut ?? '')) delete next[cmd.id]
     update({ keymap: next })
   }
 }
@@ -1705,7 +1777,8 @@ function runSearch(): void {
   let any = false
   for (const page of pages.values()) {
     let hits = 0
-    const title = bare(fold(page.querySelector('.s-title')?.textContent ?? '', true))
+    const pageWords = [...page.querySelectorAll<HTMLElement>('[data-page-words]')].map((x) => x.dataset['pageWords']).join('')
+    const title = bare(fold(page.querySelector('.s-title')?.textContent ?? '', true)) + bare(pageWords)
     for (const c of page.querySelectorAll<HTMLElement>('[data-search]')) {
       const text = bare(c.dataset['search']!)
       const hit = !c.hidden && words.every((w) => text.includes(w) || title.includes(w))

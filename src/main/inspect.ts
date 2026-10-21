@@ -6,6 +6,7 @@ import path from 'node:path'
 import type { CertInfo, DecodedImage, ExeInfo, FileDetail, ShortcutInfo } from '@shared/types'
 import * as host from './shellhost'
 import { cancelThumbs } from './icons'
+import { netCall } from './netguard'
 
 /** A request that timed out is dropped in the helper too, so it does not keep a worker busy for nobody. */
 async function queued<T>(op: string, args: { key: string } & Record<string, unknown>, timeoutMs: number): Promise<T | 'cancelled' | 'failed'> {
@@ -92,7 +93,9 @@ export async function shortcut(p: string): Promise<ShortcutInfo | null> {
     // user's sign-in) to that server the moment it is selected. Only local targets are looked at, briefly (a
     // drive that does not answer must not hold up the file-system threads the rest of the app needs)
     if (/^[\\/]{2}/.test(link.target)) return { target: link.target, args: link.args ?? '', exists: null, isDir: false }
-    const st = await Promise.race([fs.stat(link.target).catch(() => null), new Promise<'slow'>((r) => setTimeout(() => r('slow'), 1500))])
+    // (a mapped network drive through netCall: one that does not answer is asked once, not once per shortcut — R5)
+    const target = link.target
+    const st = await Promise.race([netCall(target, () => fs.stat(target)).catch(() => null), new Promise<'slow'>((r) => setTimeout(() => r('slow'), 1500))])
     if (st === 'slow') return { target: link.target, args: link.args ?? '', exists: null, isDir: false }
     return { target: link.target, args: link.args ?? '', exists: !!st, isDir: !!st?.isDirectory() }
   } catch {

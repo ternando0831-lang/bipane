@@ -41,6 +41,7 @@ const api: ExploreApi = {
     hasRecycleBin: (p) => invoke('fs:hasRecycleBin', p),
     restoreTrash: (items) => invoke('fs:restoreTrash', items),
     trashList: (folder, max) => invoke('fs:trashList', folder, max),
+    typeNames: (keys) => invoke('fs:typeNames', keys),
     purgeTrash: (items) => invoke('fs:purgeTrash', items),
     emptyTrash: () => invoke('fs:emptyTrash'),
     remove: (ps) => invoke('fs:remove', ps),

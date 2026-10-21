@@ -6,9 +6,12 @@ import { A_DIRECTORY, A_HIDDEN, A_SYSTEM, entriesOf, entryOf, type Row } from '@
 
 export type { Row }
 
-/** What `path.join(dir, name)` puts before a bare name: the folder as it normalizes it, and the separator. */
+/** What `path.join(dir, name)` puts before a bare name: the folder as it normalizes it, and the separator. A server's
+ *  root (its shares) is the exception: path.join makes `\\nas` + `x` the share root `\\nas\x\`, and cutting one character
+ *  off left `\\nas\x` — every share opened as `\\nas\xphotos` (0.13.0 to 0.16.3) */
 export function joinPrefix(dir: string): string {
-  return path.join(dir, 'x').slice(0, -1)
+  const j = path.join(dir, 'x')
+  return j.endsWith('\\x\\') ? j.slice(0, -2) : j.slice(0, -1)
 }
 
 /**

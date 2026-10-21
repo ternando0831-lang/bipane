@@ -54,27 +54,32 @@ namespace ShellHost {
     }
 
     /// <summary>Parse paths into PIDLs; all items must live in the same folder (they come from one listing).</summary>
+    // (the folders are let go once the menu is had: left to the finalizer, they stayed on the UI thread — R5)
     static IContextMenu ItemsMenu(IntPtr owner, List<string> paths, List<IntPtr> toFree) {
       var kids = new IntPtr[paths.Count];
       object parentObj = null;
-      for (int i = 0; i < paths.Count; i++) {
-        IntPtr pidl;
-        uint o;
-        int hr = Win.SHParseDisplayName(paths[i], IntPtr.Zero, out pidl, 0, out o);
-        if (hr != 0) throw new HostError("ENOENT", "cannot resolve " + paths[i]);
-        toFree.Add(pidl);
-        if (i == 0) {
-          IntPtr last;
-          Guid g = IID_IShellFolder;
-          hr = Win.SHBindToParent(pidl, ref g, out parentObj, out last);
-          if (hr != 0) throw new HostError("EFAIL", "SHBindToParent 0x" + hr.ToString("x"));
+      try {
+        for (int i = 0; i < paths.Count; i++) {
+          IntPtr pidl;
+          uint o;
+          int hr = Win.SHParseDisplayName(paths[i], IntPtr.Zero, out pidl, 0, out o);
+          if (hr != 0) throw new HostError("ENOENT", "cannot resolve " + paths[i]);
+          toFree.Add(pidl);
+          if (i == 0) {
+            IntPtr last;
+            Guid g = IID_IShellFolder;
+            hr = Win.SHBindToParent(pidl, ref g, out parentObj, out last);
+            if (hr != 0) throw new HostError("EFAIL", "SHBindToParent 0x" + hr.ToString("x"));
+          }
+          kids[i] = Win.ILFindLastID(pidl);
         }
-        kids[i] = Win.ILFindLastID(pidl);
+        object v;
+        Guid gc = IID_IContextMenu;
+        ((IShellFolder)parentObj).GetUIObjectOf(owner, (uint)kids.Length, kids, ref gc, IntPtr.Zero, out v);
+        return (IContextMenu)v;
+      } finally {
+        if (parentObj != null) Marshal.ReleaseComObject(parentObj);
       }
-      object v;
-      Guid gc = IID_IContextMenu;
-      ((IShellFolder)parentObj).GetUIObjectOf(owner, (uint)kids.Length, kids, ref gc, IntPtr.Zero, out v);
-      return (IContextMenu)v;
     }
 
     static IContextMenu BackgroundMenu(IntPtr owner, string dir, List<IntPtr> toFree) {
@@ -83,15 +88,20 @@ namespace ShellHost {
       int hr = Win.SHParseDisplayName(dir, IntPtr.Zero, out pidl, 0, out o);
       if (hr != 0) throw new HostError("ENOENT", "cannot resolve " + dir);
       toFree.Add(pidl);
-      IShellFolder desk;
-      Win.SHGetDesktopFolder(out desk);
-      object f;
-      Guid g = IID_IShellFolder;
-      desk.BindToObject(pidl, IntPtr.Zero, ref g, out f);
-      object v;
-      Guid gc = IID_IContextMenu;
-      ((IShellFolder)f).CreateViewObject(owner, ref gc, out v);
-      return (IContextMenu)v;
+      IShellFolder desk = null;
+      object f = null;
+      try {
+        Win.SHGetDesktopFolder(out desk);
+        Guid g = IID_IShellFolder;
+        desk.BindToObject(pidl, IntPtr.Zero, ref g, out f);
+        object v;
+        Guid gc = IID_IContextMenu;
+        ((IShellFolder)f).CreateViewObject(owner, ref gc, out v);
+        return (IContextMenu)v;
+      } finally {
+        if (f != null) Marshal.ReleaseComObject(f);
+        if (desk != null) Marshal.ReleaseComObject(desk);
+      }
     }
 
     static string Verb(IContextMenu cm, uint cmd) {
@@ -151,7 +161,7 @@ namespace ShellHost {
         ci.ptInvoke.X = x;
         ci.ptInvoke.Y = y;
         if (bg) ci.lpDirectoryW = a.Str("dir");
-        else if (paths.Count > 0) ci.lpDirectoryW = System.IO.Path.GetDirectoryName(paths[0]);
+        else if (paths.Count > 0) ci.lpDirectoryW = Listing.ParentDir(paths[0]);
         int hr = cm.InvokeCommand(ref ci);
         // the command opened its own window (properties, a dialog) → leave it in front; otherwise back to the app
         IntPtr fg = Win.GetForegroundWindow();

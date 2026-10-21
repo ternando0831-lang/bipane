@@ -8,6 +8,7 @@ import * as host from './shellhost'
 import { cloudState, extsOf, typeKey, type Row } from '@shared/rows'
 import { entriesFromRows, joinPrefix, peekEntries, peekRows } from './rows'
 import { POWERSHELL, system32 } from './winpaths'
+import { NetDownError, netCall } from './netguard'
 
 const HIDDEN_NAMES = new Set([
   '$recycle.bin',
@@ -134,7 +135,7 @@ export function typeNamesFor(entries: Entry[]): Promise<Record<string, string>> 
   return typeNamesForExts(new Set<string>(entries.map((e) => typeKey(e.isDir, e.name))))
 }
 
-async function typeNamesForExts(exts: Set<string>): Promise<Record<string, string>> {
+export async function typeNamesForExts(exts: Set<string>): Promise<Record<string, string>> {
   const missing = [...exts].filter((x) => !typeNameCache.has(x))
   if (missing.length) {
     try {
@@ -477,13 +478,14 @@ export async function recentFiles(limit: number): Promise<RecentFile[]> {
   return out
 }
 
-/** `fs.stat` that gives up after `ms` ('slow'); null when the item is not there. */
+/** `fs.stat` that gives up after `ms` ('slow'); null when the item is not there. A mapped drive goes through netCall:
+ *  one that stopped answering was asked again at every drawing of the home page, each stat holding a thread (R5). */
 function statWithin(p: string, ms: number): Promise<Stats | null | 'slow'> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve('slow'), ms)
-    fs.stat(p).then(
+    netCall(p, () => fs.stat(p)).then(
       (st) => (clearTimeout(timer), resolve(st)),
-      () => (clearTimeout(timer), resolve(null))
+      (err: unknown) => (clearTimeout(timer), resolve(err instanceof NetDownError ? 'slow' : null))
     )
   })
 }

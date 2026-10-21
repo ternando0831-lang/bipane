@@ -49,6 +49,11 @@ export class NetDownError extends Error {
 const networkDrives = new Set<string>()
 
 /** A drive list came in: remember which drives are mapped network drives (GetDriveType 4). */
+/** The mapped network drives known now ("Z:"), for a worker that tells servers from this PC's own drives itself. */
+export function mappedDrives(): string[] {
+  return [...networkDrives]
+}
+
 export function noteDrives(drives: Array<{ path: string; type?: number }>): void {
   networkDrives.clear()
   for (const d of drives) if (d.type === 4 && /^[A-Za-z]:/.test(d.path)) networkDrives.add(d.path.slice(0, 2).toUpperCase())

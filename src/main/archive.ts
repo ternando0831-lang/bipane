@@ -592,7 +592,11 @@ export async function checkZipPassword(zip: string, password: string): Promise<U
     }
     const forms = formsOpening(candidates, heads)
     if (!forms.length) return false
-    const small = locked.filter((e) => e.compressedSize <= 16 * 1024 * 1024).sort((a, b) => a.compressedSize - b.compressedSize)[0]
+    // (one with something in it: an empty entry — a .gitkeep — decrypts to nothing, and its CRC of 0 passed any form the
+    // check value let through: R5)
+    const small = locked
+      .filter((e) => e.compressedSize <= 16 * 1024 * 1024)
+      .sort((a, b) => Number(a.uncompressedSize === 0) - Number(b.uncompressedSize === 0) || a.compressedSize - b.compressedSize)[0]
     if (!small) return forms[0]
     for (const pw of forms) {
       try {
@@ -883,19 +887,23 @@ function zipError(err: unknown, encrypted: boolean): string {
  * 7-Zip and WinZip write when asked to. Those go to the bundled 7-Zip rather than failing item by item.
  */
 export async function zipNeeds7z(zip: string): Promise<boolean> {
+  // yauzl's own refusals (PKWARE's strong encryption, which it throws on before the entry is handed over; a header it
+  // does not take) go to 7-Zip, as opening one as a folder does — they failed with yauzl's words (R5). The disk's
+  // (no such file, no access: a code) stay with unzip, which says so
+  const toSevenZip = (err: unknown): boolean => !(err as NodeJS.ErrnoException | null)?.code
   let z: yauzl.ZipFile
   try {
     z = await openZip(zip)
-  } catch {
-    return false // not readable by yauzl at all: unzip reports it
+  } catch (err) {
+    return toSevenZip(err)
   }
   try {
     for (let e = await nextEntry(z); e; e = await nextEntry(z)) {
       if (!entryName(e).endsWith('/') && onlySevenZip(e)) return true
     }
     return false
-  } catch {
-    return false
+  } catch (err) {
+    return toSevenZip(err)
   } finally {
     z.close()
   }

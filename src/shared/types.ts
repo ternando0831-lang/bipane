@@ -61,6 +61,9 @@ export interface DupeResult {
   cloudSkipped: number
   /** stopped at the most files it looks at */
   truncated: boolean
+  /** files that could not be read (in use, a read that stopped answering, and the rest of a server that stopped):
+   *  left out of the comparison — they were left out with nothing said (R5) */
+  unread?: number
 }
 /** how far it is: walking (files found), reading the starts / the whole of the candidates (bytes) */
 export interface DupeProgress {
@@ -162,6 +165,9 @@ export interface ConflictInfo {
   name: string
   src: { isDir: boolean; size: number; mtime: number }
   dest: { isDir: boolean; size: number; mtime: number }
+  /** a folder meeting a folder: the files in it that meet a file of their name in the other (`more`: counted only part
+   *  of the way — a big folder, a slow drive). Not counted on a network drive */
+  inner?: { same: number; more: boolean }
 }
 
 /** Put back from the recycle bin (undo of a delete): each path back where it was, or why not. */
@@ -173,6 +179,8 @@ export interface RestoreResult {
   blocked: string[]
   /** found, but Windows' restore did not bring it back (no permission, the bin's drive refused) */
   failed: string[]
+  /** each item's answer, in the order asked: the paths alone cannot tell two deletes of one path apart (R5) */
+  each?: Array<'restored' | 'missing' | 'blocked' | 'failed'>
 }
 
 /** ごみ箱 → 完全に削除: what went for good, or why not. */
@@ -182,6 +190,8 @@ export interface PurgeResult {
   missing: string[]
   /** found, but the bin did not let it go */
   failed: string[]
+  /** each item's answer, in the order asked */
+  each?: Array<'deleted' | 'missing' | 'failed'>
 }
 
 /** An item in the recycle bin, from the bin's own record of it: where it was, when it went, how big it was. */
@@ -191,6 +201,8 @@ export interface TrashItem {
   deleted: number
   size: number
   isDir: boolean
+  /** the item itself in the bin ($Recycle.Bin\…\$R…): its icon is asked by it (an older helper: none) */
+  bin?: string
 }
 
 /** A kind of file Explorer's 「新規作成」 offers (Windows' ShellNew registrations). */
@@ -208,6 +220,9 @@ export interface OpRequest {
   sources: string[]
   destDir: string
   policy: ConflictPolicy
+  /** what to do about a name taken, per source (parallel to `sources`): the conflict dialog's 項目ごとに選ぶ. Unset
+   *  (or for an index past its end): `policy` */
+  policies?: ConflictPolicy[]
   /** Explicit target per source (parallel to `sources`); overrides `destDir` + basename. Used by undo/redo. */
   targets?: string[]
   /** 上書きした側をごみ箱へ (設定 → 操作): a file this replaces goes to the recycle bin (on a fixed disk; elsewhere
@@ -551,6 +566,9 @@ export interface ExploreApi {
     /** このフォルダーで削除した項目: what the recycle bin holds from `folder` and below it, newest first (at most `max`);
      *  none on a drive without a bin (a USB stick, a network drive) */
     trashList(folder: string, max: number): Promise<TrashItem[]>
+    /** Windows' type names (「テキスト ドキュメント」) by @shared/rows typeKey, for items no listing brought (the recycle
+     *  bin page's): the ones Windows names, the others left out */
+    typeNames(keys: string[]): Promise<Record<string, string>>
     /** ごみ箱 → 完全に削除: these items out of the recycle bin for good (`since` / `until`: when each was deleted, ms) */
     purgeTrash(items: Array<{ path: string; since: number; until?: number }>): Promise<PurgeResult>
     /** ごみ箱を空にする: every drive's bin (`dryRun`: a GUI test's run, nothing emptied) */
@@ -587,7 +605,8 @@ export interface ExploreApi {
     /** a drive came or went (a USB stick plugged in or pulled out, a disc, a mapped share) */
     onDrivesChanged(cb: () => void): () => void
     /** Total size of a folder tree, reported incrementally; cancel with `fs.cancel(id)`. */
-    dirSize(req: { id: string; path: string }): Promise<void>
+    /** `fresh`: count it again, whatever the main process counted a moment ago */
+    dirSize(req: { id: string; path: string; fresh?: boolean }): Promise<void>
     onDirSize(cb: (p: DirSizeProgress) => void): () => void
   }
   search: {

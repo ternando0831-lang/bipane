@@ -4,6 +4,7 @@ import type { Entry, EverythingStatus, SearchRequest } from '@shared/types'
 import { nameMatcher } from '@shared/textmatch'
 import { describeError, entryFromRow, listDir, typeNamesFor } from './listing'
 import * as host from './shellhost'
+import { listDeadline, netCall } from './netguard'
 import { DEFAULT_SKIP_DIRS, FORCED_SKIP_DIRS } from '@shared/tuning'
 
 const active = new Map<string, { cancelled: boolean }>()
@@ -103,7 +104,12 @@ async function fromIndex(req: SearchRequest, wc: WebContents, state: { cancelled
   try {
     const cov = await host.call<{ covered: boolean }>('indexCovered', { path: req.root }, 10_000)
     if (!cov.covered || state.cancelled) return false
-    const r = await host.call<{ rows: Row[] }>('indexSearch', { path: req.root, query: req.query, content: !!req.content, max: req.maxResults }, 30_000)
+    // (what the walk leaves out, left out here too — as from Everything)
+    const r = await host.call<{ rows: Row[] }>(
+      'indexSearch',
+      { path: req.root, query: req.query, content: !!req.content, max: req.maxResults, includeHidden: req.includeHidden, skip: [...SKIP_DIRS] },
+      30_000
+    )
     if (state.cancelled) return true
     // the index keeps a folder's date from when it was indexed: show the real one (folders are few)
     await Promise.all(
@@ -156,8 +162,10 @@ async function walk(req: SearchRequest, wc: WebContents, state: { cancelled: boo
       }
       // the same listing the panes use: real hidden / system attributes (a dot name is not hidden, AppData is),
       // sizes and dates in one pass, and Windows' type names for the 種類 column
-      const res = await listDir(dir)
-      if (res.error) continue
+      // (on a server through netCall: one that stops answering half-way is left alone at once — each folder still to go
+      // waited its own 60 seconds, and the search went on for half an hour: R5)
+      const res = await netCall(dir, () => listDir(dir), listDeadline(), (r) => !!r.error).catch(() => null)
+      if (!res || res.error) continue
       if (res.types) Object.assign(types, res.types)
       for (const e of res.entries) {
         if (state.cancelled || truncated) break

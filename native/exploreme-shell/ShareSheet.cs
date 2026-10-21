@@ -26,6 +26,9 @@ namespace ShellHost {
   class ShareAnchor : NativeWindow {
     readonly IntPtr owner;
     public bool Shown;
+    /// <summary>the window's DataTransferManager (with its handler and the files): held while the sheet is up — in a
+    /// local only, nothing kept it from the collector (R5)</summary>
+    public object Manager;
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
@@ -54,6 +57,8 @@ namespace ShellHost {
     }
     public void Close() {
       expire.Stop();
+      expire.Dispose();
+      Manager = null;
       if (Handle != IntPtr.Zero) DestroyHandle();
       if (ShareSheet.Current == this) ShareSheet.Current = null;
     }
@@ -132,6 +137,7 @@ namespace ShellHost {
           e.Request.Data.Properties.Title = files.Count == 1 ? files[0].Name : files.Count + " items";
           e.Request.Data.SetStorageItems(files);
         };
+        anchor.Manager = dtm;
         ShellMenu.ForceForeground(anchor.Handle);
         interop.ShowShareUIForWindow(anchor.Handle);
         anchor.Shown = true;

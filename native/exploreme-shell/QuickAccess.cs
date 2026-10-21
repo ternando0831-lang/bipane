@@ -133,7 +133,7 @@ namespace ShellHost {
         object shell = c.Shell();
         string full = Norm(path);
         object item;
-        string parent = Path.GetDirectoryName(full);
+        string parent = Listing.ParentDir(full);
         if (parent == null && full.StartsWith("\\\\")) {
           // a share (\\server\share): an item of the server
           int cut = full.IndexOf('\\', 2);

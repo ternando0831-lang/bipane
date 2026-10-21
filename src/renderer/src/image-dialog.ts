@@ -2,6 +2,7 @@
 // the next time (this page's own storage key, as the archive dialog's).
 import { t } from '@shared/i18n'
 import { modal } from './dialog'
+import { setPressed } from './aria'
 
 export interface ConvertChoice {
   format: 'jpeg' | 'png'
@@ -55,7 +56,7 @@ export async function convertDialog(count: number): Promise<ConvertChoice | null
       root.append(b)
     }
     const sync = (): void => {
-      for (const [v, b] of btns) b.classList.toggle('on', v === get())
+      for (const [v, b] of btns) setPressed(b, v === get())
       quality.hidden = c.format !== 'jpeg'
       note.textContent =
         c.format === 'jpeg'

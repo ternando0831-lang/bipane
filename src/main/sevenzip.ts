@@ -103,7 +103,10 @@ function run(job: Record<string, unknown>, onProgress?: (done: number, current: 
 }
 
 const unsafe = (p: string): boolean => p.replace(/\\/g, '/').split('/').includes('..')
-const topOf = (p: string): string => p.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '').replace(/^\/+/, '').split('/')[0]
+/** A real path from the worker, to compare: NODEFS joins a file to its folder with "/", the paths put together here
+ *  with "\" — the half-written files (partial) never matched the written ones and were counted as finished (R5) */
+const pathKey = (p: string): string => path.normalize(p).toLowerCase()
+
 /** where an item lands: its name as the worker writes it (safeName per part, put together when `nfc`) under `dir` */
 const landing = (dir: string, item: string, nfc = false): string =>
   path.join(dir, ...item.split('/').filter((s) => s && s !== '.').map((s) => safeName(diskName(s, nfc))))
@@ -155,7 +158,7 @@ async function listRun(archive: string, maxItems: number | undefined, track?: (r
   track?.(run1)
   const r = await run1.result
   if (r.cancelled) return null
-  if (r.rc !== 0 && r.rc !== 1) throw new ArchiveError(failure(r), notAnArchive(r), passwordState(r) ?? undefined)
+  if (r.rc !== 0 && r.rc !== 1) throw new ArchiveError(hidePassword(failure(r), password), notAnArchive(r), passwordState(r) ?? undefined)
   return r
 }
 
@@ -164,6 +167,11 @@ export async function list7z(archive: string): Promise<{ names: string[]; count:
   const r = await listRun(archive, 0, undefined, await keptPassword(archive))
   return { names: r?.summary?.tops ?? [], count: r?.summary?.count ?? 0 }
 }
+
+/** A message made of 7-Zip's lines, as the user is shown it: without the password, should it ever be in one. Only
+ *  here — the lines themselves are read as they are (the worker masked them all, and a name like the password broke
+ *  the listing). */
+const hidePassword = (s: string, password: string | undefined): string => (password && password.length >= 4 ? s.split(password).join('***') : s)
 
 /** The password kept for the archive (passwords.ts), if any. */
 async function keptPassword(archive: string): Promise<string | undefined> {
@@ -239,7 +247,7 @@ export async function check7zPassword(archive: string, password: string): Promis
   if (r.untested) return true // nothing in it needs one
   if (passwordState(r)) return false
   if (r.rc === 0 || r.rc === 1) return true
-  throw new ArchiveError(failure(r), notAnArchive(r))
+  throw new ArchiveError(hidePassword(failure(r), password), notAnArchive(r))
 }
 
 /** A compressed tarball's outer layer taken off (x.tar.gz → `into`\x.tar): the .tar's path, or null when cancelled.
@@ -291,17 +299,18 @@ export async function extract7zItems(
   )
   track?.(r1)
   const r = await r1.result
-  const partial = new Set((r.partial ?? []).map((p) => p.toLowerCase()))
+  const partial = new Set((r.partial ?? []).map(pathKey))
   for (const p of r.partial ?? []) await fs.rm(p, { force: true }).catch(() => undefined)
   if (r.cancelled) return null
-  const written = (r.written ?? []).filter((p) => !partial.has(p.toLowerCase()))
+  const written = (r.written ?? []).filter((p) => !partial.has(pathKey(p)))
   const errors = r.err
     .map(clean)
     .filter((l) => /^ERROR:\s*\S/.test(l) && !/^ERROR: Cannot create symbolic link\b/.test(l))
     .map((l) => l.replace(/^ERROR:\s*/, ''))
   // errors that each name an item (a CRC or data error, a wrong password for it): the others came out — the caller
   // leaves those out and says which (one damaged file failed a whole copy of many: R4). Anything else is the archive's
-  if (r.rc !== 0 && r.rc !== 1 && (errors.length || !r.err.length) && !(errors.length && errors.every((e) => damagedItem(e) !== null))) throw new Error(failure(r))
+  if (r.rc !== 0 && r.rc !== 1 && (errors.length || !r.err.length) && !(errors.length && errors.every((e) => damagedItem(e) !== null)))
+    throw new Error(hidePassword(failure(r), password))
   return { written, errors }
 }
 
@@ -367,7 +376,7 @@ export function pack7z(
       const notes = (r.hidden ?? []).map((p) => t('{name}: シンボリック リンク／ジャンクションは含めません', { name: p }))
       // a file it could not read (in use, no permission): 7-Zip went on without it
       for (const s of skippedInputs(r.err)) notes.push(t('{name}: 読み取れなかったため含めていません（{reason}）', { name: s.name, reason: s.reason }))
-      if (r.rc !== 0 && r.rc !== 1) return { error: failure(r) }
+      if (r.rc !== 0 && r.rc !== 1) return { error: hidePassword(failure(r), job.password) }
       await fs.rename(path.join(tmp, name), job.out)
       return { notes }
     } finally {
@@ -580,9 +589,9 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
     track(extract)
     const r = await extract.result
     // what it was writing when it stopped is incomplete (cancelled, or failed half-way)
-    const partial = new Set((r.partial ?? []).map((p) => p.toLowerCase()))
+    const partial = new Set((r.partial ?? []).map(pathKey))
     for (const p of r.partial ?? []) await fs.rm(p, { force: true }).catch(() => undefined)
-    const finished = (r.written ?? []).filter((p) => !partial.has(p.toLowerCase()))
+    const finished = (r.written ?? []).filter((p) => !partial.has(pathKey(p)))
     // everything it did write carries the mark, also when it stopped half-way — the files it actually opened, not the
     // names it printed (a name it rewrote on the way would be missed)
     await markFromInternet(zone, finished)
@@ -616,9 +625,9 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
     // reported as a link, and not a reason to call the whole extraction failed
     const errors = r.err.map(clean).filter((l) => /^ERROR:\s*\S/.test(l) && !/^ERROR: Cannot create symbolic link\b/.test(l))
     if (wrong && wrongItems >= total) return { done, error: t('パスワードが違います') }
-    if (r.rc !== 0 && r.rc !== 1 && !wrong && (errors.length || !r.err.length)) return { done, error: failure(r) }
+    if (r.rc !== 0 && r.rc !== 1 && !wrong && (errors.length || !r.err.length)) return { done, error: hidePassword(failure(r), password) }
     // some items failed and 7-Zip carried on: its per-item errors (not the summary lines)
-    for (const l of errors) if (!named.has(l)) notes.push(l.replace(/^ERROR:\s*/, ''))
+    for (const l of errors) if (!named.has(l)) notes.push(hidePassword(l.replace(/^ERROR:\s*/, ''), password))
     return { done: total, ...(junk ? { macJunk: junk } : {}) }
   }
   let final: Partial<OpProgress>

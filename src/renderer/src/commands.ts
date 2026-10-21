@@ -8,7 +8,7 @@ import { iconEl } from './icons'
 import { alert } from './dialog'
 import type { PaneView } from './pane'
 import { openPalette, otherLanguage, otherWords, type PaletteItem, type PaletteSource } from './palette'
-import { frequentFolders, visitScore } from './frecency'
+import { forgetVisit, frequentFolders, visitScore } from './frecency'
 import { COLUMN_ORDER, COLUMNS, feature, GROUP_KEYS, settings, shownRecent, VIEW_KEY, VIEW_LABEL, VIEW_MODES, type ColumnKey } from './state'
 import type { FeatureKey } from './prefs'
 import { keyLabel } from './keys'
@@ -46,6 +46,10 @@ export interface CommandContext {
   trayClear(): void
   toggleFavorite(path: string): void
   revealInNav(path: string): void
+  /** the keyboard into the navigation pane */
+  focusNav(): void
+  /** a folder out of the recent ones (the folder jump's Shift+Delete) */
+  removeRecent(path: string): void
   places(): QuickPlace[]
   drives(): DriveInfo[]
   saveWorkspace(): void
@@ -144,7 +148,16 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'trayMove', key: '仮置きをこのフォルダーへ移動', icon: G.tray, feature: 'tray', when: writable(() => folder() && parked()), run: () => c.trayTransfer('move') },
     { id: 'trayCopy', key: '仮置きをこのフォルダーへコピー', icon: G.tray, feature: 'tray', when: writable(() => folder() && parked()), run: () => c.trayTransfer('copy') },
     { id: 'trayClear', key: '仮置きを空にする', icon: G.tray, feature: 'tray', when: parked, run: () => c.trayClear() },
-    { id: 'pin', key: 'ナビゲーションにピン留め／外す', icon: G.star, when: writable(folder), run: () => c.toggleFavorite(a().tab.path) },
+    {
+      id: 'pin',
+      key: 'ナビゲーションにピン留め／外す',
+      // (shared with Quick Access: named as the menus name it then — 「ナビゲーションにピン留め」 here and 「クイック アクセスに
+      // ピン留め」 there were the same thing: R5)
+      ...(settings.shareQuickAccess ? { label: t('クイック アクセスにピン留め／外す') } : {}),
+      icon: G.star,
+      when: writable(folder),
+      run: () => c.toggleFavorite(a().tab.path)
+    },
     { id: 'zip', key: '圧縮して zip にする', icon: G.zip, when: writable(sel), run: () => void a().zipSelected() },
     { id: 'pack', key: 'その他の形式で圧縮…', icon: G.zip, when: writable(sel), run: () => void a().packSelected() },
     {
@@ -200,6 +213,7 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'compareNewer', key: '比較: 新しい方を反対側へコピー', icon: G.toOtherCopy, feature: 'compare', when: () => comparing() && folder(), run: () => void a().sendCompared('newer') },
     { id: 'compareOnly', key: '比較: こちらだけの項目を反対側へコピー', icon: G.toOtherCopy, feature: 'compare', when: () => comparing() && folder(), run: () => void a().sendCompared('only') },
     { id: 'revealNav', key: 'ナビゲーション ウィンドウで表示', shortcut: 'Ctrl+Shift+E', when: folder, run: () => c.revealInNav(a().tab.path) },
+    { id: 'focusNav', key: 'ナビゲーション ウィンドウへ移動', words: ['sidebar', 'サイドバー'], shortcut: 'F6', run: () => c.focusNav() },
     { id: 'theme', key: 'テーマを切り替え（システム → ライト → ダーク）', icon: G.theme, shortcut: 'Ctrl+Shift+L', run: () => c.cycleTheme() },
     { id: 'settings', key: '設定', icon: G.settings, shortcut: 'Ctrl+,', run: () => c.openSettings() },
     { id: 'help', key: 'キーボード ショートカット', shortcut: 'F1', run: () => c.toggleHelp() }
@@ -294,6 +308,15 @@ function folderItems(c: CommandContext): PaletteItem[] {
       keywords: [path],
       // (a folder opened every day comes before one opened once: up to the weight of a command used just now)
       boost: Math.min(60, Math.round(visitScore(path) * 6)),
+      // a recent or a frequent one: out of both (in one only, it came back under the other)
+      ...(kind === 'recent' || kind === 'freq'
+        ? {
+            forget: () => {
+              forgetVisit(path)
+              c.removeRecent(path)
+            }
+          }
+        : {}),
       run: () => {
         void c.active().navigate(path)
         c.active().focus()

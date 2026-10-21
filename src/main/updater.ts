@@ -7,14 +7,21 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import type { UpdateState } from '@shared/types'
 import { t } from '@shared/i18n'
+import { installed } from './defaultfm'
 
 type Updater = typeof import('electron-updater').autoUpdater
 
 let updater: Updater | null = null
 let state: UpdateState = { status: 'unavailable' }
 
+/**
+ * An installed copy only (its uninstaller beside it: defaultfm.ts installed()). A packaged folder carries
+ * app-update.yml too (dist\win-unpacked, started for a test with a profile of its own, updates on by default): it took
+ * an update, told the installer to go into its own folder, and the real installation's registration was pointed there
+ * (R5).
+ */
 export function updatesSupported(): boolean {
-  return app.isPackaged && existsSync(path.join(process.resourcesPath, 'app-update.yml'))
+  return app.isPackaged && existsSync(path.join(process.resourcesPath, 'app-update.yml')) && installed()
 }
 
 const stateListeners = new Set<(s: UpdateState) => void>()

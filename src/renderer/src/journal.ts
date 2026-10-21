@@ -5,7 +5,7 @@
 import type { LabelColor } from './labels'
 import type { PackFormat, PackLevel } from './pack-dialog'
 import type { ArchiveRedo, UndoEntry } from './undo'
-import { normalizePath } from './format'
+import { normalizePath, pathKey, topAmong } from './format'
 import { tune } from './tune'
 
 export type StepState = 'done' | 'undone' | 'gone'
@@ -372,20 +372,22 @@ export function setStepState(e: UndoEntry, state: StepState): void {
 /**
  * An item came back out of the recycle bin from 「このフォルダーで削除した項目」: the delete it went with no longer has it
  * to bring back — taken out of that step (the step undone in full once none is left), so the panel does not offer to
- * undo it again only to say it could not (R4). `deleted`: when it went in (the bin's record).
+ * undo it again only to say it could not (R4). `deleted`: when it went in (the bin's record). All of them in one go,
+ * saved once: one at a time, the whole journal was written for each (1,000 items put back: 0.9 s of that — R5).
  */
-export function forgetRestored(path: string, deleted: number): void {
-  const p = path.toLowerCase()
+export function forgetRestored(items: ReadonlyArray<{ path: string; deleted: number }>): void {
+  if (!items.length) return
   let any = false
   for (const r of all()) {
     const e = r.entry
     if (e.kind !== 'trash' || r.state !== 'done') continue
     // its window, with a moment either side (the bin's time and the app's are read apart)
-    if (deleted < e.since - 2000 || deleted > (e.until ?? e.since) + 2000) continue
-    const left = e.paths.filter((x) => x.toLowerCase() !== p)
+    const gone = new Set(items.filter((x) => x.deleted >= e.since - 2000 && x.deleted <= (e.until ?? e.since) + 2000).map((x) => pathKey(x.path)))
+    if (!gone.size) continue
+    const left = e.paths.filter((x) => !gone.has(pathKey(x)))
     if (left.length === e.paths.length) continue
     any = true
-    if (left.length) r.entry = { ...e, paths: left, labels: e.labels.filter(([x]) => x.toLowerCase() !== p) }
+    if (left.length) r.entry = { ...e, paths: left, labels: e.labels.filter(([x]) => !topAmong(x, gone)) }
     else r.state = 'undone'
   }
   if (any) save()

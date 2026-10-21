@@ -82,15 +82,17 @@ export function visitScore(path: string, now = Date.now()): number {
 /** Renamed / moved: the counts go with the folders (format.ts pathMapper) */
 export function remapVisits(map: (p: string) => string): void {
   const m = load()
-  let changed = false
-  for (const [k, v] of [...m]) {
+  // all the moves gathered first, then made: one at a time, 01→02 put its count where 02's was, and 02→03 then took
+  // that one along (renumbered folders, two swapped: the counts were lost — R5, as state.ts rekey was in R4)
+  const moved: Array<[string, Visit]> = []
+  for (const [k, v] of m) {
     const to = map(v.path)
-    if (to === v.path) continue
-    m.delete(k)
-    m.set(to.toLowerCase(), { ...v, path: to })
-    changed = true
+    if (to !== v.path) moved.push([k, { ...v, path: to }])
   }
-  if (changed) save()
+  if (!moved.length) return
+  for (const [k] of moved) m.delete(k)
+  for (const [, v] of moved) m.set(v.path.toLowerCase(), v)
+  save()
 }
 
 /** Gone folders are forgotten (pruneRecent's check) */

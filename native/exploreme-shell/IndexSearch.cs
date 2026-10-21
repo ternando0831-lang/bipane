@@ -43,9 +43,11 @@ namespace ShellHost {
 
     /// <summary>
     /// Items under `dir` whose name matches `q` (substring, or * ? wildcards); with `content`, also those whose text
-    /// contains every word of `q` (as word prefixes). Rows: [path, attributes, size, mtime ms, ctime ms].
+    /// contains every word of `q` (as word prefixes). Rows: [path, attributes, size, mtime ms, ctime ms]. With `skip`,
+    /// what the folder walk leaves out is left out here too, as from Everything's answer (Everything.Enterable): a
+    /// project's node_modules\…\index.js filled the results from the index only (R5).
     /// </summary>
-    public static string Query(string dir, string q, bool content, int max) {
+    public static string Query(string dir, string q, bool content, int max, bool includeHidden, string[] skip) {
       q = q.Trim();
       if (q.Length == 0) return "{\"rows\":[]}";
       var where = new StringBuilder(Scope(dir));
@@ -59,18 +61,32 @@ namespace ShellHost {
         if (terms.Count > 0) where.Append(" AND (").Append(name).Append(" OR CONTAINS(*,'").Append(Lit(string.Join(" AND ", terms))).Append("'))");
         else where.Append(" AND ").Append(name);
       } else where.Append(" AND ").Append(name);
-      string sql = "SELECT TOP " + Math.Max(1, Math.Min(max, 20000)) +
+      max = Math.Max(1, Math.Min(max, 20000));
+      // (room for what the filter takes out, as Everything is asked for)
+      string sql = "SELECT TOP " + (skip == null ? max : Math.Min(max * 2, 40000)) +
         " System.ItemUrl, System.FileAttributes, System.Size, System.DateModified, System.DateCreated FROM SystemIndex WHERE " + where;
       var sb = new StringBuilder("{\"rows\":[");
       bool first = true;
+      int kept = 0;
+      string root = dir.TrimEnd('\\') + "\\";
+      var skipSet = skip == null ? null : new HashSet<string>(skip, StringComparer.OrdinalIgnoreCase);
+      var seen = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
       using (var c = new OleDbConnection(Conn)) {
         c.Open();
         using (var cmd = new OleDbCommand(sql, c))
         using (var r = cmd.ExecuteReader()) {
-          while (r.Read()) {
+          while (r.Read() && kept < max) {
             string url = r.IsDBNull(0) ? null : r.GetValue(0) as string;
             if (url == null || !url.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) continue;
             string path = url.Substring(5).Replace('/', '\\');
+            if (skipSet != null && path.StartsWith(root, StringComparison.OrdinalIgnoreCase)) {
+              // every folder between the root and the item must be one the walk would go into
+              bool enter = true;
+              for (int sep = path.IndexOf('\\', root.Length); sep > 0 && enter; sep = path.IndexOf('\\', sep + 1))
+                enter = Everything.Enterable(path.Substring(0, sep), includeHidden, skipSet, seen);
+              if (!enter) continue;
+            }
+            kept++;
             long attr = r.IsDBNull(1) ? 0 : Convert.ToInt64(r.GetValue(1));
             double size = r.IsDBNull(2) ? 0 : Convert.ToDouble(r.GetValue(2));
             if (!first) sb.Append(',');

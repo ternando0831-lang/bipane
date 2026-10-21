@@ -1,7 +1,8 @@
 import { WebContents } from 'electron'
-import type { DirSizeProgress } from '@shared/types'
+import type { DirSizeProgress, Entry } from '@shared/types'
 import { describeError, listDir } from './listing'
 import { onDirChanged, registerJob } from './fsops'
+import { listDeadline, netCall } from './netguard'
 
 interface Cached {
   bytes: number
@@ -25,12 +26,14 @@ onDirChanged((dir) => {
  * Walk `req.path` iteratively (no recursion, links are never followed) and report the running total
  * every 200 ms on `fs:dirSize`. Cancelled through the shared job registry.
  */
-export async function dirSize(req: { id: string; path: string }, wc: WebContents): Promise<void> {
+export async function dirSize(req: { id: string; path: string; fresh?: boolean }, wc: WebContents): Promise<void> {
   const key = req.path.toLowerCase()
   const send = (p: Partial<DirSizeProgress>): void => {
     if (!wc.isDestroyed()) wc.send('fs:dirSize', { id: req.id, path: req.path, bytes: 0, files: 0, dirs: 0, done: false, ...p })
   }
-  const hit = cache.get(key)
+  // `fresh`: the page knows the total is from before (a drop onto the folder's row, a delete from a search's results —
+  // changes the watches here do not see) or was asked again: the minute kept here gave it back as new (R5)
+  const hit = req.fresh === true ? undefined : cache.get(key)
   if (hit && Date.now() - hit.at < TTL) {
     send({ bytes: hit.bytes, files: hit.files, dirs: hit.dirs, done: true })
     return
@@ -56,7 +59,8 @@ export async function dirSize(req: { id: string; path: string }, wc: WebContents
       }
       busy++
       try {
-        const res = await listDir(dir)
+        // (a server that stops answering: left alone at once, not 60 seconds per folder still to count — R5)
+        const res = await netCall(dir, () => listDir(dir), listDeadline(), (r) => !!r.error).catch(() => ({ entries: [] as Entry[] }))
         for (const e of res.entries) {
           if (e.isLink) continue
           if (e.isDir) {

@@ -52,8 +52,6 @@ export const pane: Record<string, Phrase> = {
   '展開: {name}': 'Extract: {name}',
   // entry context menu
   このフォルダーに貼り付け: 'Paste into this folder',
-  '元に戻す: {label}': 'Undo: {label}',
-  'やり直す: {label}': 'Redo: {label}',
   // Windows' own menu
   'Windows のメニューを表示できません': "Can't show the Windows menu",
   '補助プロセスが動いていません。アプリを再起動してください。': "The helper process isn't running. Restart the app.",

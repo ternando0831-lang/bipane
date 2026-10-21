@@ -7,6 +7,7 @@ import { showMenu } from './menu'
 import { onOpCompleted } from './ops'
 import { keyLabel } from './keys'
 import { inTray, settings, trayAdd, trayRemove } from './state'
+import { keepFocus } from './sidebar'
 
 export interface TrayHost {
   /** move / copy these into the active pane's folder */
@@ -55,6 +56,9 @@ export class TrayPanel {
       mk(t('クリア'), t('すべて外す'), () => this.clear())
     )
     this.root.append(this.head, actions, this.list)
+    // (walked with the rest of the navigation pane's rows: sidebar.ts)
+    this.list.setAttribute('role', 'tree')
+    this.list.setAttribute('aria-label', t('仮置き'))
     // files dropped onto the section are parked
     for (const zone of [this.head, this.list]) {
       zone.addEventListener('dragover', (e) => {
@@ -158,6 +162,9 @@ export class TrayPanel {
   }
 
   render(): void {
+    keepFocus(this.root, () => this.build())
+  }
+  private build(): void {
     const items = settings.tray
     this.count.textContent = `(${items.length})`
     this.root.classList.toggle('empty', items.length === 0)
@@ -174,6 +181,8 @@ export class TrayPanel {
       const row = el('side-item tray-item' + (missing ? ' missing' : ''))
       row.title = p
       row.dataset['path'] = p
+      row.tabIndex = -1
+      row.setAttribute('role', 'treeitem')
       row.append(iconEl(stubEntry(p, isDir)))
       const text = el('side-text')
       // the folder is written right-to-left so a long one keeps its end (the "…" goes in front); the marks keep the

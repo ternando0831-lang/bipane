@@ -39,9 +39,9 @@ namespace ShellHost {
         if (!Win.SHObjectProperties(IntPtr.Zero, 0x2 /*SHOP_FILEPATH*/, paths[0], null)) throw new HostError("EFAIL", "properties failed");
       } else {
         var toFree = new List<IntPtr>();
+        object parentObj = null;
         try {
           var kids = new IntPtr[paths.Count];
-          object parentObj = null;
           for (int i = 0; i < paths.Count; i++) {
             IntPtr pidl;
             uint o;
@@ -72,6 +72,8 @@ namespace ShellHost {
             Marshal.ReleaseComObject(dobj);
           }
         } finally {
+          // (the parent folder let go too, as TrashRestore.BinFolder lets go of its own: it was left to the finalizer — R5)
+          if (parentObj != null) Marshal.ReleaseComObject(parentObj);
           foreach (var p in toFree) Win.CoTaskMemFree(p);
         }
       }

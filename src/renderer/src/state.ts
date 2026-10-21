@@ -1,4 +1,4 @@
-import { t, type LangSetting } from '@shared/i18n'
+import { t } from '@shared/i18n'
 import type { Entry } from '@shared/types'
 import { isPictureOrVideo } from '@shared/formats'
 import type { PathMap, SortKey } from './format'
@@ -525,7 +525,10 @@ export function loadPersisted(): PersistedState | null {
       folderViews: sanitizeFolderViews(s.folderViews),
       folderSorts: sanitizeFolderSorts(s.folderSorts),
       labels: s.labels,
-      workspaces: s.workspaces
+      workspaces: s.workspaces,
+      // (handed on as saved: main.ts's previousTabs checks its shape. Left out here, 前回のタブ kept for the start
+      // after one that opened no folder was never there to offer — R5)
+      ...(s.lastTabs && typeof s.lastTabs === 'object' ? { lastTabs: s.lastTabs } : {})
     }
   } catch {
     return null

@@ -28,6 +28,15 @@ test('entries: paths as path.join makes them, from a drive root, a folder, a sha
   }
 })
 
+test('entries: a server root lists its shares as \\\\server\\share (path.join makes it a share root: \\\\server\\x\\)', () => {
+  for (const server of ['\\\\nas', '\\\\wsl.localhost', '\\\\nas\\']) {
+    const [share] = entriesFromRows(server, [['photos', 0x10, 0, 5, 6, 0]])
+    const root = server.replace(/\\$/, '')
+    assert.equal(share.path, root + '\\photos', server)
+    assert.equal(joinPrefix(server) + 'photos', root + '\\photos', server)
+  }
+})
+
 test('entries: folders have no extension, attributes become the flags as before', () => {
   const [d, h, s, link] = entriesFromRows('C:\\x', [
     ['folder.v2', 0x10, 0, 5, 6, 0],

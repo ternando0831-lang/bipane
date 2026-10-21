@@ -56,6 +56,29 @@ namespace ShellHost {
     const int IconCacheMax = 3000;
     /// <summary>when each worker picked up its current job (watchdog)</summary>
     static readonly Dictionary<Thread, DateTime> busySince = new Dictionary<Thread, DateTime>();
+    /// <summary>each worker's current job: one the watchdog gives up on gives its key back (runningKeys) with it</summary>
+    static readonly Dictionary<Thread, Job> working = new Dictionary<Thread, Job>();
+
+    /// <summary>The current worker is still at it (waiting its turn for memory: WicImage's DecodeBudget), not hanging.</summary>
+    internal static void StillWorking() {
+      lock (gate) {
+        var me = Thread.CurrentThread;
+        if (busySince.ContainsKey(me)) busySince[me] = DateTime.UtcNow;
+      }
+    }
+
+    /// <summary>A job with `key` is no longer running (done, or its worker given up on); true when it was cancelled
+    /// meanwhile. Under `gate`.</summary>
+    static bool KeyDone(string key) {
+      int n;
+      runningKeys.TryGetValue(key, out n);
+      bool wasCancelled = cancelled.Contains(key);
+      if (n <= 1) {
+        runningKeys.Remove(key);
+        cancelled.Remove(key); // consumed: the last job with this key is done
+      } else runningKeys[key] = n - 1;
+      return wasCancelled;
+    }
 
     /// <summary>
     /// How many of each. Photos Windows has not cached are decoded here, on every thumbnail worker at once (ThumbJson —
@@ -108,11 +131,19 @@ namespace ShellHost {
             busySince.Remove(t);
             // (counted out here: a stuck thumbnail must not hold Windows' own making of the photos back for good)
             if (t.Name == "Thumb" || t.Name == "Folder") foreground--;
+            // its job's key goes too: left in runningKeys, a later job with that key was answered {cancelled} (R5)
+            Job sj;
+            if (working.TryGetValue(t, out sj)) {
+              working.Remove(t);
+              if (!sj.IsIcon) KeyDone(sj.Key);
+            }
           }
           Monitor.PulseAll(gate);
         }
         foreach (var t in stuck) {
           Program.Log("worker stuck, replacing " + t.Name);
+          // (outside gate: the budget's lock is taken before this one, never after)
+          WicImage.WriteOffBudget(t);
           StartWorker((Kind)Enum.Parse(typeof(Kind), t.Name));
         }
       }
@@ -189,6 +220,7 @@ namespace ShellHost {
             runningKeys[j.Key] = n + 1;
           }
           busySince[Thread.CurrentThread] = DateTime.UtcNow;
+          working[Thread.CurrentThread] = j;
           if (kind == Kind.Thumb || kind == Kind.Folder) {
             foreground++;
             lastForeground = clock.ElapsedMilliseconds;
@@ -204,17 +236,11 @@ namespace ShellHost {
         }
         bool abandoned, wasCancelled = false;
         lock (gate) {
-          if (!icons) {
-            int n;
-            runningKeys.TryGetValue(j.Key, out n);
-            wasCancelled = cancelled.Contains(j.Key);
-            if (n <= 1) {
-              runningKeys.Remove(j.Key);
-              cancelled.Remove(j.Key); // consumed: the last job with this key is done
-            } else runningKeys[j.Key] = n - 1;
-          }
           abandoned = !busySince.ContainsKey(Thread.CurrentThread);
+          // (given up on: the watchdog gave its key back already)
+          if (!icons && !abandoned) wasCancelled = KeyDone(j.Key);
           busySince.Remove(Thread.CurrentThread);
+          working.Remove(Thread.CurrentThread);
           if (!abandoned && (kind == Kind.Thumb || kind == Kind.Folder)) {
             foreground--;
             lastForeground = clock.ElapsedMilliseconds;

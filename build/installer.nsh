@@ -217,8 +217,11 @@
     Push $0
     Push $1
     ReadEnvStr $0 EXPLOREME_UPDATE_DIR
+    ; (an installed copy only, its uninstaller there: a packaged folder that was never installed — dist\win-unpacked
+    ; started for a test — took the real installation's registration and its updates: R5)
     ${If} $0 != ""
     ${AndIf} ${FileExists} "$0\${APP_EXECUTABLE_FILENAME}"
+    ${AndIf} ${FileExists} "$0\${UNINSTALL_FILENAME}"
       StrCpy $INSTDIR $0
       ReadRegStr $1 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
       ${If} $1 != $INSTDIR
@@ -228,12 +231,7 @@
         ${If} $1 == ""
           WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" KeepShortcuts "true"
         ${EndIf}
-        ${If} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
-          WriteRegStr HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString '"$INSTDIR\${UNINSTALL_FILENAME}" /currentuser'
-        ${Else}
-          ; no uninstaller there: the new files go over the old ones, and the other copy's uninstaller is not run
-          DeleteRegValue HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString
-        ${EndIf}
+        WriteRegStr HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString '"$INSTDIR\${UNINSTALL_FILENAME}" /currentuser'
       ${EndIf}
     ${EndIf}
     Pop $1

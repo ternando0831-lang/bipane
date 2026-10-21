@@ -30,8 +30,9 @@ await build({
   outdir: out,
   outExtension: { '.js': '.mjs' },
   alias: { '@shared': path.join(root, 'src', 'shared') },
-  // (yauzl is CommonJS that requires Node's own modules: bundled into ESM that fails — Node loads it as it is)
-  external: ['electron', 'yauzl'],
+  // (yauzl is CommonJS that requires Node's own modules: bundled into ESM that fails — Node loads it as it is; esbuild
+  // bundles the 7-Zip worker for its test, and is a native binary)
+  external: ['electron', 'yauzl', 'esbuild'],
   logLevel: 'warning'
 })
 const files = readdirSync(out)

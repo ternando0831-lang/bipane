@@ -21,8 +21,17 @@ interface Pending {
   proc: ChildProcess
 }
 
-/** Ops that show a modal dialog owned by the app's window: Windows disables the window while it is up. */
-const MODAL_OPS = new Set(['openWith', 'trash', 'menu', 'share', 'driveEject', 'netMap', 'netDisconnectDialog'])
+/** Ops that show a modal dialog owned by the app's window: Windows disables the window while it is up. (emptyTrash:
+ *  Windows' own progress and error windows, owned by the app's — left out, a helper gone meanwhile left the window
+ *  disabled: R5) */
+const MODAL_OPS = new Set(['openWith', 'trash', 'emptyTrash', 'menu', 'share', 'driveEject', 'netMap', 'netDisconnectDialog'])
+
+/** The shell menus' theme (the app's): sent again to a helper started anew, which came up in Windows' own (R5). */
+let menuDark: boolean | null = null
+export function setMenuTheme(dark: boolean): void {
+  menuDark = dark
+  void call('theme', { dark }).catch(() => undefined)
+}
 const exitListeners = new Set<(hadModal: boolean) => void>()
 /** The helper went away (crashed, or killed); `hadModal`: a dialog of it that disabled the app's window was up. */
 export function onExit(fn: (hadModal: boolean) => void): void {
@@ -132,8 +141,10 @@ function start(): Promise<boolean> {
       let line = parts.length ? parts.join('') + d.slice(0, i) : d.slice(0, i)
       parts = []
       for (;;) {
-        if (!settled && line.startsWith('{"ready"')) settle(true)
-        else onLine(line)
+        if (!settled && line.startsWith('{"ready"')) {
+          settle(true)
+          if (menuDark !== null) void call('theme', { dark: menuDark }).catch(() => undefined)
+        } else onLine(line)
         const from = i + 1
         i = d.indexOf('\n', from)
         if (i < 0) {

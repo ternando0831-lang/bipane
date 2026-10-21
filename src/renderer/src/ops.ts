@@ -83,7 +83,7 @@ api.fs.onProgress((p) => {
       else if (failed) toast.finish(t('完了（{n} 件失敗）', { n: failed }), true)
       else if (p.verified) toast.finish(t('完了（{n} 件を検証済み）', { n: p.verified }))
       else if (p.macJunk) toast.finish(t('完了（Mac 用の付属ファイル {n} 件を除きました）', { n: p.macJunk }))
-      else toast.finish(t('完了'))
+      else toast.finish(t('完了'), false, true)
     }
     const resolve = waiters.get(p.id)
     forget(p.id)
@@ -123,7 +123,8 @@ export function whenOpsIdle(cb: () => void): boolean {
 
 /** Run a copy / move request with a progress toast; resolves with the final progress message. */
 export async function runRequest(req: OpRequest, title: string, journal = true): Promise<OpProgress> {
-  const toast = new ProgressToast(title, () => api.fs.cancel(req.id))
+  // (after a moment, as a delete's: a small copy flashed it before the 元に戻す toast took its place)
+  const toast = new ProgressToast(title, () => api.fs.cancel(req.id), 600)
   toasts.set(req.id, toast)
   const done = new Promise<OpProgress>((res) => waiters.set(req.id, res))
   let result: OpProgress
@@ -163,7 +164,9 @@ async function reportOutcome(req: OpRequest, r: OpProgress, journal: boolean): P
   // names under the folder the items came from (one folder: the usual case), else whole paths
   const parents = new Set(req.sources.map((s) => (parentOf(s) ?? '').toLowerCase()))
   const base = parents.size === 1 ? parentOf(req.sources[0]) : null
-  const retry = retryRequest(req, failed, uid())
+  // (not for 元に戻す / やり直す's own runs, `journal` off: their step keeps the failed items, and Ctrl+Z / Ctrl+Y tries
+  // them again with its own rules — a retry from here went unrecorded, as an overwrite without the bin: R5)
+  const retry = journal ? retryRequest(req, failed, uid()) : null
   const n = failed.length
   const v = await modal({
     title: n
@@ -180,7 +183,9 @@ async function reportOutcome(req: OpRequest, r: OpProgress, journal: boolean): P
             'dialog-text',
             retry
               ? t('ほかの項目は処理しました。原因（使用中のファイル、空き容量、ネットワークなど）を取り除いてから［再試行］を押すと、失敗した項目だけをもう一度処理します。')
-              : t('ほかの項目は処理しました。次の項目は、そのままでは処理できません。')
+              : !journal && failed.some((f) => f.retry)
+                ? t('ほかの項目は処理しました。原因（使用中のファイル、空き容量、ネットワークなど）を取り除いてから、もう一度「元に戻す」（Ctrl+Z）か「やり直す」（Ctrl+Y）を押すと、失敗した項目だけをもう一度処理します。')
+                : t('ほかの項目は処理しました。次の項目は、そのままでは処理できません。')
           )
         )
         const ul = h('ul', 'dialog-list failure-list')
@@ -428,6 +433,8 @@ export async function copyOrMove(
   // password-protected items among them (or inside the folders among them): the password first
   if (!(await ensureArchivePassword(sources))) return false
   let policy: ConflictPolicy = 'overwrite'
+  /** 項目ごとに選ぶ: each source's own answer (parallel to `sources`) */
+  let policies: ConflictPolicy[] | undefined
   // copying into the folder the items already live in: make "name (2)" copies, don't ask about overwriting itself
   const intoOwnDir = kind === 'copy' && sources.every((s) => isSamePath(parentOf(s) ?? '', destDir))
   if (intoOwnDir) policy = 'rename'
@@ -451,14 +458,16 @@ export async function copyOrMove(
       const note = (await binless(destDir)) ? t('このドライブにはごみ箱がないため、上書きした古いファイルは戻せません。') : ''
       const c = await conflict(conflicts, destDir, note)
       if (!c) return false
-      policy = c
+      policy = c.policy
+      const each = c.each
+      if (each) policies = sources.map((s) => each.get(baseName(s).toLowerCase()) ?? c.policy)
     }
   }
   const dest = baseName(destDir) || destDir
   const title = kind === 'copy' ? t('コピー: {n} 項目 → {dest}', { n: sources.length, dest }) : t('移動: {n} 項目 → {dest}', { n: sources.length, dest })
   const run = async (): Promise<boolean> => {
     try {
-      const result = await runRequest({ id: uid(), kind, sources, destDir, policy, binReplaced: settings.binReplaced, verify: settings.verifyCopies }, title)
+      const result = await runRequest({ id: uid(), kind, sources, destDir, policy, ...(policies ? { policies } : {}), binReplaced: settings.binReplaced, verify: settings.verifyCopies }, title)
       if (landed) landed((result.results ?? []).filter((x) => !x.skipped).map((x) => x.dest))
       return !result.error && !result.cancelled
     } catch {
@@ -641,6 +650,22 @@ function setClip(paths: string[], cut: boolean, other = false): void {
 /** The item is waiting on the clipboard to be moved (cut). */
 export function isCut(path: string): boolean {
   return cutPaths.size > 0 && cutPaths.has(path.toLowerCase())
+}
+/** Items cut and not pasted yet. */
+export function hasCut(): boolean {
+  return cutPaths.size > 0
+}
+/** Esc after Ctrl+X: the cut is called off — the clipboard emptied, when it still holds that cut (something copied
+ *  since in another program is left alone). */
+export async function cancelCut(): Promise<void> {
+  try {
+    const clip = await api.shell.readFiles()
+    const same = clip.cut && clip.paths.length === cutPaths.size && clip.paths.every((p) => cutPaths.has(p.toLowerCase()))
+    if (same) await api.shell.clearClipboard()
+    setClip(same ? [] : clip.paths, same ? false : clip.cut)
+  } catch {
+    /* unreadable: leave it */
+  }
 }
 export function canPaste(): boolean {
   return clipHasFiles || clipHasOther

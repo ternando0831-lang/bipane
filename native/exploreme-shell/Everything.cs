@@ -193,8 +193,9 @@ namespace ShellHost {
       }
     }
 
-    /// <summary>Whether the walk would go into `dir` (see Search). Answers are kept per search: hits share folders.</summary>
-    static bool Enterable(string dir, bool includeHidden, HashSet<string> skip, Dictionary<string, bool> seen) {
+    /// <summary>Whether the walk would go into `dir` (see Search). Answers are kept per search: hits share folders.
+    /// (IndexSearch's answer is put through it too.)</summary>
+    internal static bool Enterable(string dir, bool includeHidden, HashSet<string> skip, Dictionary<string, bool> seen) {
       bool ok;
       if (seen.TryGetValue(dir, out ok)) return ok;
       ok = !skip.Contains(System.IO.Path.GetFileName(dir));

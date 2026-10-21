@@ -5,7 +5,8 @@ import { Worker } from 'node:worker_threads'
 import type { WebContents } from 'electron'
 import type { DupeProgress, DupeRequest, DupeResult } from '@shared/types'
 import { describeError, listDir } from './listing'
-import { listDeadline, netCall } from './netguard'
+import { listDeadline, mappedDrives, netCall } from './netguard'
+import { t } from '@shared/i18n'
 import { skipDirNames } from './search'
 import { registerJob } from './fsops'
 import type { DupeItem, DupeJob, DupeMessage, DupeReply } from './dupes-worker'
@@ -35,7 +36,8 @@ export function findDuplicates(req: DupeRequest, wc: WebContents): Promise<DupeR
     includeHidden: req.includeHidden,
     minSize: req.minSize,
     skip: skipDirNames(),
-    stallMs: listDeadline()
+    stallMs: listDeadline(),
+    mapped: mappedDrives()
   }
   const w = new Worker(workerPath, { workerData: job })
   const tell = (m: DupeReply): void => {
@@ -55,7 +57,8 @@ export function findDuplicates(req: DupeRequest, wc: WebContents): Promise<DupeR
       } else if (m.type === 'done') resolve(m.result)
     })
     w.on('error', (err) => reject(new Error(describeError(err))))
-    w.on('exit', (code) => reject(new Error(`the search ended (${code})`)))
+    // (in the user's words: it showed "the search ended (1)" — R5)
+    w.on('exit', (code) => reject(new Error(t('検索が途中で終わりました（{code}）', { code: String(code) }))))
   }).finally(() => {
     done()
     void w.terminate()

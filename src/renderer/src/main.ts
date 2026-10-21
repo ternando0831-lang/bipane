@@ -68,7 +68,7 @@ import { setTune } from './tune'
 import { forgetVisit, noteVisit } from './frecency'
 import { EASE, motionOk } from './motion'
 import { actionToast, alert, confirm, dismissUndoToast, infoToast, prompt, undoToast } from './dialog'
-import { allLabeledPaths, batchLabelChanges, exportLabels, importLabels, onLabelsChanged, setLabel } from './labels'
+import { allLabeledPaths, batchLabelChanges, exportLabels, importLabels, onLabelsChanged } from './labels'
 import {
   exportWorkspaces,
   findWorkspace,
@@ -79,7 +79,7 @@ import {
   workspaces,
   type Workspace
 } from './workspaces'
-import { isLatestUndo, labelWithUndo, onUndoPushed, onUndoStepped, redo, redoLabel, undo, undoBusy, undoLabel, type UndoEntry } from './undo'
+import { isLatestUndo, labelWithUndo, onUndoPushed, onUndoStepped, redo, redoLabel, steppedPaths, undo, undoBusy, undoLabel, type UndoEntry } from './undo'
 import { offerWhatsNew } from './whatsnew'
 import { pickDestination, type DestChoice } from './dest-picker'
 import { addStep, journalRecords, setStepState, shrinkJournal } from './journal'
@@ -92,6 +92,7 @@ import { commandList, commandReady, jumpSource, paletteSource, type CommandConte
 import { comboOf, keyLabel, keyNote, sameCombo, withKey } from './keys'
 import { isMenuOpen } from './menu'
 import { followSharedMoves, initSharing, pinShared, setSharing, startSharing, toggleShared } from './sharing'
+import { setPressed } from './aria'
 
 const app = document.getElementById('app')!
 const panesEl = document.getElementById('panes')!
@@ -102,6 +103,8 @@ const titleEl = document.getElementById('title')!
 let activeIndex: 0 | 1 = 0
 let splitRatio = 0.5
 let single = false
+/** previewFollows' wait for a folder being read */
+let blankLater = 0
 /** 前回のタブ: the tabs the last session had open, when this start was on the home page (設定 → 起動時) — offered there
  *  until reopened (home.ts) */
 let lastSession: NonNullable<PersistedState['lastTabs']> | null = null
@@ -110,8 +113,14 @@ let lastSession: NonNullable<PersistedState['lastTabs']> | null = null
 applyStaticText()
 api.app.setLang(getLang())
 
-// A file dropped outside a drop zone would otherwise navigate the whole window to that file.
-window.addEventListener('dragover', (e) => e.preventDefault())
+// A file dropped outside a drop zone would otherwise navigate the whole window to that file. Not a place to drop
+// either: the pointer says so (it said a drop would do something over the title bar, the preview, the home page's
+// gaps: R5). The zones prevent the default themselves and set their own effect
+window.addEventListener('dragover', (e) => {
+  if (e.defaultPrevented) return
+  e.preventDefault()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'
+})
 window.addEventListener('drop', (e) => e.preventDefault())
 
 // ---- theme (system / light / dark) ----
@@ -156,7 +165,7 @@ const host: PaneHost = {
     activeIndex = p.index
     for (const x of panes) x.root.classList.toggle('active', x.index === activeIndex)
     updateTitle()
-    void preview.show(p.previewEntry) // the preview follows the active pane, not just its cursor moves
+    previewFollows(p) // the preview follows the active pane, not just its cursor moves
     preview.setPicked(pickedOf(p))
     commandBar?.update()
     persist()
@@ -167,7 +176,7 @@ const host: PaneHost = {
     if (p.index !== activeIndex) return
     // (クイックルック up: the pane's preview catches up when it closes — out of sight, it read and decoded each file a
     // second time, at another size)
-    if (!quickLook?.isOpen) void preview.show(p.previewEntry)
+    if (!quickLook?.isOpen) previewFollows(p)
     preview.setPicked(pickedOf(p))
     commandBar?.update()
     quickLook?.sync()
@@ -276,7 +285,9 @@ function previousTabs(saved: PersistedState | null): NonNullable<PersistedState[
       const q = (p && typeof p === 'object' ? p : {}) as { tabs?: unknown; active?: unknown }
       const all = Array.isArray(q.tabs) ? q.tabs.filter((x): x is PersistedTab => !!x && typeof (x as PersistedTab).path === 'string' && !!(x as PersistedTab).path) : []
       const current = typeof q.active === 'number' ? all[q.active] : undefined
-      const tabs = all.filter((x) => !isPagePath(x.path)).slice(0, 50)
+      // (not the pinned ones: they come back at every start — offered, 前回のタブ was there at every start, and opened
+      // nothing when they were all it had: R5)
+      const tabs = all.filter((x) => !isPagePath(x.path) && !x.pinned).slice(0, 50)
       return { tabs, active: Math.max(0, current ? tabs.indexOf(current) : 0) }
     })
     return out.some((p) => p.tabs.length) ? { panes: out, activePane: o.activePane === 1 ? 1 : 0 } : null
@@ -299,9 +310,9 @@ async function reopenLastSession(): Promise<void> {
     const kept = s.tabs.filter((_, k) => ok[k])
     if (!kept.length) continue
     const was = kept.indexOf(s.tabs[s.active])
-    panes[i].restoreTabs(kept, was >= 0 ? was : 0)
     // the right pane's tabs come back where they can be seen: on one pane they were restored out of sight (R4 review)
-    if (i === 1 && single) setSingle(false)
+    // — when there were any to bring back (all of them pinned and open already: two panes for nothing, R5)
+    if (panes[i].restoreTabs(kept, was >= 0 ? was : 0) && i === 1 && single) setSingle(false)
   }
   host.activate(panes[last.activePane === 1 && !single ? 1 : 0])
   for (const p of panes) if (p.isHome) void p.render()
@@ -432,6 +443,12 @@ function commandContext(): CommandContext {
     trayClear: () => tray.clear(),
     toggleFavorite: doToggleFavorite,
     revealInNav: (p) => void sidebar.reveal(p),
+    focusNav,
+    removeRecent: (p) => {
+      const k = p.toLowerCase()
+      settings.recent = settings.recent.filter((x) => x.toLowerCase() !== k)
+      listsChanged()
+    },
     places: () => sidebar.placesList,
     drives: () => sidebar.driveList,
     saveWorkspace: () => void saveCurrentWorkspace(),
@@ -455,13 +472,14 @@ function showPalette(): void {
 let syncing = false
 function setSyncNav(on: boolean): void {
   settings.syncNav = on
-  document.getElementById('btn-sync')!.classList.toggle('on', on)
+  setPressed(document.getElementById('btn-sync')!, on)
   infoToast(on ? t('同期ナビゲーション: オン（片方のフォルダー移動に反対側が追従）') : t('同期ナビゲーション: オフ'))
   persist()
 }
 /** Mirror a step into a subfolder / up to the parent onto the other pane when it has the same structure. */
 async function syncOther(p: PaneView, from: string, to: string): Promise<void> {
-  if (!settings.syncNav || single || syncing || isPagePath(from) || isPagePath(to)) return
+  // (設定 → 機能 off: not followed, whatever was switched on before — R5)
+  if (!settings.syncNav || !feature('syncNav') || single || syncing || isPagePath(from) || isPagePath(to)) return
   const other = host.other(p)
   if (other.isPage) return
   const base = other.tab.path
@@ -576,8 +594,12 @@ async function doUndo(isRedo: boolean): Promise<void> {
   // again afterwards when it is still there (nothing undone, or a step about other files)
   preview.releaseMedia()
   const label = isRedo ? await redo() : await undo()
-  if (label) infoToast(isRedo ? t('やり直しました: {label}', { label }) : t('元に戻しました: {label}', { label }))
-  for (const p of panes) void p.refresh()
+  if (label) infoToast(isRedo ? t('やり直しました（{label}）', { label }) : t('元に戻しました（{label}）', { label }))
+  // what came back (or was made again) selected where it is on show, once the lists have it
+  const back = label ? steppedPaths() : []
+  void Promise.all(panes.map((p) => p.refresh())).then(() => {
+    if (back.length) for (const p of panes) p.selectPaths(back)
+  })
   void preview.resumeIfPresent()
 }
 /** What a step did, said for its 元に戻す toast. Only the ones that are easy to regret: a delete, a move or copy (a
@@ -660,7 +682,7 @@ let homePath = 'C:\\'
 /** The one place the hidden-files setting changes: keeps the title-bar button, both panes and storage in step. */
 function setShowHidden(on: boolean): void {
   settings.showHidden = on
-  document.getElementById('btn-hidden')!.classList.toggle('on', on)
+  setPressed(document.getElementById('btn-hidden')!, on)
   for (const p of panes) {
     p.invalidateView()
     p.render()
@@ -908,7 +930,7 @@ let commandBar: CommandBar | undefined
 function setPreview(on: boolean): void {
   // the pane slides open / shut (not while the window is still being put together at boot)
   const settled = preview.setVisible(on, booted)
-  document.getElementById('btn-preview')!.classList.toggle('on', on)
+  setPressed(document.getElementById('btn-preview')!, on)
   document.getElementById('pv-grip')?.toggleAttribute('hidden', !on)
   if (on) void preview.show(active().previewEntry, true)
   for (const p of panes) p.relayout()
@@ -964,7 +986,7 @@ function setSingle(on: boolean): void {
     paneMotion = []
     panesEl.classList.toggle('single', on)
   }
-  document.getElementById('btn-layout')!.classList.toggle('on', !on)
+  setPressed(document.getElementById('btn-layout')!, !on)
   // 同期ナビゲーション has nothing to follow with one pane: its button goes (pressed, it said 「オン」 and did nothing)
   document.getElementById('btn-sync')!.hidden = on
   if (on && activeIndex === 1) host.activate(panes[0])
@@ -986,6 +1008,27 @@ setupCompare(
 function active(): PaneView {
   return panes[activeIndex]
 }
+
+/** The preview after the active pane's cursor. Nothing under it while its folder is being read waits for the folder:
+ *  the preview went blank (「ファイルを選ぶと…」) at every folder opened, then to its first item (R5) */
+function previewFollows(p: PaneView): void {
+  clearTimeout(blankLater)
+  // (the recycle bin page: said — it said to pick a file, and picking one showed nothing: R5)
+  preview.setEmptyText(p.isTrash ? t('ごみ箱の中の項目はプレビューしません') : null)
+  const e = p.previewEntry
+  if (e || !p.tab.loading) return void preview.show(e)
+  blankLater = window.setTimeout(() => p.index === activeIndex && !quickLook?.isOpen && void preview.show(p.previewEntry), 400)
+}
+
+// the mouse's back / forward buttons outside the panes too (the navigation pane, the preview, the title bar), as in
+// Explorer's window: the active pane goes back. Over a pane, that pane does it (pane.ts)
+window.addEventListener('mouseup', (e) => {
+  if (e.button !== 3 && e.button !== 4) return
+  e.preventDefault()
+  if ((e.target as HTMLElement | null)?.closest?.('.pane') || isDialogOpen() || isPaletteOpen() || quickLook?.isOpen) return
+  if (e.button === 3) active().back()
+  else active().forward()
+})
 
 // 取り出す: the preview lets go of a playing file first; once the drive is out, panes showing it go to the home page
 // (Explorer's windows go to PC). A drive coming or going redraws the home page's drive cards too
@@ -1026,10 +1069,16 @@ commandBar = new CommandBar(document.getElementById('cmdbar')!, {
 
 let storageFullWarned = false
 function persist(): void {
+  // not while starting: the panes have no tabs yet, and a save then (the recent folders checked, the pins read again)
+  // wrote two empty panes over the last session's — closed or shut down in those seconds, 前回のタブ was gone (R5).
+  // The start saves once it is up
+  if (!booted) return
   const prefs = prefsSnapshot()
   const state = {
     ...prefs,
-    panes: panes.map((p) => ({ tabs: p.tabs.map((t) => ({ path: t.path, view: t.view, ...(t.pinned ? { pinned: true } : {}) })), active: p.active })),
+    // (no view per tab: a tab opens with its folder's own (viewAuto). Saved, the one guessed from the contents went into
+    // folderViews at the next start, as if chosen — the old profiles' carry-over below ran at every start: R5)
+    panes: panes.map((p) => ({ tabs: p.tabs.map((t) => ({ path: t.path, ...(t.pinned ? { pinned: true } : {}) })), active: p.active })),
     activePane: activeIndex,
     splitRatio,
     sideWidth,
@@ -1042,7 +1091,8 @@ function persist(): void {
     keysV2: true,
     // 前回のタブ not reopened, and no folder opened since: kept for the next start (else it would offer this one's
     // home tabs, and the folders were lost by a start that only looked at the home page)
-    lastTabs: lastSession && !panes.some((p) => p.tabs.some((x) => !isPagePath(x.path))) ? lastSession : undefined,
+    // (a pinned tab is not a folder this start opened: it is there at every start)
+    lastTabs: lastSession && !panes.some((p) => p.tabs.some((x) => !isPagePath(x.path) && !x.pinned)) ? lastSession : undefined,
     recent: settings.recent,
     tray: settings.tray,
     syncNav: settings.syncNav,
@@ -1203,7 +1253,7 @@ async function boot(): Promise<void> {
   // views used to be kept per tab: carry a non-default one over as that folder's own view
   for (const p of saved?.panes ?? [])
     for (const t of p.tabs) if (t.view && t.view !== 'details' && !isPagePath(t.path) && !settings.folderViews[t.path.toLowerCase()]) rememberFolderView(t.path, t.view)
-  document.getElementById('btn-sync')!.classList.toggle('on', settings.syncNav)
+  setPressed(document.getElementById('btn-sync')!, settings.syncNav)
   applyColumnStyles()
   sidebar.renderFavorites()
   sidebar.renderRecent()
@@ -1300,6 +1350,7 @@ async function boot(): Promise<void> {
   host.activate(panes[activeIndex])
   updateTitle()
   booted = true
+  persist() // (what was put off while starting: persist waits for this)
   // (a file handed in at the start: its folder replaces the lone home tab, as a folder does)
   for (const p of launch) await openExternalPath(p, true)
   while (launchLater?.length) await openExternalPath(launchLater.shift()!)
@@ -1410,14 +1461,17 @@ const sidebar = new Sidebar(sideEl, {
     active().focus() // keyboard navigation continues in the list, not on the (unfocusable) sidebar
   },
   otherVisible: () => !single,
-  drop: (paths, dest, forceCopy) => {
-    if (isSameFolderTransfer(paths, dest)) return
-    const problem = transferProblem(paths, dest)
+  binDrop: (paths, permanent) => void active().binDropped(paths, permanent),
+  drop: (paths, dest, mode) => {
+    // (Ctrl held: copies beside them, as in the list)
+    const duplicate = mode === 'copy' && isSameFolderTransfer(paths, dest)
+    if (isSameFolderTransfer(paths, dest) && !duplicate) return
+    const problem = duplicate ? null : transferProblem(paths, dest)
     if (problem) {
       void alert(t('ここには入れられません'), problem)
       return
     }
-    void copyOrMove(forceCopy ? 'copy' : sameVolume(paths[0], dest) ? 'move' : 'copy', paths, dest).then((ok) => {
+    void copyOrMove(mode ?? (sameVolume(paths[0], dest) ? 'move' : 'copy'), paths, dest).then((ok) => {
       if (ok) for (const p of panes) void p.refresh()
     })
   },
@@ -1462,8 +1516,26 @@ const sidebar = new Sidebar(sideEl, {
   showLabel: (c) => {
     const p = active()
     void p.showLabelled(c).then(() => p.focus())
-  }
+  },
+  focusList: () => active().focus()
 })
+// moved to a monitor of another scale (125 % → 100 %): the icons and thumbnails asked again at its size
+function watchScale(): void {
+  matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener(
+    'change',
+    () => {
+      for (const p of panes) p.redrawForScale()
+      sidebar.redraw()
+      watchScale()
+    },
+    { once: true }
+  )
+}
+watchScale()
+/** F6 / the palette: the keyboard into the navigation pane (the list's when there is nothing there) */
+function focusNav(): void {
+  if (!sidebar.focus()) active().focus()
+}
 initSharing({
   listsChanged,
   persist,
@@ -1533,7 +1605,11 @@ function openWorkspace(id: string): void {
     const fresh = paths.filter((x) => !pinned.some((q) => isSamePath(q.path, x))).map((x) => newTab(x))
     p.tabs = [...pinned, ...fresh]
     if (!p.tabs.length) p.tabs = [newTab(HOME_PATH)]
-    p.switchTab(Math.min(pinned.length + Math.max(0, w.panes[i]?.active ?? 0), p.tabs.length - 1), null)
+    // the tab that was current when it was saved, found by its folder (a pinned one too): its number counted the pinned
+    // tabs that are saved with it, and they were added again on top — one tab off per pinned one (R5)
+    const want = paths[Math.max(0, w.panes[i]?.active ?? 0)]
+    const at = want ? p.tabs.findIndex((x) => isSamePath(x.path, want)) : -1
+    p.switchTab(at >= 0 ? at : Math.min(pinned.length, p.tabs.length - 1), null)
     for (const tab of fresh) void p.load(tab, tab !== p.tab)
   }
   splitRatio = w.splitRatio
@@ -1798,10 +1874,10 @@ window.addEventListener(
     if (inInput && TEXT_EDITING.test(combo)) return
     const cmds = commandList(commandContext())
     const own = cmds.find((c) => settings.keymap[c.id] && sameCombo(settings.keymap[c.id], combo))
-    // a default key given up is only held back in the list: in a text field Ctrl+A / C / V / Z are editing, and
-    // Space is also the name jump's space and (with クイックルック moved elsewhere) selection — pane.ts decides
-    const freed =
-      own || inInput || combo === 'Space' ? undefined : cmds.find((c) => c.shortcut && c.id in settings.keymap && sameCombo(c.shortcut, combo))
+    // a default key given up is held back in a text field too (the keys that edit text went through above: in the
+    // address bar, Ctrl+W given up still closed the tab — R5); Space is also the name jump's space and (with クイック
+    // ルック moved elsewhere) selection — pane.ts decides
+    const freed = own || combo === 'Space' ? undefined : cmds.find((c) => c.shortcut && c.id in settings.keymap && sameCombo(c.shortcut, combo))
     if (!own && !freed) return
     e.preventDefault()
     e.stopImmediatePropagation()
@@ -1824,6 +1900,14 @@ window.addEventListener('keydown', (e) => {
   if (e.ctrlKey && !e.altKey && !e.shiftKey && k === 'g') {
     e.preventDefault()
     if (feature('palette')) openPalette(jumpSource(commandContext()), '', t('よく使うフォルダー・ピン留め・最近のフォルダーから探す'))
+    return
+  }
+  // F6: between the list and the navigation pane, as Explorer's F6 goes round its parts (Shift+F6 is the list's 反対側へ
+  // 移動). From a box (the address bar, the search box) too
+  if (e.key === 'F6' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault()
+    if (sideEl.contains(document.activeElement)) active().focus()
+    else focusNav()
     return
   }
   // (Shift+Tab the same way back: it went on to the search box's mode button, and the next Enter switched the mode)
@@ -2015,8 +2099,14 @@ void boot()
       }
     }
     updateTitle()
+    booted = true // (what is done from here on is saved)
+    // the paths handed in meanwhile, and from now on, go straight in: kept for a start that never ended, they piled up
+    // and a folder opened from Windows did nothing for the rest of the session (R5)
+    const later = launchLater ?? []
+    launchLater = null
+    for (const p of later) void openExternalPath(p)
   })
   .then(() => {
-    document.getElementById('btn-hidden')!.classList.toggle('on', settings.showHidden)
+    setPressed(document.getElementById('btn-hidden')!, settings.showHidden)
     benchMark('em:boot')
   })

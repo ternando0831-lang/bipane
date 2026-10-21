@@ -8,9 +8,11 @@ using System.Runtime.InteropServices;
 
 namespace ShellHost {
   static class TrashList {
-    sealed class Item { public string Path; public double Deleted; public long Size; public bool IsDir; }
+    sealed class Item { public string Path; public double Deleted; public long Size; public bool IsDir; public string Bin; }
 
-    /// <summary>[{path, deleted, size, isDir}], newest first, at most `max`; [] for a drive with no bin of this user's.</summary>
+    /// <summary>[{path, deleted, size, isDir, bin}], newest first, at most `max`; [] for a drive with no bin of this
+    /// user's. `bin`: the item itself in the bin ($R…), whose icon is its own (a shortcut's, a program's — by the path
+    /// it came from, there is no file to ask: R5)</summary>
     public static string List(string folder, int max) {
       string key = TrashRestore.Norm(folder);
       if (key.Length < 3 || key[1] != ':' || key[2] != '\\') return "[]";
@@ -29,9 +31,10 @@ namespace ShellHost {
           if (!TrashRestore.ReadInfo(dir + "\\" + fd.cFileName, out original, out deleted, out size)) continue;
           string o = TrashRestore.Norm(original);
           if (o.Length <= prefix.Length || !o.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
-          uint attrs = Win.GetFileAttributesW(Listing.LongPath(dir + "\\$R" + fd.cFileName.Substring(2)));
+          string bin = dir + "\\$R" + fd.cFileName.Substring(2);
+          uint attrs = Win.GetFileAttributesW(Listing.LongPath(bin));
           if (attrs == Win.INVALID_ATTRIBUTES) continue; // its content is gone (restored, or the bin emptied part-way)
-          found.Add(new Item { Path = original, Deleted = deleted, Size = size, IsDir = (attrs & Win.FILE_ATTRIBUTE_DIRECTORY) != 0 });
+          found.Add(new Item { Path = original, Deleted = deleted, Size = size, IsDir = (attrs & Win.FILE_ATTRIBUTE_DIRECTORY) != 0, Bin = bin });
         } while (Win.FindNextFileW(h, out fd));
       } finally {
         Win.FindClose(h);
@@ -39,7 +42,7 @@ namespace ShellHost {
       found.Sort(delegate (Item a, Item b) { return b.Deleted.CompareTo(a.Deleted); });
       if (max > 0 && found.Count > max) found.RemoveRange(max, found.Count - max);
       return J.Arr(found.ConvertAll(delegate (Item i) {
-        return J.Obj("path", J.Q(i.Path), "deleted", J.N(Math.Floor(i.Deleted)), "size", J.N(i.Size), "isDir", J.B(i.IsDir));
+        return J.Obj("path", J.Q(i.Path), "deleted", J.N(Math.Floor(i.Deleted)), "size", J.N(i.Size), "isDir", J.B(i.IsDir), "bin", J.Q(i.Bin));
       }));
     }
   }

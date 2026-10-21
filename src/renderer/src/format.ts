@@ -66,9 +66,19 @@ export function formatDate(ms: number): string {
 /** Explorer's type names by @shared/rows typeKey (the extension Windows sees in the name, '' = none; FOLDER_TYPE),
  *  filled from each listing (`DirListing.types`). */
 const typeNames = new Map<string, string>()
+let typeNamesSeen = 0
 export function rememberTypeNames(types: Record<string, string> | undefined): void {
-  if (types) for (const [k, v] of Object.entries(types)) typeNames.set(k, v)
+  if (!types) return
+  for (const [k, v] of Object.entries(types)) {
+    if (typeNames.get(k) === v) continue
+    typeNames.set(k, v)
+    typeNamesSeen++
+  }
 }
+/** Whether Windows' name for `key` is known here (a page that asks for the ones it lacks: the recycle bin's) */
+export const typeNameKnown = (key: string): boolean => typeNames.has(key)
+/** How many names have been learnt: a row drawn before one came is drawn again (its signature has this) */
+export const typeNamesVersion = (): number => typeNamesSeen
 
 export function typeLabel(e: Entry): string {
   if (e.isDir && e.isLink) return t('リンク')
@@ -278,16 +288,37 @@ export function pathMapper(pairs: Array<{ from: string; to: string }>): PathMap 
   return (p) => {
     if (isPagePath(p) || !byFrom.size) return p
     const n = normalizePath(p)
-    const l = n.toLowerCase().replace(/\\+$/, '')
-    for (let at = l.length; at > 0; at = l.lastIndexOf('\\', at - 1)) {
-      const to = byFrom.get(l.slice(0, at))
-      if (to !== undefined) return at === l.length ? to : joinPath(to, n.slice(at + 1))
+    // the places counted in the path as it is, each folder lower-cased only to look it up: "İ" lower-cases to two
+    // characters, and places counted in the lower-cased path cut the rest of it one off ("…\Trip\MG_0001.jpg": R5)
+    const m = n.replace(/\\+$/, '')
+    for (let at = m.length; at > 0; at = m.lastIndexOf('\\', at - 1)) {
+      const to = byFrom.get(m.slice(0, at).toLowerCase())
+      if (to !== undefined) return at === m.length ? to : joinPath(to, n.slice(at + 1))
     }
     return p
   }
 }
 
 /** True when `child` is `parent` itself or somewhere below it. */
+/**
+ * The one of `tops` (paths as `pathKey` makes them) that `p` is or is inside, by walking up its folders; null when
+ * none. For many paths against many tops: `isInsideOf` against each top was paths × tops (4,000 labelled photos put
+ * back out of the bin took 2 s: R5).
+ */
+export function topAmong(p: string, tops: ReadonlySet<string>): string | null {
+  let q = pathKey(p)
+  while (q) {
+    if (tops.has(q)) return q
+    const i = q.lastIndexOf('\\', q.endsWith('\\') ? q.length - 2 : q.length - 1)
+    if (i < 0) return null
+    // the folder above: "c:\a" → "c:\" (a root keeps its backslash, as normalizePath leaves it), "c:\a\b" → "c:\a"
+    q = i === 2 && q[1] === ':' ? q.slice(0, 3) : q.slice(0, i)
+  }
+  return null
+}
+/** A path as topAmong compares it: normalizePath, lower case */
+export const pathKey = (p: string): string => normalizePath(p).toLowerCase()
+
 export function isInsideOf(child: string, parent: string): boolean {
   const c = normalizePath(child).toLowerCase()
   const p = normalizePath(parent).toLowerCase()

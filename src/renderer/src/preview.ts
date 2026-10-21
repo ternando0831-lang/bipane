@@ -159,6 +159,15 @@ export class Preview {
     if (this.keys.length) void api.thumb.cancel(this.keys.splice(0))
   }
 
+  /** what the empty stage says instead of 「ファイルを選ぶと…」 (the recycle bin page: there is nothing it shows) */
+  private emptyText: string | null = null
+  /** Nothing to show, and `text` says why — the stage drawn again when that changes. */
+  setEmptyText(text: string | null): void {
+    if (text === this.emptyText) return
+    this.emptyText = text
+    if (!this.current && this.visible) void this.show(null, true)
+  }
+
   async show(e: Entry | null, force = false): Promise<void> {
     const same = !!e && !!this.current && e.path === this.current.path && e.mtime === this.current.mtime && e.size === this.current.size
     if (!force && (same || (!e && !this.current))) return
@@ -193,7 +202,7 @@ export class Preview {
     if (metaH) setTimeout(() => this.releaseMeta(my), 800)
     if (!e) {
       this.head.append(el('div', 'pv-name muted', t('プレビュー')))
-      this.stage.append(el('div', 'pv-empty', t('ファイルを選ぶとここにプレビューが出ます')))
+      this.stage.append(el('div', 'pv-empty', this.emptyText ?? t('ファイルを選ぶとここにプレビューが出ます')))
       return
     }
     // a file that takes its time (a network share, a big document): said, rather than an empty stage for seconds
@@ -443,6 +452,16 @@ export class Preview {
     if (listed) {
       prev.src = listed
       prev.classList.add('pv-placeholder', 'instant')
+    } else {
+      // no thumbnail of it in the list (詳細): the picture before fades while this one decodes — it stood under the new
+      // name, as if it were this one (R5) — and Windows' cached one stands in when it has it (a few ms)
+      prev.classList.add('pv-stale')
+      void api.thumb.get({ key: ctx.key('ph'), path: e.path, px: 256, cacheOnly: true, urgent: true }).then((th) => {
+        if (!ctx.alive() || !th.url || !prev.isConnected || img.isConnected) return
+        prev.src = th.url
+        prev.classList.remove('pv-stale')
+        prev.classList.add('pv-placeholder', 'instant')
+      })
     }
     void img.decode().then(
       () => {

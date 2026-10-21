@@ -9,7 +9,7 @@ import { describeError, forgetDrives, runPowerShell } from './listing'
 import { releaseWatches } from './fsops'
 import * as host from './shellhost'
 import { exe as inspectExe } from './inspect'
-import { CMD, EXPLORER, isWinPath, POWERSHELL, shellMisreads, system32, WT } from './winpaths'
+import { CMD, EXPLORER, isWinPath, misreadName, POWERSHELL, system32, WT } from './winpaths'
 import { netCall } from './netguard'
 
 /** PowerShell single-quoted literal. PowerShell also treats the typographic quotes ‘ ’ ‚ ‛ as single quotes, so
@@ -133,7 +133,7 @@ export async function networkDrive(req: { action: 'map' | 'disconnectDialog' | '
 
 /** 画像を回転 / 画像を変換 (F4): the helper's WIC (no fallback: Node has no codecs) */
 export async function rotateImage(p: string, cw: boolean): Promise<{ how: 'tag' | 'pixels' }> {
-  if (!isWinPath(p) || shellMisreads(p)) throw new Error(t('名前が正しくありません'))
+  if (!isWinPath(p) || misreadName(p)) throw new Error(t('名前が正しくありません'))
   if (!host.available()) throw new Error(t('補助プロセスが動いていないため実行できません'))
   try {
     return await netCall(p, () => host.call<{ how: 'tag' | 'pixels' }>('imageRotate', { path: p, cw: cw === true }, 120_000), 120_000)
@@ -144,7 +144,7 @@ export async function rotateImage(p: string, cw: boolean): Promise<{ how: 'tag' 
 
 export async function convertImage(req: { path?: unknown; dest?: unknown; format?: unknown; max?: unknown; quality?: unknown }): Promise<{ w: number; h: number }> {
   const { path: p, dest } = req
-  if (!isWinPath(p) || !isWinPath(dest) || shellMisreads(dest)) throw new Error(t('名前が正しくありません'))
+  if (!isWinPath(p) || !isWinPath(dest) || misreadName(dest)) throw new Error(t('名前が正しくありません'))
   if (!host.available()) throw new Error(t('補助プロセスが動いていないため実行できません'))
   const format = req.format === 'png' ? 'png' : 'jpeg'
   const max = typeof req.max === 'number' && Number.isFinite(req.max) ? Math.max(0, Math.min(16384, Math.round(req.max))) : 0
