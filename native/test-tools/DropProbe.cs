@@ -12,6 +12,12 @@ using System.Windows.Forms;
 
 class DropProbe : Form {
   [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
   readonly string outPath;
 
   DropProbe(string outPath, string title, Rectangle at) {
@@ -33,6 +39,25 @@ class DropProbe : Form {
     var t = new Timer { Interval = 60000 };
     t.Tick += delegate { Close(); };
     t.Start();
+  }
+
+  // Started by a process in the background, the window was often not let to the foreground: shown just under the window
+  // in front, and without its topmost (2026-10-22, r5: the probe under the app's window, and the drop went to the app;
+  // 8 of 8 runs begun soon after the one before). SetWindowPos(HWND_TOPMOST) from here alone did not put it back (2 of
+  // 2). With this thread's input joined to the foreground window's for the moment, it was let in front and on top (8 of
+  // 8 such runs, and 10 of 10 after).
+  protected override void OnShown(EventArgs e) {
+    base.OnShown(e);
+    const uint NOSIZE = 0x1, NOMOVE = 0x2;
+    IntPtr fg = GetForegroundWindow();
+    uint me = GetCurrentThreadId(), them = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, IntPtr.Zero) : 0;
+    bool joined = them != 0 && them != me && AttachThreadInput(me, them, true);
+    try {
+      SetForegroundWindow(Handle);
+      SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, NOSIZE | NOMOVE);
+    } finally {
+      if (joined) AttachThreadInput(me, them, false);
+    }
   }
 
   static void Allow(object s, DragEventArgs e) {

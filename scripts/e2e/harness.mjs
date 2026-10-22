@@ -117,14 +117,19 @@ export async function launch({ name, state, port = 9333, exe = process.env.APP_E
     const r = ps('shot.ps1', ['-ProcessId', child.pid, '-Out', out, '-Title', title])
     return r === 'saved' ? out : null
   }
-  /** Real mouse input at page coordinates (see win\mouse.ps1) */
+  /** Real mouse input at page coordinates (see win\mouse.ps1): "ok", or why nothing was pressed ("COVERED …": another
+   *  app's window under the press or the drop; `dropPid`, the process whose window must be under the drop instead) */
   app.mouse = async (action, x, y, more = {}) => {
     const scale = await app.page.evaluate('window.devicePixelRatio')
     const a = ['-ProcessId', child.pid, '-Action', action, '-X', x, '-Y', y, '-Scale', scale, '-Title', MAIN_TITLE]
     if (more.toX !== undefined) a.push('-ToX', more.toX, '-ToY', more.toY)
     if (more.holdMs) a.push('-HoldMs', more.holdMs)
+    if (more.dropPid) a.push('-DropPid', more.dropPid)
     return ps('mouse.ps1', a)
   }
+  /** The window to the foreground, no input (see win\mouse.ps1 and EmWin.Front in win\win.cs): "ok", "ok from <the app
+   *  that was in front>" or "NOT_FRONT …" */
+  app.front = () => ps('mouse.ps1', ['-ProcessId', child.pid, '-Action', 'front', '-Title', MAIN_TITLE])
   /** Real key presses ("ctrl+shift+2") from Windows (see win\keys.ps1) */
   app.keys = (...combos) => ps('keys.ps1', ['-ProcessId', child.pid, '-Title', MAIN_TITLE, '-Combo', combos.join(',')])
   /** The middle of the first element matching `selector` (whose text holds `text`), scrolled into view; null if none */

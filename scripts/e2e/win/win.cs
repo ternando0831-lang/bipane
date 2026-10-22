@@ -20,6 +20,58 @@ public static class EmWin {
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int n);
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowEx(uint ex, string cls, string name, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
+  [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr h);
+
+  /**
+   * To the foreground; null when `h` is there, else what was refused. SetForegroundWindow from here alone was refused
+   * while the test window, started in the background, was under another app's window, and so was it with this thread's
+   * input joined to that window's (2026-10-22, r5). It was let from a window of this thread's own put in front first
+   * that way (a 1 x 1 window at x, y, gone again at once): 10 of 10 with another app's window in front; with a window
+   * of the checks' own in front (DropProbe), refused still (1 of 1).
+   */
+  /** The process of the foreground window (0 when none) */
+  public static uint ForegroundOwner() {
+    uint pid = 0;
+    IntPtr fg = GetForegroundWindow();
+    if (fg != IntPtr.Zero) GetWindowThreadProcessId(fg, out pid);
+    return pid;
+  }
+
+  public static string Front(IntPtr h, int x, int y) {
+    IntPtr fg = GetForegroundWindow();
+    if (fg == h) return null;
+    const uint WS_POPUP = 0x80000000, WS_VISIBLE = 0x10000000, WS_EX_TOOLWINDOW = 0x80;
+    IntPtr baton = CreateWindowEx(WS_EX_TOOLWINDOW, "STATIC", "", WS_POPUP | WS_VISIBLE, x, y, 1, 1, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    if (baton == IntPtr.Zero) return "no window of its own";
+    uint pid, them = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out pid) : 0, me = GetCurrentThreadId();
+    bool joined = them != 0 && them != me && AttachThreadInput(me, them, true);
+    try {
+      SetForegroundWindow(baton);
+    } finally {
+      if (joined) AttachThreadInput(me, them, false);
+    }
+    bool own = GetForegroundWindow() == baton;
+    bool set = SetForegroundWindow(h);
+    DestroyWindow(baton);
+    if (GetForegroundWindow() == h) return null;
+    return "refused (joined=" + joined + " own window in front=" + own + " set=" + set + ")";
+  }
+
+  /** The process of the top-level window under a screen point (physical pixels), 0 when none: real input lands there */
+  public static uint OwnerAt(int x, int y) {
+    var p = new POINT { X = x, Y = y };
+    IntPtr root = GetAncestor(WindowFromPoint(p), 2);
+    uint pid = 0;
+    if (root != IntPtr.Zero) GetWindowThreadProcessId(root, out pid);
+    return pid;
+  }
 
   /** The visible window of `pid` (or of its children: Electron's window belongs to the main process) titled with `title`. */
   public static IntPtr Find(uint pid, string title) {

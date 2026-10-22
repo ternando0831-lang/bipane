@@ -3,9 +3,10 @@
 // name taken offering "(2)", Ctrl+Z selecting what came back, and the drag out offering a move (the shell's own drag:
 // Electron's offered copy and link only).
 import { execFileSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { E2E_ROOT, REPO, freshFolder, restoreBinned, sleep, stateWith } from '../harness.mjs'
+import { E2E_ROOT, REPO, freshFolder, ps, restoreBinned, sleep, stateWith } from '../harness.mjs'
 
 export const title = 'navigation pane keys, up to home, conflicts per item, rename to "(2)", undo selects, drag out moves'
 
@@ -31,14 +32,35 @@ export const state = ({ src, dst }) => stateWith({ left: [src], right: [dst], pr
 const active = (sel) => `document.querySelector('.pane.active ${sel}')`
 const names = (pane) => `[...document.querySelectorAll('.pane[data-index="${pane}"] .row .name')].map((n) => n.textContent).sort().join(',')`
 
-/** The drop probe (native\test-tools\DropProbe.cs), built once into the checks' tools folder */
+/** The drop probe (native\test-tools\DropProbe.cs), built into the checks' tools folder once for each version of its
+ *  source: the folder is every checkout's, so the name says which (a probe built before a change was used after it) */
 function probeExe() {
-  const exe = path.join(E2E_ROOT, 'tools', 'DropProbe.exe')
+  const source = path.join(REPO, 'native', 'test-tools', 'DropProbe.cs')
+  const exe = path.join(E2E_ROOT, 'tools', `DropProbe-${createHash('sha256').update(readFileSync(source)).digest('hex').slice(0, 12)}.exe`)
   if (existsSync(exe)) return exe
   mkdirSync(path.dirname(exe), { recursive: true })
   const csc = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
-  execFileSync(csc, ['-nologo', '-target:winexe', '-platform:x64', `-out:${exe}`, path.join(REPO, 'native', 'test-tools', 'DropProbe.cs')])
+  execFileSync(csc, ['-nologo', '-target:winexe', '-platform:x64', `-out:${exe}`, source])
   return exe
+}
+
+/** Who is in front, and under the press and the drop of a real drag (screen pixels), said with the drag's result: a
+ *  drop that went elsewhere says why (win\zorder.ps1) */
+function windowsAt(app, probePid, points) {
+  try {
+    const at = points.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join(';')
+    const z = JSON.parse(ps('zorder.ps1', ['-Count', 3, '-At', at, '-Pids', [app.pid, probePid].filter(Boolean).join(',')]))
+    const who = (w) => (!w ? 'none' : w.pid === app.pid ? 'Bipane' : w.pid === probePid ? 'probe' : `${w.exe}:${w.title.slice(0, 24)}`)
+    const own = (pid, title) => z.mine.find((w) => w.pid === pid && w.title.includes(title))
+    const main = own(app.pid, 'Bipane')
+    const probe = probePid ? own(probePid, 'bipane-e2e-drop-probe') : null
+    const said = [`fg=${who(z.fg)}`, `press=${who(z.at[0]?.w)}`, `drop=${who(z.at[1]?.w)}`, `Bipane z=${main?.z ?? '-'}`]
+    if (probePid) said.push(probe ? `probe z=${probe.z}${probe.topmost ? ' topmost' : ' NOT topmost'}${probe.cloaked ? ' cloaked' : ''}` : 'probe: no window')
+    said.push(`top: ${z.top.map(who).join(', ')}`)
+    return said.join('; ')
+  } catch (err) {
+    return `zorder: ${String(err).slice(0, 120)}`
+  }
 }
 
 export default async function (app, check, { src, dst }) {
@@ -121,19 +143,24 @@ export default async function (app, check, { src, dst }) {
   const py = Math.round(win.y * win.s) + Math.round(160 * win.s)
   const said = path.join(app.dir, 'drop.txt')
   rmSync(said, { force: true })
+  // the window in front before the probe comes over it: the test window, started in the background, was often under
+  // another app's, and with the probe in front it could not be brought forward (EmWin.Front, win\win.cs)
+  const fronted = app.front()
   const probe = spawn(probeExe(), [said, 'bipane-e2e-drop-probe', px, py, pw, ph], { stdio: 'ignore' })
   await sleep(1500)
   const from = await app.centerOf('.pane[data-index="0"] .row', 'carry.txt')
   check('the item to drag is on show', !!from)
   if (from) {
     const to = { x: (px + pw / 2) / win.s - win.x, y: (py + ph / 2) / win.s - win.y }
-    const r = await app.mouse('drag', from.x, from.y, { toX: to.x, toY: to.y, holdMs: 500 })
+    const points = [from, to].map((p) => ({ x: (win.x + p.x) * win.s, y: (win.y + p.y) * win.s }))
+    const before = windowsAt(app, probe.pid, points)
+    const r = await app.mouse('drag', from.x, from.y, { toX: to.x, toY: to.y, holdMs: 500, dropPid: probe.pid })
     check('the drag ran', r === 'ok', r)
     const until = Date.now() + 8000
     while (!existsSync(said) && Date.now() < until) await sleep(200)
     const text = existsSync(said) ? readFileSync(said, 'utf8') : ''
     const allowed = Number(/allowed=(\d+)/.exec(text)?.[1] ?? -1)
-    check('dropped outside: the drag offers a move (the shell\'s drag, not Electron\'s copy and link)', allowed >= 0 && (allowed & 2) !== 0, `allowed=${allowed}`)
+    check('dropped outside: the drag offers a move (the shell\'s drag, not Electron\'s copy and link)', allowed >= 0 && (allowed & 2) !== 0, `allowed=${allowed}; front: ${fronted}; before: ${before}`)
     check('…the item it carried, and nothing gone from where it was (the probe copies nothing)', text.includes(path.join(src, 'carry.txt')) && existsSync(path.join(src, 'carry.txt')))
   }
   try {
@@ -148,10 +175,11 @@ export default async function (app, check, { src, dst }) {
   const bin = await app.centerOf('#sidebar .side-item', 'ごみ箱')
   check('the item and the navigation pane\'s ごみ箱 are on show', !!carry && !!bin)
   if (carry && bin) {
+    const before = windowsAt(app, 0, [carry, bin].map((p) => ({ x: (win.x + p.x) * win.s, y: (win.y + p.y) * win.s })))
     const r = await app.mouse('drag', carry.x, carry.y, { toX: bin.x, toY: bin.y, holdMs: 300 })
     check('the drag to ごみ箱 ran', r === 'ok', r)
     const binned = await app.waitFor(`!${names(0)}.split(',').includes('carry.txt')`, 8000)
-    check('dropped on ごみ箱: the file went to the recycle bin', !!binned && !existsSync(path.join(src, 'carry.txt')))
+    check('dropped on ごみ箱: the file went to the recycle bin', !!binned && !existsSync(path.join(src, 'carry.txt')), `before: ${before}`)
     const listed = await app.evaluate(`window.explore.fs.trashList(${JSON.stringify(src)}, 50).then((l) => l.some((i) => i.path.endsWith('carry.txt')))`)
     check('…and is in it', !!listed)
   }
