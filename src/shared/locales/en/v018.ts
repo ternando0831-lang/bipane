@@ -4,6 +4,15 @@ import type { Phrase } from '../../i18n'
 import { plural } from '../../plural'
 
 export const v018: Record<string, Phrase> = {
+  // ---- what's new in 0.18.0 ----
+  'ごみ箱のページでもドラッグで範囲を選べます。大アイコンなどの表示では、絵や名前の外から押してドラッグすると範囲選択になります':
+    'You can select a range by dragging on the Recycle Bin page too. In the icon views, a drag that starts beside a picture or a name selects a range',
+  'フォルダーの上で Space を押すと選択になり、クイックルックはファイルだけを順に見せます': 'Space on a folder selects it; Quick Look goes through files only',
+  'まとめて名前を変更で名前だけを打つと、エクスプローラーと同じく「名前 (1)」「名前 (2)」…と番号が付きます':
+    'Batch rename numbers a name typed over the pattern as File Explorer does: “Name (1)”, “Name (2)”…',
+  '範囲選択が一覧の終わりで止まるようにし、ペインを切り替えたときや検索欄・メニューの後のキーボードの行き先など、使い心地の細かな所を約 50 か所直しました':
+    'A range selection stops at the end of the list, and about 50 rough edges are fixed, such as where the keyboard goes when you switch panes or leave the search box or a menu',
+
   // ---- an operation under way, stopped from the keyboard ----
   '実行中の操作を中止': 'Stop the operation under way',
   '中止できる操作はありません': 'Nothing under way to stop',
