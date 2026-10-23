@@ -6,7 +6,7 @@ import { baseName, HOME_PATH, isInsideOf, isPagePath, isSamePath, joinPath, pare
 import { iconEl } from './icons'
 import { G } from './glyphs'
 import { showMenu, type MenuItem } from './menu'
-import { dropEffectFor } from './pane'
+import { binDropEffect, dropEffectFor } from './pane'
 import { confirm, infoToast, prompt } from './dialog'
 import { driveMenu, probeEject } from './eject'
 import { settings } from './state'
@@ -415,7 +415,7 @@ export class Sidebar {
       row.addEventListener('dragover', (e) => {
         if (!e.dataTransfer?.types.includes('Files')) return
         e.preventDefault()
-        e.dataTransfer.dropEffect = 'move'
+        e.dataTransfer.dropEffect = binDropEffect(e)
         row.classList.add('drop-target')
       })
       row.addEventListener('dragleave', (e) => {

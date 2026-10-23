@@ -51,9 +51,11 @@ export default async function (app, check) {
   const viewer = targets.find((x) => /pdf|chrome-extension/i.test(x.url) && x.type !== 'page')
   check('the PDF viewer is running (a target of its own)', !!viewer, targets.map((x) => `${x.type}:${x.url.slice(0, 60)}`).join(' | '))
   // B2: the page is drawn — the viewer's frame is not the plain gray of an empty one. Measured on the window: some
-  // pixels in the preview are the page's white
+  // pixels in the preview are the page's white. (The window to the front first: a window started from the runner may
+  // come up under the one in front, and the screen there is that window's — 2026-10-23, Claude's window was measured)
+  const front = app.front()
   const out = app.screenshot('pdf-window.png')
   const white = out ? ps('white-share.ps1', ['-File', out, '-Left', '0.78', '-Top', '0.15', '-Right', '0.98', '-Bottom', '0.8']) : '0'
-  check('B2: the PDF page is drawn (white in the preview)', Number(white) > 0.02, `white share ${white}`)
+  check('B2: the PDF page is drawn (white in the preview)', Number(white) > 0.02, `white share ${white}; front: ${front}`)
   await app.capture('pdf-page.png')
 }

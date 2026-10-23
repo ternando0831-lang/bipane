@@ -184,10 +184,9 @@ export class CommandBar {
         ]
       })
     )
-    // buttons are not focus stops: keyboard focus stays in the file list
-    root.addEventListener('mousedown', (e) => {
-      if ((e.target as HTMLElement).closest('button')) e.preventDefault()
-    })
+    // buttons are not focus stops: keyboard focus stays in the file list — nor is the bar itself (a press between two
+    // buttons put the keyboard on <body>)
+    root.addEventListener('mousedown', (e) => e.preventDefault())
     // (a frame later: fitting changes the bar's own width, which would otherwise report back in the same frame)
     new ResizeObserver(() => requestAnimationFrame(() => this.fit())).observe(root)
     window.addEventListener('resize', () => this.fit())
@@ -317,10 +316,13 @@ export class CommandBar {
       const b = this.btns.get(id)
       if (b) b.disabled = !on
     }
-    set('new', !home && !ro)
+    // (a list of results — search, フラット表示, a label's — has no folder of its own to make or paste into: off, as
+    // Explorer's are in search results; on, they were pressed and refused)
+    const found = !home && !!pane.tab.search
+    set('new', !home && !ro && !found)
     set('cut', sel > 0 && !ro)
     set('copy', sel > 0)
-    set('paste', !home && !ro && canPaste()) // (on only with something to paste, as in Explorer)
+    set('paste', !home && !ro && !found && canPaste()) // (on only with something to paste, as in Explorer)
     set('rename', sel > 0 && !ro)
     // (the recycle bin page: 削除 is out of the bin for good, for the items selected there)
     set('delete', bin ? pane.trash.pickedCount > 0 : sel > 0 && !ro)

@@ -249,8 +249,11 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
     sel = 0
     render(true)
   })
+  // (the press's own focusing held back, as クイックルック's: the backdrop goes, and the keyboard went to <body>)
   overlay.addEventListener('mousedown', (e) => {
-    if (e.target === overlay) close()
+    if (e.target !== overlay) return
+    e.preventDefault()
+    close()
   })
   document.addEventListener('keydown', onKey, true)
   document.body.append(overlay)

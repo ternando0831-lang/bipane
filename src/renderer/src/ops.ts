@@ -398,11 +398,17 @@ export async function unzipInto(zip: string, destDir: string): Promise<{ folder:
 /** Move to the recycle bin without asking (undo of a copy / creation: the bin keeps it recoverable). */
 export async function trashSilently(paths: string[]): Promise<boolean> {
   if (!paths.length) return true
+  // (a long one says so, as a delete does: undoing a big copy showed nothing until it was through, and the next Ctrl+Z
+  // only said the step before was still on its way)
+  const done = whileDeleting(deleteLabel(paths, false))
   try {
     return await api.fs.trash(paths) // false: cancelled in Windows' own confirmation, nothing to report
   } catch (e) {
+    done()
     await alert(t('削除できませんでした'), (e as Error).message)
     return false
+  } finally {
+    done()
   }
 }
 

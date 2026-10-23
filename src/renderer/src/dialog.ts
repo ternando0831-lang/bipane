@@ -535,6 +535,17 @@ function formatDuration(sec: number): string {
 }
 
 /** Non-modal progress toast bound to an operation id. */
+/** the 中止 of the operations under way, the newest last: the palette's 実行中の操作を中止 reaches them from the keyboard
+ *  (the button lives in a toast that never takes the keyboard) */
+const running: Array<() => void> = []
+/** Stop the operation started last that can be stopped; false when none is under way. */
+export function cancelNewest(): boolean {
+  const cancel = running.pop()
+  cancel?.()
+  return !!cancel
+}
+export const anyRunning = (): boolean => running.length > 0
+
 export class ProgressToast {
   private root = el('div', 'toast acrylic')
   private bar = el('div', 'toast-bar')
@@ -542,6 +553,8 @@ export class ProgressToast {
   private sub = el('div', 'toast-sub')
   /** set while the toast waits to be shown (`delayMs`) */
   private waiting: number | null = null
+  /** its 中止, while the operation is under way */
+  private cancel: (() => void) | null = null
   /** `onCancel` null: no 中止 (the recycle bin's own operation cannot be stopped from outside). `delayMs`: shown only
    *  once it has run that long — a small copy flashed a toast for a moment before the 元に戻す one took its place */
   constructor(title: string, onCancel: (() => void) | null, delayMs = 0) {
@@ -551,6 +564,8 @@ export class ProgressToast {
       const x = el('button', 'toast-cancel', t('中止'))
       x.addEventListener('click', onCancel)
       head.append(x)
+      this.cancel = onCancel
+      running.push(onCancel)
     }
     const track = el('div', 'toast-track')
     track.append(this.bar)
@@ -614,11 +629,19 @@ export class ProgressToast {
   dismiss(): void {
     if (this.waiting !== null) clearTimeout(this.waiting)
     this.waiting = null
+    this.ended()
     this.root.remove()
+  }
+  /** no longer under way: nothing left to stop */
+  private ended(): void {
+    const at = this.cancel ? running.indexOf(this.cancel) : -1
+    if (at >= 0) running.splice(at, 1)
+    this.cancel = null
   }
   /** `quiet`: a plain success that something else tells (the 元に戻す toast) — not shown at all if it was still
    *  waiting to be */
   finish(message: string, isError = false, quiet = false): void {
+    this.ended()
     if (this.waiting !== null) {
       if (quiet && !isError) return this.dismiss()
       clearTimeout(this.waiting)

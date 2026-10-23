@@ -5,7 +5,7 @@ import { api } from './api'
 import { baseName, isPagePath, HOME_PATH, parentOf, TRASH_PATH } from './format'
 import { G } from './glyphs'
 import { iconEl } from './icons'
-import { alert } from './dialog'
+import { alert, anyRunning, cancelNewest } from './dialog'
 import type { PaneView } from './pane'
 import { openPalette, otherLanguage, otherWords, type PaletteItem, type PaletteSource } from './palette'
 import { forgetVisit, frequentFolders, visitScore } from './frecency'
@@ -102,6 +102,13 @@ export function commandList(c: CommandContext): Cmd[] {
   const folder = (): boolean => need(!a().isPage, () => t('フォルダーを開いているときに使えます'))
   const sel = (): boolean => folder() && need(a().selectedPaths.length > 0, () => t('項目を選んでいるときに使えます'))
   const cursor = (): boolean => folder() && need(!!a().cursorEntry, () => t('項目を選んでいるときに使えます'))
+  /** …a file (クイックルック shows no folder; a folder has no hash) */
+  const fileCursor = (): boolean => cursor() && need(!a().cursorEntry?.isDir, () => t('ファイルを選んでいるときに使えます'))
+  /** the recycle bin page: the selection's commands act on its items there, as its keys and the command bar's do (they
+   *  were dimmed with 「フォルダーを開いているときに使えます」) */
+  const bin = (): boolean => a().isTrash
+  const binPicked = (): boolean => need(a().trash.pickedCount > 0, () => t('項目を選んでいるときに使えます'))
+  const onBin = (): boolean => need(bin(), () => t('ごみ箱を開いているときに使えます'))
   const dual = (): boolean => need(c.dual(), () => t('2 画面のときに使えます'))
   const comparing = (): boolean => need(c.compareOn(), () => t('左右のフォルダーを比較しているときに使えます'))
   const parked = (): boolean => need(settings.tray.length > 0, () => t('仮置きが空です'))
@@ -111,19 +118,22 @@ export function commandList(c: CommandContext): Cmd[] {
     (): boolean =>
       cond() && need(!a().inArchive, () => t('書庫の中では使えません（読み取り専用）'))
   const list: Cmd[] = [
-    { id: 'quicklook', key: 'クイックルック', icon: G.preview, shortcut: 'Space', feature: 'quickLook', when: cursor, run: () => c.quickLook() },
+    { id: 'quicklook', key: 'クイックルック', icon: G.preview, shortcut: 'Space', feature: 'quickLook', when: fileCursor, run: () => c.quickLook() },
     { id: 'newFolder', key: '新しいフォルダー', icon: G.newFolder, shortcut: 'Ctrl+Shift+N', when: writable(folder), run: () => void a().createFolder() },
     { id: 'newFile', key: '新しいテキスト ドキュメント', icon: G.newFile, when: writable(folder), run: () => void a().createFile() },
     { id: 'rename', key: '名前の変更', icon: G.rename, shortcut: 'F2', when: writable(sel), run: () => void a().rename() },
-    { id: 'delete', key: '削除', icon: G.delete, shortcut: 'Delete', when: writable(sel), run: () => void a().deleteSelected(false) },
-    { id: 'deletePermanent', key: '完全に削除', icon: G.delete, shortcut: 'Shift+Delete', when: writable(sel), run: () => void a().deleteSelected(true) },
+    { id: 'delete', key: '削除', icon: G.delete, shortcut: 'Delete', when: () => (bin() ? binPicked() : writable(sel)()), run: () => void a().deleteSelected(false) },
+    { id: 'deletePermanent', key: '完全に削除', icon: G.delete, shortcut: 'Shift+Delete', when: () => (bin() ? binPicked() : writable(sel)()), run: () => void a().deleteSelected(true) },
     { id: 'cut', key: '切り取り', icon: G.cut, shortcut: 'Ctrl+X', when: writable(sel), run: () => void a().copySelection(true) },
     { id: 'copy', key: 'コピー', icon: G.copy, shortcut: 'Ctrl+C', when: sel, run: () => void a().copySelection(false) },
     { id: 'paste', key: '貼り付け', icon: G.paste, shortcut: 'Ctrl+V', when: writable(folder), run: () => void a().paste() },
     { id: 'copyPath', key: 'パスのコピー', icon: G.link, shortcut: 'Ctrl+Shift+C', when: folder, run: () => a().copyPaths(a().selectedPaths.join('\r\n') || a().tab.path) },
-    { id: 'selectAll', key: 'すべて選択', icon: G.selectAll, shortcut: 'Ctrl+A', when: folder, run: () => a().selectAll() },
-    { id: 'invert', key: '選択の切り替え', icon: G.invert, shortcut: 'Ctrl+I', when: folder, run: () => a().invertSelection() },
-    { id: 'deselect', key: '選択の解除', icon: G.clear, shortcut: 'Ctrl+Shift+A', when: sel, run: () => a().deselectAll() },
+    { id: 'selectAll', key: 'すべて選択', icon: G.selectAll, shortcut: 'Ctrl+A', when: () => bin() || folder(), run: () => a().selectAll() },
+    { id: 'invert', key: '選択の切り替え', icon: G.invert, shortcut: 'Ctrl+I', when: () => bin() || folder(), run: () => a().invertSelection() },
+    { id: 'deselect', key: '選択の解除', icon: G.clear, shortcut: 'Ctrl+Shift+A', when: () => (bin() ? binPicked() : sel()), run: () => a().deselectAll() },
+    // the recycle bin page's own (the command bar's two): what is selected — or with nothing selected, all of it (asked)
+    { id: 'binRestore', key: '元の場所に戻す', icon: G.binRestore, when: () => onBin() && need(a().trash.count > 0, () => t('ごみ箱は空です')), run: () => void a().trash.restoreSelected() },
+    { id: 'binEmpty', key: 'ごみ箱を空にする', icon: G.binEmpty, when: () => onBin() && need(a().trash.canEmpty, () => t('ごみ箱は空です')), run: () => void a().trash.empty() },
     // 0.14: F3, F2, E5
     { id: 'selectPattern', key: 'パターンで選択…', icon: G.pattern, when: folder, run: () => void a().selectByPattern() },
     { id: 'newFolderSel', key: '選択した項目を新しいフォルダーにまとめる', icon: G.newFolder, when: writable(sel), run: () => void a().newFolderWithSelection() },
@@ -135,6 +145,9 @@ export function commandList(c: CommandContext): Cmd[] {
     { id: 'dupes', key: '中身が同じファイルを探す…', icon: G.twins, when: writable(folder), run: () => void findDuplicates(a()) },
     { id: 'mapDrive', key: 'ネットワーク ドライブの割り当て…', icon: G.drive, run: () => void networkDriveDialog('map') },
     { id: 'disconnectDrive', key: 'ネットワーク ドライブの切断…', icon: G.drive, run: () => void networkDriveDialog('disconnectDialog') },
+    // (a copy or a move under way, stopped from the keyboard: its 中止 is in a toast that never takes the keyboard — the
+    // one started last; a key of one's own can be given to it in 設定 → ショートカット)
+    { id: 'cancelOp', key: '実行中の操作を中止', icon: G.clear, when: () => need(anyRunning(), () => t('中止できる操作はありません')), run: () => void cancelNewest() },
     { id: 'undo', key: '元に戻す', icon: G.undo, shortcut: 'Ctrl+Z', run: () => c.undo() },
     { id: 'redo', key: 'やり直す', icon: G.redo, shortcut: 'Ctrl+Y', run: () => c.redo() },
     { id: 'history', key: '操作の履歴', icon: G.history, shortcut: 'Ctrl+Shift+H', feature: 'history', run: () => c.openHistory('steps') },
@@ -170,7 +183,7 @@ export function commandList(c: CommandContext): Cmd[] {
     },
     { id: 'size', key: 'フォルダーのサイズを計算', icon: G.size, shortcut: 'Alt+S', when: writable(() => sel() && need(a().selectedEntries.some((e) => e.isDir), () => t('フォルダーを選んでいるときに使えます'))), run: () => a().computeSelectedSizes() },
     { id: 'properties', key: 'プロパティ', icon: G.properties, shortcut: 'Alt+Enter', when: writable(folder), run: () => a().showProperties() },
-    { id: 'hash', key: 'ハッシュ (SHA-256) を計算', icon: G.hash, when: writable(() => cursor() && need(!a().cursorEntry!.isDir, () => t('ファイルを選んでいるときに使えます'))), run: () => void a().computeHash() },
+    { id: 'hash', key: 'ハッシュ (SHA-256) を計算', icon: G.hash, when: writable(fileCursor), run: () => void a().computeHash() },
     { id: 'terminal', key: 'ターミナルで開く', icon: G.terminal, shortcut: 'Ctrl+`', when: writable(folder), run: () => void api.shell.openTerminal(a().tab.path) },
     { id: 'vscode', key: 'VS Code で開く', icon: G.code, when: writable(() => folder() && !!apps.code), run: () => openInCode(a().selectedPaths.length === 1 ? a().selectedPaths[0] : a().tab.path) },
     { id: 'share', key: '共有', icon: G.share, when: writable(() => sel() && need(a().selectedEntries.every((e) => !e.isDir), () => t('ファイルだけを選んでいるときに使えます'))), run: () => shareFiles(a().selectedPaths) },

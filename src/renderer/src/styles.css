@@ -1903,6 +1903,10 @@ html.bg-window #preview {
 .row.selected .col-size.dim {
   color: var(--ink-4);
 }
+/* a folder's total from before something in it changed (its tooltip says so; Alt+S counts again) */
+.row .col-size.stale {
+  font-style: italic;
+}
 /* in-place rename (F2) */
 .row.editing .name {
   display: none;
@@ -2014,6 +2018,11 @@ html.bg-window #preview {
 }
 .tile-sub {
   color: var(--ink-3);
+}
+/* the picture is swapped when Windows' thumbnail (or a folder's picture) arrives: presses land on its frame, which stays
+   — a double-click whose second press came as the picture arrived lost its click and opened nothing (found 2026-10-23) */
+.thumb > img {
+  pointer-events: none;
 }
 .thumb {
   position: relative; /* (the marks on its corners) */
@@ -2430,6 +2439,11 @@ html.has-bg .hlast {
 }
 .pane:not(.active) .hcard.selected {
   background: var(--row-sel-inactive);
+}
+/* files held over a folder's or a drive's card: they go into it, as onto the same place in the navigation pane */
+.hcard.drop-target {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .hcard:focus-visible,
 .hcard:focus {
@@ -4708,7 +4722,8 @@ html.bg-window #preview .pv-sheet th {
   .row.drop-target,
   .tab.drop-target,
   .crumb.drop-target,
-  .side-item.drop-target {
+  .side-item.drop-target,
+  .hcard.drop-target {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }

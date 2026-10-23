@@ -5,7 +5,10 @@ import { driveMenu } from './eject'
 import { existsCached } from './exists'
 import { baseName, formatDate, formatSize, isHomePath, parentOf, stubEntry } from './format'
 import { infoToast } from './dialog'
+import { fold } from '@shared/textmatch'
+import { isHeld } from './held'
 import { iconEl } from './icons'
+import { dropEffectFor } from './pane'
 import { showMenu, type MenuItem } from './menu'
 import { ICON_CLOCK, ICON_DRIVE, ICON_STAR, icon, PLACE_ICONS, type NavWhere } from './sidebar'
 import { pinLabel, settings, shownRecent } from './state'
@@ -27,10 +30,12 @@ export interface HomeHost {
   /** 前回のタブ: what the last session had open (this start was on the home page), until it is reopened */
   lastSession?(): { tabs: number; names: string[] } | null
   reopenLast?(): void
-  /** the card picked (a click, the keys): what the preview shows, as for an item of the list */
-  picked?(path: string, isDir: boolean): void
+  /** the card picked (a click, the keys): what the preview shows, as for an item of the list; null: none any more */
+  picked?(path: string | null, isDir: boolean): void
   /** Space: クイックルック on the card picked */
   quickLook?(): void
+  /** files dropped on a folder's or a drive's card: into it (Ctrl a copy, Shift a move, else as Explorer chooses) */
+  drop?(paths: string[], dest: string, force: 'copy' | 'move' | null): void
 }
 
 /** パスのコピー from a card, as from the list */
@@ -53,9 +58,23 @@ export class HomeView {
   readonly root = el('div', 'home')
   private seq = 0
 
+  /** 名前ジャンプ: what was typed, and when */
+  private typed = ''
+  private typedAt = 0
+
   constructor(private host: HomeHost) {
     this.root.tabIndex = 0
     this.root.addEventListener('keydown', (e) => this.onKey(e))
+    // a press on the page's empty part lets go of the card picked, as a folder's list and Explorer's home do: it stayed
+    // marked and in the preview, while Space and Enter acted on nothing
+    this.root.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || (e.target as HTMLElement).closest('.hcard, button, a, input')) return
+      const had = this.root.querySelectorAll<HTMLElement>('.hcard.selected')
+      if (!had.length) return
+      for (const x of had) x.classList.remove('selected')
+      this.lastPath = null
+      this.host.picked?.(null, false)
+    })
   }
 
   /** The keyboard to the card it was on last (Tab back from the other pane, 1 画面 / 2 画面): it went to the first one. */
@@ -80,7 +99,43 @@ export class HomeView {
       e.preventDefault()
       cards[Math.max(0, Math.min(cards.length - 1, i))].focus()
     }
+    // Alt+Enter: the card's properties, as its menu has them and as on an item of the list (it did nothing)
+    if (e.altKey && !e.ctrlKey && e.key === 'Enter' && cur >= 0) {
+      e.preventDefault()
+      const path = cards[cur].dataset['path']
+      if (path && !isHomePath(path)) void api.shell.properties([path])
+      return
+    }
     if (e.altKey) return
+    // PageUp / PageDown: a pageful of cards on (they scrolled the page and left the card picked out of sight)
+    if (e.key === 'PageDown' || e.key === 'PageUp') {
+      e.preventDefault()
+      if (cur < 0) return go(0)
+      const rows = Math.max(1, Math.floor(this.root.clientHeight / Math.max(1, cards[cur].offsetHeight)) - 1)
+      let at = cur
+      for (let k = 0; k < rows; k++) {
+        const next = vertical(cards, at, e.key === 'PageDown' ? 1 : -1)
+        if (next < 0) break
+        at = next
+      }
+      return go(at)
+    }
+    // 名前ジャンプ, as in the list: letters go to the next card whose name starts so (they did nothing)
+    const typing = performance.now() - this.typedAt < settings.tuning.typeAheadMs && this.typed !== ''
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && (e.key !== ' ' || typing)) {
+      e.preventDefault()
+      const ch = e.key
+      this.typed = typing ? this.typed + ch : ch
+      this.typedAt = performance.now()
+      const again = this.typed.length > 1 && [...this.typed].every((c) => c === ch)
+      const want = fold(again ? ch : this.typed)
+      const from = this.typed.length === 1 || again ? cur + 1 : Math.max(0, cur)
+      for (let n = 0; n < cards.length; n++) {
+        const i = (from + n) % cards.length
+        if (fold(cards[i].querySelector('.hcard-name')?.textContent ?? '').startsWith(want)) return go(i)
+      }
+      return
+    }
     if (e.key === 'ArrowRight') return go(cur + 1)
     if (e.key === 'ArrowLeft') return go(cur - 1)
     // ↑ ↓: the card above / below in the grid, as in the list's icons and Explorer's home (↓ went to the card on the
@@ -94,10 +149,10 @@ export class HomeView {
     }
     if (e.key === 'Home') return go(0)
     if (e.key === 'End') return go(cards.length - 1)
-    // Space: クイックルック, as on an item of the list (it scrolled the page)
+    // Space: クイックルック, as on an item of the list (it scrolled the page) — once for a key held down, as there
     if (e.key === ' ' && !e.ctrlKey) {
       e.preventDefault()
-      if (cur >= 0 && !e.repeat) this.host.quickLook?.()
+      if (cur >= 0 && !isHeld(e)) this.host.quickLook?.()
       return
     }
     if (e.key === 'Enter' && cur >= 0) {
@@ -151,7 +206,8 @@ export class HomeView {
     c.addEventListener('dblclick', (e) => {
       if (!settings.singleClick) open(e.ctrlKey ? 'bgtab' : 'active')
     })
-    c.addEventListener('auxclick', (e) => e.button === 1 && open('bgtab'))
+    // (a folder's: a new tab behind. A file's does nothing, as in the list — it started the file)
+    c.addEventListener('auxclick', (e) => e.button === 1 && opts.isDir && open('bgtab'))
     c.addEventListener('contextmenu', (e) => {
       e.preventDefault()
       const items: MenuItem[] = opts.isDir
@@ -175,6 +231,25 @@ export class HomeView {
       items.push({ separator: true }, { label: t('プロパティ'), action: () => void api.shell.properties([opts.path]) })
       showMenu(e.clientX, e.clientY, items)
     })
+    // files dropped on a folder's or a drive's card go into it, as onto the same place in the navigation pane (the page
+    // refused them)
+    if (opts.isDir && !isHomePath(opts.path) && this.host.drop) {
+      c.addEventListener('dragover', (e) => {
+        if (!e.dataTransfer?.types.includes('Files')) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = dropEffectFor(e)
+        c.classList.add('drop-target')
+      })
+      c.addEventListener('dragleave', (e) => {
+        if (!c.contains(e.relatedTarget as Node)) c.classList.remove('drop-target')
+      })
+      c.addEventListener('drop', (e) => {
+        e.preventDefault()
+        c.classList.remove('drop-target')
+        const paths = api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? []))
+        if (paths.length) this.host.drop?.(paths, opts.path, e.ctrlKey ? 'copy' : e.shiftKey ? 'move' : null)
+      })
+    }
     void existsCached(opts.path).then((ok) => c.classList.toggle('missing', !ok))
     return c
   }

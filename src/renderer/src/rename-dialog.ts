@@ -4,7 +4,7 @@ import { modal } from './dialog'
 import { validateName } from './format'
 import { settings } from './state'
 import { photoGroups } from './companions'
-import { expandSeqPattern, usesDate } from './renamepattern'
+import { expandSeqPattern, numberAlike, usesDate, usesNumber } from './renamepattern'
 import { setPressed } from './aria'
 
 export interface RenameOptions {
@@ -139,6 +139,17 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opt
         }
         // one pass, values as they are: a name holding "$&" or "{n}" stays as written
         seqBase.set(e, expandSeqPattern(pattern, { base: splitExt(e).base, num, date }))
+      }
+      // the same name for several (no {n}: a name typed over the pattern, as in Explorer): numbered as Explorer numbers
+      // them, 「旅行 (1)」「旅行 (2)」… — those that would collide (the folder, the name with its extension); a picture's
+      // raw file and sidecars take its number with its name
+      if (!usesNumber(pattern)) {
+        const mains = [...seqBase.keys()]
+        const named = numberAlike(
+          mains.map((e) => seqBase.get(e)!),
+          (i) => (mains[i].path.slice(0, mains[i].path.length - mains[i].name.length) + seqBase.get(mains[i])! + splitExt(mains[i]).ext).toLowerCase()
+        )
+        mains.forEach((e, i) => seqBase.set(e, named[i]))
       }
     }
     // every item's final name first: an item that keeps its name still occupies it, and names may rotate (a ↔ b)

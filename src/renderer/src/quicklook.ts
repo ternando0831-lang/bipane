@@ -8,7 +8,6 @@ import { closeMenu } from './menu'
 import { confirmsTrash, feature, settings } from './state'
 import { LABEL_COLORS, LABEL_NAME, labelOf, type LabelColor } from './labels'
 import { companionKinds, photoGroups, withoutCompanions, type PhotoGroups } from './companions'
-import { readOnlyNotice } from './archives'
 import { infoToast } from './dialog'
 import { G } from './glyphs'
 import { isHeld } from './held'
@@ -16,8 +15,8 @@ import { withKey } from './keys'
 import { tune } from './tune'
 
 /**
- * クイックルック: Space shows the item under the cursor full-window; the arrow keys walk the list (the pane's cursor
- * moves along, so closing leaves you where you looked), Enter opens it, Space / Esc close. It is the preview pane's
+ * クイックルック: Space shows the file under the cursor full-window; the arrow keys walk the list's files (the pane's
+ * cursor moves along, so closing leaves you where you looked), Enter opens it, Space / Esc close. It is the preview pane's
  * renderer on a bigger stage, so every type it shows (images, video, audio, PDF, text, Markdown, Windows' thumbnail)
  * and every rule it keeps (online-only cloud files are not downloaded without asking) apply here too.
  *
@@ -44,6 +43,9 @@ export interface QuickLookHost {
   closed(): void
   /** the pane can be written to (an archive shown as a folder cannot: nothing to delete or label there) */
   writable(): boolean
+  /** Delete or a label pressed where nothing can be written: why, said (inside an archive) — nothing said without it
+   *  (the home page's card: its buttons are not there either; it said the archive's words) */
+  readOnly?(): void
   /** ask before deleting, as the list does; `companions`: how many go along with the item on show */
   confirmRemove(e: Entry, companions: number, permanent: boolean, noBin?: boolean): Promise<boolean>
   /** delete (asked already) with its undo; false when nothing went. `noBin`: on a drive with no recycle bin (for good) */
@@ -114,8 +116,9 @@ export class QuickLook {
   private busy = false
   /** the item being deleted from here (lower-cased path): sync() does not close the viewer when it leaves the list */
   private removing: string | null = null
-  /** the last item deleted here: Ctrl+Z shows it again when it comes back */
-  private lastRemoved: string | null = null
+  /** the items deleted here, the last one last: Ctrl+Z shows each again as it comes back (with one remembered, two
+   *  deletes undone brought the first back unseen while the list's cursor jumped to it) */
+  private removed: string[] = []
   /** 写真の選別 as buttons: the seven カラーラベル (pressed: the item's own) and ごみ箱へ */
   private cull = el('div', 'ql-cull')
   private dots: HTMLButtonElement[] = []
@@ -188,9 +191,13 @@ export class QuickLook {
     this.overlay.tabIndex = -1
     this.overlay.setAttribute('role', 'dialog')
     this.overlay.setAttribute('aria-modal', 'true')
-    // a click on the dimmed backdrop closes it; clicks inside the box are for the content (video controls, links)
+    // a click on the dimmed backdrop closes it; clicks inside the box are for the content (video controls, links). The
+    // press's own focusing is held back: the backdrop it was on has gone by then, and Chromium put the keyboard on <body>
+    // after closed() gave it to the list — ↑↓ did nothing until a click (found 2026-10-23)
     this.overlay.addEventListener('mousedown', (e) => {
-      if (e.target === this.overlay) this.close()
+      if (e.target !== this.overlay) return
+      e.preventDefault()
+      this.close()
     })
     this.overlay.addEventListener('keydown', (e) => this.onKey(e))
     // 等倍: a click on the picture, a drag to pan it
@@ -271,7 +278,7 @@ export class QuickLook {
     this.toldNoLabels = false
     this.busy = false
     this.removing = null
-    this.lastRemoved = null
+    this.removed = []
     closeMenu() // a menu left open would take the arrows meant for this viewer
     document.body.append(this.overlay)
     // the viewer has its own entrance (no sliding width inside it); what it shows is this item, not last time's
@@ -333,7 +340,7 @@ export class QuickLook {
     const k = items.findIndex((x) => lower(x.path) === lower(e.path))
     if (k < 0) return -1
     const dir = d < 0 ? -1 : 1
-    for (let j = k + dir; j >= 0 && j < items.length; j += dir) if (!g.primaryOf.has(lower(items[j].path))) return list.indexOf(items[j])
+    for (let j = k + dir; j >= 0 && j < items.length; j += dir) if (!items[j].isDir && !g.primaryOf.has(lower(items[j].path))) return list.indexOf(items[j])
     return -1
   }
 
@@ -344,14 +351,15 @@ export class QuickLook {
     return list[this.index + 1] ?? list[this.index - 1] ?? null
   }
 
-  /** The stops: the pane's items, without the companions when pictures are grouped. */
+  /** The stops: the pane's files, without the companions when pictures are grouped. Not its folders: Space on one
+   *  selects it, and ← → go past them (the user: 「フォルダを選択時にスペースを押してもプレビューされないように」) */
   private list(): Entry[] {
     const items = this.host?.items() ?? []
     const pairs = settings.rawPairs
     const s = this.stops
     if (s && s.items === items && s.pairs === pairs) return s.list
     const groups = pairs ? photoGroups(items) : NO_GROUPS
-    const list = pairs ? withoutCompanions(items, groups) : items
+    const list = (pairs ? withoutCompanions(items, groups) : items).filter((x) => !x.isDir)
     this.stops = { items, pairs, groups, list }
     return list
   }
@@ -475,21 +483,20 @@ export class QuickLook {
     const e = this.current
     if (!h || !e || this.busy) return
     // (inside an archive: said, not silently nothing)
-    if (!h.writable()) return readOnlyNotice()
+    if (!h.writable()) return h.readOnly?.()
     const together = this.companions(e)
     this.busy = true
     try {
       // asked while it is on show: for good every time, as the list does; to the recycle bin once while the viewer is up.
-      // A folder every time, whatever the setting: the Delete pressed photo after photo would take a whole folder of
-      // them (the folders come first, a ← too many reaches them)
+      // (No folder is on show to be taken along by a Delete pressed photo after photo: ← → go past them.)
       // An SD card, a USB stick (no recycle bin): every delete is for good — said in the one question, which is then asked
       // once as the bin's is, whatever the setting (it said ごみ箱に移動 and offered an undo that could not undo: R4)
       const noBin = !permanent && !(await h.hasBin(e.path).catch(() => true))
       if (this.host !== h) return
-      if (permanent || e.isDir || (noBin ? !this.askedNoBin : confirmsTrash() && !this.asked)) {
+      if (permanent || (noBin ? !this.askedNoBin : confirmsTrash() && !this.asked)) {
         if (!(await h.confirmRemove(e, together.length, permanent, noBin)) || this.host !== h) return
         if (noBin) this.askedNoBin = true
-        else if (!permanent && !e.isDir) this.asked = true
+        else if (!permanent) this.asked = true
       }
       // it stays on show while it goes — Windows' own question (a drive without a recycle bin) is about the item on
       // show, not the next one. The player lets go of the file first (a video holds it open), and sync() leaves the
@@ -510,7 +517,7 @@ export class QuickLook {
         return this.sync()
       }
       // (gone for good: nothing for Ctrl+Z to bring back)
-      if (!permanent && !noBin) this.lastRemoved = e.path
+      if (!permanent && !noBin) this.removed.push(e.path)
       // (moved on meanwhile with ← →: it stays where it was taken)
       if (this.shownPath !== lower(e.path)) return this.sync()
       const at = next ? this.list().findIndex((x) => lower(x.path) === lower(next.path)) : -1
@@ -537,7 +544,7 @@ export class QuickLook {
       this.toldNoLabels = true
       return
     }
-    if (!h.writable()) return readOnlyNotice()
+    if (!h.writable()) return h.readOnly?.()
     const color: LabelColor | null = n === 0 ? null : LABEL_COLORS[n - 1]
     const next = color && labelOf(e.path) === color ? null : color
     // a list filtered by label (label:none while sorting): the item may leave it with its new label — the viewer stays
@@ -564,17 +571,18 @@ export class QuickLook {
     if (!h || this.busy) return
     this.busy = true
     try {
-      const back = redo ? null : this.lastRemoved
+      const back = redo ? null : (this.removed[this.removed.length - 1] ?? null)
       // the step may move or bin the file this viewer is playing (a redo of its delete): let go of it first, as the delete
       // does — it was held open and the redo failed on it (R4)
       this.preview.releaseMedia()
       await h.undo(redo)
       if (this.host !== h) return
       if (!back) return void this.preview.resumeIfPresent()
-      // the item deleted here came back: show it again (a companion deleted on show: by itself again)
+      // the item deleted here came back: show it again (a companion deleted on show: by itself again). Not back (the step
+      // undone was a label): it waits for the Ctrl+Z that brings it
       const where = this.locate(lower(back))
       if (!where) return void this.preview.resumeIfPresent()
-      this.lastRemoved = null
+      this.removed.pop()
       this.index = where.index
       this.loose = where.loose
       this.show()
@@ -756,6 +764,9 @@ export class QuickLook {
       const s = this.scroller()
       if (s) return done(), s.scrollBy({ top: (k === 'PageDown' ? 1 : -1) * Math.max(40, s.clientHeight - 40) })
     }
+    // a PDF or a page in its frame reads its own pages (a click into it gives it the keys): PageDown, Home, End did not
+    // page it but went to the next, the first, the last file (found 2026-10-23) — ← → ↑ ↓ still go
+    if ((k === 'PageDown' || k === 'PageUp' || k === 'Home' || k === 'End') && this.stageEl()?.querySelector('iframe.pv-pdf, iframe.pv-html')) return done()
     if ((k === 'i' || k === 'I') && !e.ctrlKey && !e.altKey && !e.metaKey) return done(), isHeld(e) ? undefined : this.toggleInfo()
     // (a held Space would open and close it over and over, as the list opens it again)
     if (k === ' ' && !(e.target instanceof HTMLMediaElement) && isHeld(e)) return done()

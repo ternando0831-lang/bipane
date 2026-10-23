@@ -51,6 +51,7 @@ import {
 } from './format'
 import { iconEl } from './icons'
 import { closeMenu, showMenu, type MenuIconButton, type MenuItem } from './menu'
+import { startMarquee } from './marquee'
 import { viewMenuItems } from './viewmenu'
 import { G } from './glyphs'
 import {
@@ -118,7 +119,7 @@ import { apps, openInCode, shareFiles } from './apps'
 import { batchRenameDialog, type RenamePair } from './rename-dialog'
 import { commonLabel, forgetLabels, LABEL_COLORS, LABEL_HEX, LABEL_NAME, labeledPaths, labelOf, labelsUnder, type LabelColor } from './labels'
 import { listFolder } from './listfolder'
-import { cancelSize, dropWaiting, folderSize, onSizeUpdate, requestSize } from './dirsize'
+import { cancelSize, dropWaiting, folderSize, onSizeUpdate, requestSize, type FolderSize } from './dirsize'
 import { rankThumbs, shellThumb, thumbKey, videoThumb } from './thumbs'
 import { setPressed } from './aria'
 
@@ -296,10 +297,33 @@ const isLinkLike = (e: Entry): boolean => e.isLink || (!e.isDir && (e.ext === '.
  *  the other group's header went missing) */
 const headKey = (b: { label: string; start: number }): string => `${b.start}|${b.label}`
 
+/** a list of results (its `search`) → the hits deleted from it, by lower-cased path: brought back when they come back */
+const forgottenHits = new WeakMap<object, Map<string, Entry>>()
+
+/** A folder's total in its size cell: dim (counted, not a file's own size), "…" while counting — and when something in
+ *  it changed since, slanted with a tooltip that says so, as the preview says it (the figure from before stood there
+ *  unmarked, in the status bar too) */
+function paintFolderSize(cell: HTMLElement, s: FolderSize): void {
+  const text = formatSize(s.bytes) + (s.done ? '' : '…')
+  if (cell.textContent !== text) cell.textContent = text
+  cell.classList.add('dim')
+  cell.classList.toggle('stale', !!s.stale)
+  if (s.stale) cell.title = t('その後に変更があった古い合計です（Alt+S で数え直します）')
+  else cell.removeAttribute('title')
+}
+
 export function dropEffectFor(e: DragEvent): 'copy' | 'move' {
+  return !e.ctrlKey && moveAllowed(e) ? 'move' : 'copy'
+}
+function moveAllowed(e: DragEvent): boolean {
   const allowed = e.dataTransfer?.effectAllowed ?? 'uninitialized'
-  const moveOk = allowed === 'move' || allowed === 'copyMove' || allowed === 'linkMove' || allowed === 'all' || allowed === 'uninitialized'
-  return !e.ctrlKey && moveOk ? 'move' : 'copy'
+  return allowed === 'move' || allowed === 'copyMove' || allowed === 'linkMove' || allowed === 'all' || allowed === 'uninitialized'
+}
+/** A drop on the recycle bin (its page, its tab, its row in the navigation pane) is a move into the bin — said as a copy
+ *  when the drag allows no move (items from several folders: Electron's own drag, copy and link only), which the bin
+ *  takes all the same: asked for a move, that drag was refused with no drop at all, and nothing was said */
+export function binDropEffect(e: DragEvent): 'copy' | 'move' {
+  return moveAllowed(e) ? 'move' : 'copy'
 }
 
 /** OneDrive status marks (Explorer's 状態 column): a cloud for online-only, a check for files on this device */
@@ -462,15 +486,18 @@ export class PaneView {
       lastSession: () => this.host.lastSession(this),
       reopenLast: () => this.host.reopenLastSession(),
       picked: (p, isDir) => this.pickHome(p, isDir),
+      drop: (paths, dest, force) => void this.dropPaths(paths, dest, force),
       quickLook: () => this.host.quickLook()
     })
     this.trash = new TrashView({
       reveal: (dir) => void this.navigate(dir),
       // (this pane shows the bin: the other one, if it shows a folder, lists again — the folders' own watchers catch the
       // rest)
-      changed: () => {
+      changed: (paths) => {
         const other = this.host.other(this)
         if (other !== this && !other.isPage) void other.refresh()
+        // (a list of results they were deleted from, in a tab of either pane: theirs again)
+        for (const p of [this, other]) p.bringBackHits(paths)
       },
       navKey: (e) => this.pageNavKey(e),
       // (the pane's search box narrows it, and its status bar and the command bar follow it, as for a folder)
@@ -479,6 +506,17 @@ export class PaneView {
         if (!this.isTrash) return
         this.renderStatus()
         this.host.cursorChanged(this)
+      },
+      toSearchBox: (text) => {
+        this.filterInput.focus()
+        if (!text) return
+        this.filterInput.value += text
+        this.filterInput.dispatchEvent(new Event('input'))
+      },
+      clearFilter: () => {
+        if (!this.isTrash || !this.tab.filter) return false
+        this.clearFilterAndSearch()
+        return true
       }
     })
     this.build()
@@ -668,10 +706,12 @@ export class PaneView {
         this.rowEls.delete(p)
       } else if (e.isDir) {
         const cell = el.querySelector<HTMLElement>('.col-size')
-        if (cell) {
-          const text = this.cellText('size', e)
-          if (cell.textContent !== text) cell.textContent = text
-          cell.classList.toggle('dim', !!folderSize(e.path))
+        const s = folderSize(e.path)
+        if (cell && s) paintFolderSize(cell, s)
+        else if (cell) {
+          if (cell.textContent) cell.textContent = ''
+          cell.classList.remove('dim', 'stale')
+          cell.removeAttribute('title')
         }
       }
     }
@@ -713,7 +753,9 @@ export class PaneView {
     const mkBtn = (icon: string, label: string, id: string, key: string, fn: () => void): HTMLButtonElement => {
       const b = this.keyTip(h('button', 'tool', { 'data-tool': id }, svg(icon)), label, id, key)
       // not a focus stop (as the command bar's buttons): the keyboard stays with the list — focused, 戻る took the next
-      // Enter meant to open an item and went back once more
+      // Enter meant to open an item and went back once more. Nor a Tab stop (Shift+Tab from the search box landed on ⟳);
+      // its key is in its tooltip
+      b.tabIndex = -1
       b.addEventListener('mousedown', (e) => e.preventDefault())
       b.addEventListener('click', fn)
       return b
@@ -736,8 +778,11 @@ export class PaneView {
     this.filterMode.append(svg(ICON.search))
     // × clears the filter (or leaves the search) — shown while one is in force, which the box's underline also says
     this.filterClear.addEventListener('mousedown', (e) => e.preventDefault())
-    // not a Tab stop (Esc does it from the box): Tab after typing, then Enter to open the match, took the filter away (R5)
+    // not a Tab stop (Esc does it from the box): Tab after typing, then Enter to open the match, took the filter away (R5).
+    // Nor the mode and 中身も buttons (Ctrl+Shift+F switches the mode from the keyboard)
     this.filterClear.tabIndex = -1
+    this.filterMode.tabIndex = -1
+    this.contentBtn.tabIndex = -1
     this.filterClear.setAttribute('aria-label', t('絞り込み・検索を解除'))
     this.filterClear.addEventListener('click', () => {
       this.clearFilterAndSearch()
@@ -759,10 +804,24 @@ export class PaneView {
       const key = (e.target as HTMLElement).closest<HTMLElement>('.col')?.dataset['key'] as ColumnKey | undefined
       this.showColumnMenu(e.clientX, e.clientY, key)
     })
+    // the wheel over the column header scrolls the list, as Explorer's does (it did nothing: the header is outside the
+    // list). Ctrl+wheel is the view's, below
+    this.header.addEventListener(
+      'wheel',
+      (e) => {
+        if (e.ctrlKey) return
+        e.preventDefault()
+        this.scroller.scrollBy({ top: e.deltaY, left: e.deltaX })
+      },
+      { passive: false }
+    )
     // the column headers, the breadcrumbs and the status bar's buttons take no keyboard focus of their own
     this.keepListFocus(this.header)
     this.keepListFocus(this.crumbs)
     this.keepListFocus(this.statusViews)
+    // (and the status bar's text, with its すべてのフォルダーを検索: pressed, the button took the keyboard and was then
+    // made again — to <body>, and ↓ into the results did nothing)
+    this.keepListFocus(this.statusText)
     this.scroller.append(this.spacer, this.rows, this.empty)
     // (said when it says something — an empty folder, an error, no matches: a screen reader heard nothing, R5)
     this.empty.setAttribute('role', 'status')
@@ -784,6 +843,15 @@ export class PaneView {
     this.tabBar.append(this.tabPrev, this.tabStrip, this.tabNext, this.tabAdd, this.tabList)
     // the row's buttons are not focus stops: the keyboard stays with the list
     for (const b of [this.tabPrev, this.tabNext, this.tabAdd, this.tabList]) b.addEventListener('mousedown', (e) => e.preventDefault())
+    // …nor is the row: a tab's menu closed with Esc, a press on the row's empty part left the keyboard on <body>, and ↑↓
+    // Enter Delete did nothing (found 2026-10-23). A tab's own left press is left alone: it may be dragged (and its click
+    // takes the keyboard to the list)
+    this.tabBar.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 && e.button !== 2) return
+      if (e.button === 0 && (e.target as HTMLElement).closest('.tab')) return
+      e.preventDefault()
+      if (!this.root.contains(document.activeElement) || document.activeElement === document.body) this.focus()
+    })
     const page = (dir: number): void => {
       const s = this.tabStrip
       s.scrollBy({ left: dir * Math.max(100, s.clientWidth * 0.6), behavior: motionOk() ? 'smooth' : 'auto' })
@@ -1050,8 +1118,14 @@ export class PaneView {
       if (settings.singleClick && performance.now() - this.singleOpenAt < 800) return
       const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
       if (row) {
+        const ent = this.entryOf(row)
+        // (the list moved between the two presses — results coming in, a new download on top: the second landed on
+        // another item, which then opened. Only the item the double-click began on opens)
+        if (!ent || ent.path !== this.firstPress) return
+        // Alt+double-click: its properties, as Explorer's (it opened the item — a program ran)
+        if (e.altKey) return this.showProperties()
         // one click already opened it; the check box is not a place to open from
-        if (!settings.singleClick && !(e.target as HTMLElement).closest('.chk')) this.openEntry(this.entryOf(row))
+        if (!settings.singleClick && !(e.target as HTMLElement).closest('.chk')) this.openEntry(ent)
         return
       }
       if ((e.target as HTMLElement).closest('.group-head')) return // a group's header is not the empty part
@@ -1165,7 +1239,7 @@ export class PaneView {
       const ent = this.entryOf(row)
       if (!ent) return
       // an item inside an archive has no file for Windows to carry: it is taken out by a copy instead
-      if (ent.virt) return infoToast(t('書庫の中の項目はドラッグできません。「反対側へコピー」（Shift+F5）かコピー（Ctrl+C）で取り出してください'), 3500)
+      if (ent.virt) return infoToast(t('書庫の中の項目はドラッグできません。右クリックの「書庫と同じフォルダーに取り出す」かコピー（Ctrl+C）で取り出してください'), 3500)
       const paths = this.tab.selected.has(ent.path) ? this.selectedPaths : [ent.path]
       draggedPaths = new Set(paths.map((p) => p.toLowerCase()))
       api.shell.startDrag(paths)
@@ -1182,6 +1256,14 @@ export class PaneView {
       // did nothing
       const into = ent?.isDir && !draggedPaths?.has(ent.path.toLowerCase()) ? ent : undefined
       this.rows.querySelectorAll('.drop-target').forEach((r) => r.classList.remove('drop-target'))
+      // a list of results has no folder of its own to drop into — only its folders take a drop (the outline offered the
+      // list, and the drop was then refused)
+      if (this.tab.search && !into) {
+        e.dataTransfer.dropEffect = 'none'
+        this.scroller.classList.remove('drop-here')
+        this.springOver(null)
+        return
+      }
       if (row && into) row.classList.add('drop-target')
       this.scroller.classList.toggle('drop-here', !into)
       // held over a folder: it opens, and the drag goes on inside it (E2)
@@ -1199,7 +1281,7 @@ export class PaneView {
     this.trash.root.addEventListener('dragover', (e) => {
       if (!e.dataTransfer?.types.includes('Files') || draggingTab) return
       e.preventDefault()
-      e.dataTransfer.dropEffect = 'move'
+      e.dataTransfer.dropEffect = binDropEffect(e)
       this.trash.root.classList.add('drop-here')
     })
     this.trash.root.addEventListener('dragleave', (e) => {
@@ -1234,8 +1316,14 @@ export class PaneView {
         return
       }
       const c = (e.target as HTMLElement).closest<HTMLElement>('.crumb')
-      if (c?.dataset['path']) this.navigate(c.dataset['path'])
+      // (Ctrl: a new tab behind, as a folder's Ctrl+click is everywhere else — it opened in this tab)
+      if (c?.dataset['path']) void (e.ctrlKey ? this.openTab(c.dataset['path'], false) : this.navigate(c.dataset['path']))
       else if (!c) this.beginPathEdit()
+    })
+    // the middle button on a part of the path: a new tab behind (it did nothing)
+    this.crumbs.addEventListener('auxclick', (e) => {
+      const c = (e.target as HTMLElement).closest<HTMLElement>('.crumb')
+      if (e.button === 1 && c?.dataset['path']) void this.openTab(c.dataset['path'], false)
     })
     // files dropped on a part of the path go into that folder (as onto a folder in the list)
     this.crumbs.addEventListener('dragover', (e) => {
@@ -1336,33 +1424,29 @@ export class PaneView {
 
     // filter / search box
     // 入力しながら検索: not on the letters an IME is still converting (かな → 漢字) — when they are settled
+    // the filter too, and the recycle bin page: every kana and every candidate of a conversion narrowed the list again,
+    // emptied the selection and flashed 「一致する項目はありません」 (Chromium's last input of a conversion still says
+    // it is composing: this is where its letters land)
     this.filterInput.addEventListener('compositionend', () => {
       // (a page narrows its own list, as the input does below: a search mode left from a folder started a search rooted
       // at "trash:" here, and the page's filter was gone — R5)
       if (this.tab.searchMode && !this.isPage) this.typedSearch()
+      else this.filterTyped()
     })
     this.filterInput.addEventListener('input', (e) => {
-      // the recycle bin page narrows its own list (it searches nothing below)
-      if (this.isTrash) {
-        this.tab.filter = this.filterInput.value
-        this.trash.filterChanged()
-        this.markFilter()
-        return
-      }
-      if (this.tab.searchMode) return (e as InputEvent).isComposing ? undefined : this.typedSearch()
-      this.tab.filter = this.filterInput.value
-      this.invalidateView()
-      this.tab.cursor = this.view.length ? 0 : -1
-      this.tab.anchor = -1
-      this.tab.selected.clear()
-      // the matches from their first: scrolled down a long folder before typing, the list showed the middle of them
-      this.scroller.scrollTop = 0
-      this.tab.scrollTop = 0
-      this.renderList()
-      this.markFilter()
+      if ((e as InputEvent).isComposing) return
+      if (this.tab.searchMode && !this.isTrash) return this.typedSearch()
+      this.filterTyped()
     })
     this.filterInput.addEventListener('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return
+      // Tab: on to the list, as ↓ goes — it went on to the box's mode button, and the next Enter switched to a search of
+      // the subfolders (found again 2026-10-23)
+      if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault()
+        e.stopPropagation()
+        return this.focus()
+      }
       // the recycle bin page: Esc takes the words away, Enter and ↓ go to its first match (as the folders' box does)
       if (this.isTrash && (e.key === 'Escape' || e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.altKey) {
         e.preventDefault()
@@ -1441,7 +1525,7 @@ export class PaneView {
       // (nothing goes into an archive, nor onto the home page; onto the recycle bin's tab: into the bin)
       if (!tabEl || !tab || (isPagePath(tab.path) && !isTrashPath(tab.path)) || tab.archive) return
       e.preventDefault()
-      e.dataTransfer.dropEffect = isTrashPath(tab.path) ? 'move' : dropEffectFor(e)
+      e.dataTransfer.dropEffect = isTrashPath(tab.path) ? binDropEffect(e) : dropEffectFor(e)
       tabEl.classList.add('drop-target')
       if (this.tabHover?.id !== tab.id) {
         if (this.tabHover) clearTimeout(this.tabHover.timer)
@@ -1531,13 +1615,8 @@ export class PaneView {
     // folder totals arrive asynchronously: patch the size cell in place and refresh the status line
     onSizeUpdate((p, s) => {
       const row = this.rowEls.get(p)
-      if (row) {
-        const cell = row.querySelector<HTMLElement>('.col-size')
-        if (cell) {
-          cell.textContent = formatSize(s.bytes) + (s.done ? '' : '…')
-          cell.classList.add('dim')
-        }
-      }
+      const cell = row?.querySelector<HTMLElement>('.col-size')
+      if (cell) paintFolderSize(cell, s)
       // the status line sums the selection: only a selected folder matters, and one redraw per frame is plenty
       // (several totals report every 200 ms, and summing walks the whole selection)
       if (this.tab.selected.has(p)) this.scheduleStatus()
@@ -2580,6 +2659,26 @@ export class PaneView {
     this.render()
     if (this.tab.cursor >= 0) this.scrollIntoView(this.tab.cursor)
   }
+  /** The words in the search box as a filter (not a search): the list narrowed by them, from its first match. */
+  private filterTyped(): void {
+    // the recycle bin page narrows its own list (it searches nothing below)
+    if (this.isTrash) {
+      this.tab.filter = this.filterInput.value
+      this.trash.filterChanged()
+      this.markFilter()
+      return
+    }
+    this.tab.filter = this.filterInput.value
+    this.invalidateView()
+    this.tab.cursor = this.view.length ? 0 : -1
+    this.tab.anchor = -1
+    this.tab.selected.clear()
+    // the matches from their first: scrolled down a long folder before typing, the list showed the middle of them
+    this.scroller.scrollTop = 0
+    this.tab.scrollTop = 0
+    this.renderList()
+    this.markFilter()
+  }
   /** Search results are a list of their own: operations on them patch it (the folder listing does not cover it). */
   forgetHits(paths: string[]): void {
     const s = this.tabs.map((t) => t.search).filter((x) => !!x)
@@ -2595,6 +2694,10 @@ export class PaneView {
     for (const t of this.tabs) {
       if (!t.search) continue
       const before = t.search.hits.length
+      // (kept, to come back to the list if they come back: Ctrl+Z, the recycle bin page's 元の場所に戻す)
+      let kept = forgottenHits.get(t.search)
+      if (!kept) forgottenHits.set(t.search, (kept = new Map()))
+      for (const e of t.search.hits) if (under(e.path)) kept.set(e.path.toLowerCase(), e)
       t.search.hits = t.search.hits.filter((e) => !under(e.path))
       if (t.search.hits.length !== before) {
         for (const p of [...t.selected]) if (under(p)) t.selected.delete(p)
@@ -2602,6 +2705,24 @@ export class PaneView {
           this.invalidateView()
           this.renderList()
         }
+      }
+    }
+  }
+  /** Items that left a list of results (deleted from it) and are back where they were — Ctrl+Z, 元の場所に戻す on the
+   *  recycle bin page: on the list again (the toast said 元に戻しました, and the item was nowhere to be seen). */
+  bringBackHits(paths: string[]): void {
+    if (!paths.length) return
+    for (const t of this.tabs) {
+      const kept = t.search ? forgottenHits.get(t.search) : undefined
+      if (!t.search || !kept?.size) continue
+      const have = new Set(t.search.hits.map((e) => e.path.toLowerCase()))
+      const back = paths.map((p) => kept.get(p.toLowerCase())).filter((e): e is Entry => !!e && !have.has(e.path.toLowerCase()))
+      if (!back.length) continue
+      for (const e of back) kept.delete(e.path.toLowerCase())
+      t.search.hits = [...t.search.hits, ...back]
+      if (t === this.tab) {
+        this.invalidateView()
+        this.renderList()
       }
     }
   }
@@ -3069,9 +3190,10 @@ export class PaneView {
    */
   /** Search results, フラット表示, a ラベル's list: items from many folders — nothing is made or pasted "here" (it went
    *  into the folder the search started in, out of sight, without a word). Said; true when it is a folder's list. */
-  private inFolderList(): boolean {
+  private inFolderList(what: 'make' | 'put' = 'make'): boolean {
     if (!this.tab.search) return true
-    infoToast(t('検索結果などの一覧には作れません。フォルダーを開いてから操作してください'), 3000)
+    // (a paste or a drop is not "made": said in its own words)
+    infoToast(what === 'make' ? t('検索結果などの一覧には作れません。フォルダーを開いてから操作してください') : t('検索結果などの一覧には入れられません。フォルダーを開いてから操作してください'), 3000)
     return false
   }
   async createFolder(): Promise<void> {
@@ -3113,22 +3235,15 @@ export class PaneView {
     const match = compileFilter(q, Date.now(), labelOf)
     if (!match) return
     const t0 = this.tab
-    let n = 0
-    t0.selected.clear()
-    let first = -1
-    this.view.forEach((e, i) => {
-      if (!match(e)) return
-      t0.selected.add(e.path)
-      if (first < 0) first = i
-      n++
-    })
-    if (first >= 0) {
-      t0.cursor = first
-      t0.anchor = first
-      this.scrollIntoView(first)
-    }
+    const hits = this.view.flatMap((e, i) => (match(e) ? [i] : []))
+    // nothing matched: what was selected stays (it was cleared, with only the toast to say why)
+    if (!hits.length) return void infoToast(t('一致する項目はありません'), 2000)
+    t0.selected = new Set(hits.map((i) => this.view[i].path))
+    t0.cursor = hits[0]
+    t0.anchor = hits[0]
+    this.scrollIntoView(hits[0])
     this.renderList()
-    infoToast(n ? t('{n} 個の項目を選びました', { n }) : t('一致する項目はありません'), 2000)
+    infoToast(t('{n} 個の項目を選びました', { n: hits.length }), 2000)
   }
   private lastPattern = ''
 
@@ -3309,6 +3424,10 @@ export class PaneView {
     // user: the name is not done yet — the dialog gives the focus back to this box when it closes
     input.addEventListener('blur', () => {
       if (isDialogOpen()) return
+      // the window went behind another (Alt+Tab to copy a name from a page): the name waits, as the address bar's does —
+      // half typed, it was taken, and back in the window the keys reached nothing. Chromium gives the box the focus back
+      // with the window
+      if (!document.hasFocus()) return
       void this.commitInlineRename(true)
     })
     input.focus()
@@ -3626,6 +3745,23 @@ export class PaneView {
     }
     return other
   }
+  /** コピー先… / 移動先…, once the place is picked (main.ts): left as 反対側へ… leaves it — what arrived selected where it
+   *  is on show, and after a move the item after what went (the arrivals sat unmarked, and the cursor stayed on an item
+   *  that had gone) */
+  async sendPaths(kind: 'copy' | 'move', paths: string[], dest: string): Promise<void> {
+    const moving = kind === 'move'
+    const next = moving ? this.survivorAfter(paths) : null
+    const tab = this.tab
+    const dir = tab.path
+    let landed: string[] = []
+    if (!(await copyOrMove(kind, paths, dest, undefined, (p) => (landed = p)))) return
+    for (const x of [this, this.host.other(this)]) {
+      if (x.isPage || !isSamePath(x.tab.path, dest)) continue
+      await x.refresh()
+      if (landed.length) x.selectPaths(landed)
+    }
+    if (moving) await this.afterOp(tab, dir, () => (next ? this.focusPath(next) : undefined))
+  }
   async transferToOther(kind: 'copy' | 'move'): Promise<void> {
     const paths = this.selectedPaths
     // (nothing selected — after Esc the cursor shows, but nothing is picked: said, not silently nothing — R4)
@@ -3648,7 +3784,7 @@ export class PaneView {
     }
   }
   async paste(): Promise<void> {
-    if (this.isPage || this.readOnly() || !this.inFolderList()) return
+    if (this.isPage || this.readOnly() || !this.inFolderList('put')) return
     const tab = this.tab
     const dir = tab.path
     let landed: string[] = []
@@ -3835,7 +3971,7 @@ export class PaneView {
     if (this.tab.archive && isInsideOf(dest, this.tab.archive.file)) return readOnlyNotice()
     // dropped on a list of results, not on one of its folders: the folder the search started in is not on show — as a
     // paste there, said (it moved there out of sight: R5)
-    if (this.tab.search && isSamePath(dest, this.tab.path) && !this.inFolderList()) return
+    if (this.tab.search && isSamePath(dest, this.tab.path) && !this.inFolderList('put')) return
     // Ctrl held, into the folder they are in: copies beside them, "(2)" — Explorer makes "- コピー" (it did nothing: R5)
     const duplicate = force === 'copy' && isSameFolderTransfer(paths, dest)
     if (!duplicate && transferProblem(paths, dest)) return // same folder / into itself: silently a no-op, like Explorer
@@ -3889,9 +4025,12 @@ export class PaneView {
       if (this.typeBuf && performance.now() - this.typeAt < settings.tuning.typeAheadMs) return this.typeAhead(' ')
       if (held) return
       if (t.cursor < 0 && n) this.selectOnly(0)
-      // クイックルック switched off (設定 → 機能) or moved to another key (設定 → ショートカット): Space selects the
-      // focused item, as in Explorer
-      if (!feature('quickLook') || keyLabel('quicklook', 'Space') !== 'Space') return t.cursor >= 0 ? this.selectOnly(t.cursor) : undefined
+      const cur = this.view[t.cursor]
+      if (!cur) return
+      // on a folder, and with クイックルック switched off (設定 → 機能) or moved to another key (設定 → ショートカット):
+      // Space selects the focused item, as in Explorer — a selection it is in already stays as it is. (A folder opened
+      // the viewer on its icon: the user, 「フォルダを選択時にスペースを押してもプレビューされないように」)
+      if (cur.isDir || !feature('quickLook') || keyLabel('quicklook', 'Space') !== 'Space') return t.selected.has(cur.path) ? undefined : this.selectOnly(t.cursor)
       return this.host.quickLook()
     }
     if (k === 'Enter') {
@@ -4059,12 +4198,18 @@ export class PaneView {
     this.slowRenameTimer = null
   }
 
+  /** the item under the first press of a click (a double-click opens it only) */
+  private firstPress: string | null = null
   private onListMouseDown(e: MouseEvent): void {
     this.scroller.focus({ preventScroll: true })
     this.cancelSlowRename()
+    if (e.button === 0 && e.detail <= 1) {
+      const at = (e.target as HTMLElement).closest<HTMLElement>('.row')
+      this.firstPress = at ? (this.entryOf(at)?.path ?? null) : null
+    }
     const head = (e.target as HTMLElement).closest<HTMLElement>('.group-head')
     if (head && e.button === 0) {
-      this.selectGroup(head)
+      this.selectGroup(head, { ctrl: e.ctrlKey, shift: e.shiftKey })
       return
     }
     const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
@@ -4095,6 +4240,21 @@ export class PaneView {
       this.toggle(i)
       return
     }
+    // 範囲選択 from the blank part of an item's cell — beside the picture, around a short name — in the icon views, 並べて
+    // 表示 and 一覧: their cells touch, 2–4 px apart, and there was hardly anywhere to start one (found 2026-10-23). The
+    // press picks the item as a click does; a drag draws the rectangle instead of carrying the file (詳細 keeps its
+    // whole-row drag, as Explorer's)
+    if (this.tab.view !== 'details' && !this.onItemContent(e)) {
+      e.preventDefault() // (no file drag from here)
+      this.renameCandidate = null
+      this.modClick = null
+      const before = { sel: new Set(this.tab.selected), left: this.scroller.scrollLeft, top: this.scroller.scrollTop }
+      if (e.shiftKey) this.selectRange(i, e.ctrlKey)
+      else if (e.ctrlKey) this.toggle(i)
+      else this.selectOnly(i)
+      if (!e.shiftKey) this.beginMarquee(e, e.ctrlKey ? before.sel : new Set(), before)
+      return
+    }
     // Ctrl / Shift on an item already selected: a drag may follow (Ctrl copies, Shift moves the selection), so the
     // press leaves the selection as it is — Shift made a range from the anchor and Ctrl took the item out, and the
     // drag then carried other items than the ones chosen. The click without a drag does that (Explorer's way)
@@ -4118,86 +4278,62 @@ export class PaneView {
   private entryOf(row: HTMLElement): Entry | undefined {
     return this.view[Number(row.dataset['i'])]
   }
+  /** The press is on an item itself — its picture, its icon, the letters of its name — not on the blank part of its
+   *  cell (a name's box spans the cell: its letters' own boxes are what counts) */
+  private onItemContent(e: MouseEvent): boolean {
+    const target = e.target as HTMLElement
+    if (target.closest('.thumb, .icon, .ico, .chk, .rename-input')) return true
+    const text = target.closest<HTMLElement>('.name, .tile-text')
+    if (!text) return false
+    const range = document.createRange()
+    range.selectNodeContents(text)
+    for (const r of range.getClientRects()) if (e.clientX >= r.left - 2 && e.clientX <= r.right + 2 && e.clientY >= r.top - 2 && e.clientY <= r.bottom + 2) return true
+    return false
+  }
 
   // ---------- rubber-band (marquee) selection ----------
-  /** Drag on empty space selects every cell the rectangle touches; Ctrl keeps the previous selection. */
-  private beginMarquee(down: MouseEvent): void {
-    const scroller = this.scroller
-    const base = down.ctrlKey ? new Set(this.tab.selected) : new Set<string>()
-    const toContent = (ev: MouseEvent): { x: number; y: number } => {
-      const r = scroller.getBoundingClientRect()
-      return { x: ev.clientX - r.left + scroller.scrollLeft, y: ev.clientY - r.top + scroller.scrollTop - ROWS_TOP }
-    }
-    const start = toContent(down)
-    let box: HTMLElement | null = null
-    let last = down
-    let raf = 0
-    const apply = (ev: MouseEvent): void => {
-      const cur = toContent(ev)
-      const x0 = Math.min(start.x, cur.x)
-      const y0 = Math.min(start.y, cur.y)
-      const x1 = Math.max(start.x, cur.x)
-      const y1 = Math.max(start.y, cur.y)
-      if (!box) {
-        if (Math.abs(cur.x - start.x) < 4 && Math.abs(cur.y - start.y) < 4) return // not a drag yet
-        box = h('div', 'marquee')
-        scroller.append(box)
-      }
-      box.style.left = x0 + 'px'
-      box.style.top = y0 + ROWS_TOP + 'px'
-      box.style.width = x1 - x0 + 'px'
-      box.style.height = y1 - y0 + 'px'
-      // hit-test the cell grid instead of the DOM: rows outside the virtual window have no element. Band by band
-      // (グループで表示: each group's rows start under its header)
-      const g = this.geometry()
-      const { cols, cellW, cellH } = g
-      const v = this.view
-      const next = new Set(base)
-      for (const b of g.bands) {
-        const rowsTop = b.top + g.headH
-        if (rowsTop + b.rows * cellH < y0 || rowsTop > y1) continue
-        const r0 = Math.max(0, Math.floor((y0 - rowsTop) / cellH))
-        const r1 = Math.min(b.rows - 1, Math.floor((y1 - rowsTop) / cellH))
-        for (let r = r0; r <= r1; r++) {
-          for (let c = 0; c < cols; c++) {
-            const i = b.start + r * cols + c
-            if (i >= b.start + b.count || i >= v.length) break
-            const cx0 = 6 + c * cellW
-            if (cx0 <= x1 && cx0 + cellW >= x0) {
-              const p = v[i].path
-              if (base.has(p) && down.ctrlKey) next.delete(p)
-              else next.add(p)
+  /** Drag on empty space selects every cell the rectangle touches (marquee.ts); Ctrl keeps the previous selection.
+   *  `base` / `at`: what stays selected and where the list was scrolled, when the press picked an item first */
+  private beginMarquee(down: MouseEvent, base = down.ctrlKey ? new Set(this.tab.selected) : new Set<string>(), at?: { left: number; top: number }): void {
+    startMarquee(down, base, down.ctrlKey, {
+      scroller: this.scroller,
+      rowsTop: ROWS_TOP,
+      rowsHeight: () => this.geometry().height,
+      selected: () => this.tab.selected,
+      hits: (x0, y0, x1, y1) => {
+        // hit-test the cell grid instead of the DOM: rows outside the virtual window have no element. Band by band
+        // (グループで表示: each group's rows start under its header)
+        const g = this.geometry()
+        const { cols, cellW, cellH } = g
+        const v = this.view
+        const out: string[] = []
+        for (const b of g.bands) {
+          const rowsTop = b.top + g.headH
+          if (rowsTop + b.rows * cellH < y0 || rowsTop > y1) continue
+          const r0 = Math.max(0, Math.floor((y0 - rowsTop) / cellH))
+          const r1 = Math.min(b.rows - 1, Math.floor((y1 - rowsTop) / cellH))
+          for (let r = r0; r <= r1; r++) {
+            for (let c = 0; c < cols; c++) {
+              const i = b.start + r * cols + c
+              if (i >= b.start + b.count || i >= v.length) break
+              const cx0 = 6 + c * cellW
+              if (cx0 <= x1 && cx0 + cellW >= x0) out.push(v[i].path)
             }
           }
         }
-      }
-      this.tab.selected = next
-      this.renderList()
-    }
-    const autoscroll = (): void => {
-      const r = scroller.getBoundingClientRect()
-      const dy = last.clientY < r.top + 24 ? -12 : last.clientY > r.bottom - 24 ? 12 : 0
-      if (dy) {
-        scroller.scrollTop += dy
-        apply(last)
-      }
-      raf = requestAnimationFrame(autoscroll)
-    }
-    const move = (ev: MouseEvent): void => {
-      last = ev
-      apply(ev)
-    }
-    const finish = (): void => {
-      window.removeEventListener('mousemove', move)
-      window.removeEventListener('mouseup', finish)
-      window.removeEventListener('keydown', onKey, true)
-      cancelAnimationFrame(raf)
-      if (box) {
-        box.remove()
+        return out
+      },
+      select: (keys) => {
+        this.tab.selected = keys
+        this.renderList()
+      },
+      end: (how) => {
+        if (how === 'click') return
         this.mouseDownRow = null
         // the drag ended on empty space: the following `click` must not clear what was just selected
         this.suppressClick = true
         setTimeout(() => (this.suppressClick = false), 0)
+        if (how === 'cancelled') return
         // the cursor goes into the new selection (its first item), as Explorer's focus does: left where it was, the
         // menu key would take the old cursor item for "not selected" and select it alone, and the preview would
         // go on showing it
@@ -4209,21 +4345,7 @@ export class PaneView {
           this.renderList()
         }
       }
-    }
-    const onKey = (ev: KeyboardEvent): void => {
-      if (ev.key === 'Escape') {
-        // this Esc only cancels the rectangle (the list's own Esc would drop the search or the selection)
-        ev.preventDefault()
-        ev.stopPropagation()
-        this.tab.selected = base
-        this.renderList()
-        finish()
-      }
-    }
-    window.addEventListener('mousemove', move)
-    window.addEventListener('mouseup', finish)
-    window.addEventListener('keydown', onKey, true)
-    raf = requestAnimationFrame(autoscroll)
+    }, at)
   }
   private suppressClick = false
   /** when single-click mode last opened something (its double-click tail is ignored) */
@@ -4366,8 +4488,11 @@ export class PaneView {
             {
               label: t('このフォルダーに貼り付け'),
               icon: G.paste,
+              // (off with nothing to paste, as 貼り付け is; a picture or a text copied becomes a file in it, as Ctrl+V
+              // makes one — it was on with an empty clipboard, and said there was nothing to paste for a picture)
+              disabled: !canPaste(),
               action: () =>
-                void pasteInto(one.path).then((ok) => {
+                void pasteInto(one.path, undefined, () => this.pasteClipAsFile(one.path)).then((ok) => {
                   if (ok) void this.refresh()
                 })
             }
@@ -4859,6 +4984,12 @@ export class PaneView {
           this.focus()
         })
         el.append(x)
+        // on the press, as Explorer's and a browser's tabs: on the click, a press that moved a little became a drag of
+        // the tab and nothing switched (its ✕ does not switch to it)
+        el.addEventListener('mousedown', (e) => {
+          const i = Number(el.dataset['i'])
+          if (e.button === 0 && i !== this.active && !(e.target as HTMLElement).closest('.tab-close')) this.switchTab(i)
+        })
         // (the keyboard goes to the list shown: a click left it on the page, and ↑↓ Enter Delete did nothing)
         el.addEventListener('click', () => {
           this.switchTab(Number(el.dataset['i']))
@@ -4876,6 +5007,9 @@ export class PaneView {
         el.addEventListener('dragend', () => {
           draggingTab = null
           for (const p of [this, this.host.other(this)]) p.clearTabDropMarks()
+          // (moved along the strip: the keyboard back to the list — the press left it on <body>. Into the other pane,
+          // that one has taken it)
+          if (document.activeElement === document.body) this.focus()
         })
         if (tb.id === this.newTabId) {
           el.classList.add('tab-new')
@@ -5221,8 +5355,12 @@ export class PaneView {
   private homePickSeq = 0
   /** A card picked on the home page: made an item as the list's are (its size, its time, whether it is online-only —
    *  that one is not read for a preview), then the preview follows. */
-  private pickHome(path: string, isDir: boolean): void {
+  private pickHome(path: string | null, isDir: boolean): void {
     const my = ++this.homePickSeq
+    // (none until the card's item is known: a Space in between showed the card picked before — the preview keeps
+    // showing it meanwhile, with no blank in between)
+    this.homePick = null
+    if (path === null) return this.host.cursorChanged(this)
     // (not known whether it is online-only: taken as if it were — it is then not read)
     const state = isDir ? Promise.resolve<CloudState[]>([0]) : api.fs.cloud([path]).catch((): CloudState[] => [1])
     void Promise.all([api.fs.stat(path), state]).then(([st, cloud]) => {
@@ -5337,7 +5475,8 @@ export class PaneView {
       for (const key of settings.columns.visible) {
         if (key === 'name') continue
         const cell = h('div', `col col-${key}`, {}, this.cellText(key, e))
-        if (key === 'size' && e.isDir && folderSize(e.path)) cell.classList.add('dim')
+        const s = key === 'size' && e.isDir ? folderSize(e.path) : undefined
+        if (s) paintFolderSize(cell, s)
         row.append(cell)
       }
     }
@@ -5653,14 +5792,19 @@ export class PaneView {
     el.style.height = g.headH + 'px'
   }
   /** Select every item of the group whose header is `head`. */
-  private selectGroup(head: HTMLElement): void {
+  /** A group's header pressed: its items selected — with Ctrl or Shift, on top of what is selected (Ctrl takes a group
+   *  selected whole back out), as Explorer's headers do: Ctrl+click on a second header put that group in place of the
+   *  first */
+  private selectGroup(head: HTMLElement, mods: { ctrl: boolean; shift: boolean }): void {
     const start = Number(head.dataset['start'])
     const count = Number(head.dataset['count'])
-    const t = this.tab
-    const v = this.view
-    t.selected = new Set(v.slice(start, start + count).map((e) => e.path))
-    t.cursor = start
-    t.anchor = start
+    const tab = this.tab
+    const items = this.view.slice(start, start + count).map((e) => e.path)
+    if (!mods.ctrl && !mods.shift) tab.selected = new Set(items)
+    else if (mods.ctrl && items.every((p) => tab.selected.has(p))) for (const p of items) tab.selected.delete(p)
+    else for (const p of items) tab.selected.add(p)
+    tab.cursor = start
+    tab.anchor = start
     this.renderList()
   }
   renderStatus(): void {
@@ -5723,6 +5867,7 @@ export class PaneView {
       // files count as they are; folders count once their total is known (Alt+S), "…" while computing
       let size = 0
       let pending = false
+      let stale = false
       let unknown = 0
       for (const e of sel) {
         if (!e.isDir) {
@@ -5734,10 +5879,11 @@ export class PaneView {
         else {
           size += s.bytes
           if (!s.done) pending = true
+          if (s.stale) stale = true
         }
       }
       let label = t('{n} 個の項目を選択', { n: sel.length.toLocaleString() })
-      if (size || pending) label += `  ${formatSize(size)}${pending ? '…' : ''}${unknown ? '+' : ''}`
+      if (size || pending) label += `  ${formatSize(size)}${pending ? '…' : ''}${unknown ? '+' : ''}${stale ? t('（その後に変更あり）') : ''}`
       this.statusText.append(h('span', 'sel', {}, label))
     }
   }

@@ -97,7 +97,8 @@ export const settings: Record<string, Phrase> = {
   機能: 'Features',
   '使わない機能はオフにすると、キー・メニュー・コマンドパレット・ナビゲーションから消えます。':
     'Features you turn off leave the keys, menus, command palette and navigation pane.',
-  'Space で大きなプレビュー。オフにすると Space は項目の選択になります': 'A large preview on Space. When off, Space selects the item',
+  'Space でファイルの大きなプレビュー（フォルダーでは選択）。オフにすると Space は項目の選択になります':
+    'A large preview of a file on Space (on a folder, Space selects it). When off, Space selects the item',
   コマンドパレット: 'Command palette',
   カラーラベル: 'Color labels',
   '項目に色を付けて、ナビゲーションから色ごとに一覧できます': 'Color items and list them by color from the navigation pane',

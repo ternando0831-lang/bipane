@@ -591,7 +591,7 @@ const sections: Section[] = [
         })
       const keyed: Partial<Record<FeatureKey, (p: Prefs | null) => string>> = { history: historyDesc, compare: compareDesc }
       const FEATURES: Record<FeatureKey, [string, string]> = {
-        quickLook: [t('クイックルック'), t('Space で大きなプレビュー。オフにすると Space は項目の選択になります')],
+        quickLook: [t('クイックルック'), t('Space でファイルの大きなプレビュー（フォルダーでは選択）。オフにすると Space は項目の選択になります')],
         palette: [t('コマンドパレット'), t('操作・タブ・フォルダーを名前で探して実行（よく使うフォルダーへ移動 Ctrl+G も含みます）')],
         labels: [t('カラーラベル'), t('項目に色を付けて、ナビゲーションから色ごとに一覧できます')],
         workspaces: [t('ワークスペース'), t('開いているタブ一式に名前を付けて保存し、あとで丸ごと開き直せます')],

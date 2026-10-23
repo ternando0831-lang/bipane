@@ -14,8 +14,8 @@ export const features: Record<string, Phrase> = {
   'Bipane の機能': 'Bipane extras',
   'コマンドパレット（操作・タブ・フォルダーを名前で探して実行。パスを入力すると移動）':
     'Command palette (find any command, tab or folder by name; type a path to go there)',
-  'クイックルック（大きなプレビュー。←→ で前後の項目、Enter で開く、Space / Esc で閉じる）':
-    'Quick Look (large preview; ←→ for the previous / next item, Enter to open, Space / Esc to close)',
+  'クイックルック（ファイルの大きなプレビュー。←→ で前後のファイル、Enter で開く、Space / Esc で閉じる。フォルダーでは選択）':
+    'Quick Look (a large preview of a file; ←→ for the previous / next file, Enter to open, Space / Esc to close. On a folder, Space selects it)',
   項目: 'Items',
   // クイックルック
   クイックルック: 'Quick Look',
@@ -385,13 +385,13 @@ export const features: Record<string, Phrase> = {
   ドライブが見つかりません: "The drive can't be found",
 
   // archives opened as folders
-  '書庫の中は読み取り専用です。取り出すには「反対側へコピー」かコピー（Ctrl+C）を使ってください':
-    'The inside of an archive is read-only. To take items out, use Copy to other pane or Copy (Ctrl+C)',
+  '書庫の中は読み取り専用です。取り出すには右クリックの「書庫と同じフォルダーに取り出す」かコピー（Ctrl+C）を使ってください':
+    'The inside of an archive is read-only. To take items out, right-click and choose Extract next to the archive, or use Copy (Ctrl+C)',
   書庫と同じフォルダーに取り出す: 'Extract next to the archive',
   すべて書庫と同じフォルダーに取り出す: 'Extract all next to the archive',
   書庫のプロパティ: 'Archive properties',
-  '書庫の中の項目はドラッグできません。「反対側へコピー」（Shift+F5）かコピー（Ctrl+C）で取り出してください':
-    "Items inside an archive can't be dragged. Take them out with Copy to other pane (Shift+F5) or Copy (Ctrl+C)",
+  '書庫の中の項目はドラッグできません。右クリックの「書庫と同じフォルダーに取り出す」かコピー（Ctrl+C）で取り出してください':
+    "Items inside an archive can't be dragged. Right-click and choose Extract next to the archive, or use Copy (Ctrl+C)",
   '書庫の中の項目はコピーします（書庫はそのまま）': 'Items inside an archive are copied (the archive stays as it is)',
   '取り出し: {n} 項目': (v) => `Taking out ${plural(v['n'] ?? '', 'item')}`,
   書庫の中のフォルダーはピン留めできません: "A folder inside an archive can't be pinned",

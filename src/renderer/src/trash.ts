@@ -21,6 +21,7 @@ import { labelsOfMany } from './history-panel'
 import { iconEl } from './icons'
 import { forgetRestored } from './journal'
 import { batchLabelChanges, setLabel } from './labels'
+import { startMarquee } from './marquee'
 import { showMenu, type MenuItem } from './menu'
 import { askRemovePermanent } from './ops'
 import { displayName, hideExtensions, settings } from './state'
@@ -29,14 +30,19 @@ import { forgetPutBack, onUndoPushed, onUndoStepped } from './undo'
 export interface TrashHost {
   /** 元の場所を開く: the folder an item came from (the item itself is not there: nothing to select) */
   reveal(dir: string): void
-  /** items came back: panes showing their folders list again */
-  changed(): void
+  /** items came back (`paths`): panes showing their folders list again, a list of results they were deleted from has
+   *  them again */
+  changed(paths: string[]): void
   /** the pane's own keys here (Backspace / Alt+← → back and forward); true when it took it */
   navKey?(e: KeyboardEvent): boolean
   /** the words in the pane's search box (the tab's filter): what the page shows */
   filter(): string
   /** the selection or the count changed: the status bar and the command bar follow */
   changedSelection(): void
+  /** the pane's search box takes the keyboard, with `text` typed on to its words (the IME's composition, 入力で絞り込む) */
+  toSearchBox(text?: string): void
+  /** the words in the search box taken away (Esc); false when there were none */
+  clearFilter(): boolean
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
@@ -153,6 +159,9 @@ export class TrashView {
   /** the keyboard's item: its key (it stays on it through a new order), and where it is now */
   private cursorKey: string | null = null
   private cursor = -1
+  /** where Shift ranges from: its key too, so it stays on its item through a new order as the folders' does (kept by its
+   *  number, a Shift+click after a re-sort ranged from another item — and Delete took those out for good) */
+  private anchorKey: string | null = null
   private anchor = -1
   private busy = false
   private readonly rowEls = new Map<string, HTMLElement>()
@@ -183,6 +192,16 @@ export class TrashView {
       this.renderRows()
     })
     new ResizeObserver(() => requestAnimationFrame(() => this.renderRows())).observe(this.list)
+    // the wheel over the header scrolls the list (as the folders' header does)
+    this.header.addEventListener(
+      'wheel',
+      (e) => {
+        if (e.ctrlKey) return
+        e.preventDefault()
+        this.list.scrollBy({ top: e.deltaY, left: e.deltaX })
+      },
+      { passive: false }
+    )
     // a press on the header leaves the keyboard with the list (as the folders' header does)
     this.header.addEventListener('mousedown', (e) => {
       if (e.button !== 0 && e.button !== 2) return
@@ -248,7 +267,8 @@ export class TrashView {
   filterChanged(): void {
     this.sel.clear()
     this.cursorKey = null
-    this.cursor = this.anchor = -1
+    this.cursor = -1
+    this.setAnchor(-1)
     this.list.scrollTop = 0
     this.draw()
   }
@@ -431,7 +451,10 @@ export class TrashView {
     const at = this.cursorKey ? this.shown.findIndex((x) => keyOf(x) === this.cursorKey) : -1
     this.cursor = at >= 0 ? at : this.shown.length ? Math.max(0, Math.min(this.cursor, this.shown.length - 1)) : -1
     this.cursorKey = this.cursor >= 0 ? keyOf(this.shown[this.cursor]) : null
-    if (this.anchor >= this.shown.length) this.anchor = this.cursor
+    // the anchor where its item is now; gone, the keyboard's item
+    const from = this.anchorKey ? this.shown.findIndex((x) => keyOf(x) === this.anchorKey) : -1
+    if (from >= 0) this.anchor = from
+    else this.setAnchor(this.anchor >= 0 ? this.cursor : -1)
     for (const c of this.header.querySelectorAll<HTMLElement>('.col')) {
       const on = c.dataset['key'] === sortKey
       c.classList.toggle('sorted', on)
@@ -578,11 +601,15 @@ export class TrashView {
     this.cursor = i
     this.cursorKey = i >= 0 && this.shown[i] ? keyOf(this.shown[i]) : null
   }
+  private setAnchor(i: number): void {
+    this.anchor = i
+    this.anchorKey = i >= 0 && this.shown[i] ? keyOf(this.shown[i]) : null
+  }
   private selectOnly(i: number): void {
     this.sel.clear()
     this.sel.add(keyOf(this.shown[i]))
     this.setCursor(i)
-    this.anchor = i
+    this.setAnchor(i)
     this.changed(i)
   }
   private toggle(i: number): void {
@@ -590,7 +617,7 @@ export class TrashView {
     if (this.sel.has(k)) this.sel.delete(k)
     else this.sel.add(k)
     this.setCursor(i)
-    this.anchor = i
+    this.setAnchor(i)
     this.changed(i)
   }
   /** from the anchor to i; `add`: on top of what is selected (Ctrl+Shift) */
@@ -598,17 +625,21 @@ export class TrashView {
     const from = this.anchor >= 0 ? this.anchor : Math.max(0, this.cursor)
     if (!add) this.sel.clear()
     for (let k = Math.min(from, i); k <= Math.max(from, i); k++) this.sel.add(keyOf(this.shown[k]))
-    if (this.anchor < 0) this.anchor = from
+    if (this.anchor < 0) this.setAnchor(from)
     this.setCursor(i)
     this.changed(i)
   }
-  private selectGroup(head: HTMLElement): void {
+  /** a group's heading pressed: its items — with Ctrl or Shift on top of what is selected (Ctrl takes a group selected
+   *  whole back out), as the folders' headings do */
+  private selectGroup(head: HTMLElement, mods: { ctrl: boolean; shift: boolean }): void {
     const start = Number(head.dataset['start'])
     const count = Number(head.dataset['count'])
-    this.sel.clear()
-    for (const x of this.shown.slice(start, start + count)) this.sel.add(keyOf(x))
+    const keys = this.shown.slice(start, start + count).map(keyOf)
+    if (!mods.ctrl && !mods.shift) this.sel.clear()
+    if (mods.ctrl && keys.every((k) => this.sel.has(k))) for (const k of keys) this.sel.delete(k)
+    else for (const k of keys) this.sel.add(k)
     this.setCursor(start)
-    this.anchor = start
+    this.setAnchor(start)
     this.changed()
   }
   /** The rows say what is selected now; `show`: that item into view. */
@@ -637,21 +668,72 @@ export class TrashView {
     const head = target.closest<HTMLElement>('.group-head')
     if (head) {
       // a group's heading selects its items (as in Explorer)
-      if (e.button === 0) this.selectGroup(head)
+      if (e.button === 0) this.selectGroup(head, { ctrl: e.ctrlKey, shift: e.shiftKey })
       return
     }
     const row = target.closest<HTMLElement>('.row')
     const i = row ? Number(row.dataset['i']) : -1
+    // (where the press came: a row half in sight is brought into view by it)
+    const before = { sel: new Set(this.sel), left: this.list.scrollLeft, top: this.list.scrollTop }
     if (i < 0 || !this.shown[i]) {
       // the empty part: nothing selected
       if (e.button === 0 && !e.ctrlKey && !e.shiftKey && this.sel.size) this.deselectAll()
-      return
-    }
-    // the right button keeps a selection the item is in (its menu is for all of them)
-    if (e.button === 2) return this.sel.has(keyOf(this.shown[i])) ? (this.setCursor(i), this.changed()) : this.selectOnly(i)
-    if (e.shiftKey) this.selectRange(i, e.ctrlKey)
+    } else if (e.button === 2) {
+      // the right button keeps a selection the item is in (its menu is for all of them)
+      return this.sel.has(keyOf(this.shown[i])) ? (this.setCursor(i), this.changed()) : this.selectOnly(i)
+    } else if (e.shiftKey) this.selectRange(i, e.ctrlKey)
     else if (e.ctrlKey || target.closest('.chk')) this.toggle(i)
     else this.selectOnly(i)
+    // 範囲選択: a drag from here — from a row too: they are not dragged anywhere, and with two panes the columns fill
+    // the list's width, leaving no empty part to start one from (the user: 「ごみ箱で範囲選択できるようにしてください」)
+    if (e.button === 0 && !e.shiftKey && !target.closest('.chk')) this.beginMarquee(e, e.ctrlKey ? before.sel : new Set(), before)
+  }
+
+  /** The rubber band (marquee.ts) from a left press: rows by their place, as they are drawn (the ones off screen have no
+   *  element). Ctrl turns over what it touches, on top of what was selected before the press. */
+  private beginMarquee(down: MouseEvent, base: Set<string>, at: { left: number; top: number }): void {
+    startMarquee(
+      down,
+      base,
+      down.ctrlKey,
+      {
+        scroller: this.list,
+        rowsTop: ROWS_TOP,
+        rowsHeight: () => {
+          const last = this.bands[this.bands.length - 1]
+          return last ? last.top + (grouped ? GROUP_HEAD_H : 0) + last.count * cellH() : 0
+        },
+        selected: () => this.sel,
+        hits: (_x0, y0, _x1, y1) => {
+          const pitch = cellH()
+          const head = grouped ? GROUP_HEAD_H : 0
+          const out: string[] = []
+          for (const b of this.bands) {
+            const rowsTop = b.top + head
+            if (rowsTop + b.count * pitch < y0 || rowsTop > y1) continue
+            const r0 = Math.max(0, Math.floor((y0 - rowsTop) / pitch))
+            const r1 = Math.min(b.count - 1, Math.floor((y1 - rowsTop) / pitch))
+            for (let r = r0; r <= r1; r++) out.push(keyOf(this.shown[b.start + r]))
+          }
+          return out
+        },
+        select: (keys) => {
+          this.sel.clear()
+          for (const k of keys) this.sel.add(k)
+          this.changed()
+        },
+        end: (how) => {
+          if (how !== 'drawn') return
+          // the keyboard into what it selected (its first item), as in the folders' list
+          const first = this.shown.findIndex((x) => this.sel.has(keyOf(x)))
+          if (first < 0) return
+          this.setCursor(first)
+          this.setAnchor(first)
+          this.changed()
+        }
+      },
+      at
+    )
   }
 
   private onContextMenu(e: MouseEvent): void {
@@ -693,6 +775,8 @@ export class TrashView {
     const k = e.key
     const move = (to: number): void => {
       e.preventDefault()
+      // (not on to the window: Ctrl+PgDn moved the keyboard here and switched the tab there — a folder's list only moves)
+      e.stopPropagation()
       if (!n) return
       to = Math.max(0, Math.min(n - 1, to))
       // Shift stretches the selection, Ctrl moves the keyboard alone (the folders' way, then Ctrl+Space picks)
@@ -713,20 +797,24 @@ export class TrashView {
     }
     const low = k.toLowerCase()
     const ctrl = e.ctrlKey && !e.altKey
-    const recentTyping = performance.now() - this.typedAt < 1000 && this.typed
+    const recentTyping = performance.now() - this.typedAt < settings.tuning.typeAheadMs && this.typed
+    // the IME composing with the list's keyboard: the search box takes the composition, as a folder's does (しゃしん went
+    // nowhere)
+    if (k === 'Process') return this.host.toSearchBox()
     if (k === ' ' && !e.altKey && !recentTyping) {
       e.preventDefault()
       if (this.cursor < 0) return
+      // Ctrl+Space turns the item over; Space selects it alone, as the folders' list does on a folder (and Explorer) — it
+      // was added to what was selected here. A selection it is in already stays as it is
       if (e.ctrlKey) this.toggle(this.cursor)
-      else if (!this.sel.has(keyOf(this.shown[this.cursor]))) {
-        this.sel.add(keyOf(this.shown[this.cursor]))
-        this.changed()
-      }
+      else if (!this.sel.has(keyOf(this.shown[this.cursor]))) this.selectOnly(this.cursor)
       return
     }
     if (ctrl && !e.shiftKey && low === 'a') return e.preventDefault(), this.selectAll()
     if (ctrl && e.shiftKey && low === 'a') return e.preventDefault(), this.deselectAll()
     if (ctrl && !e.shiftKey && low === 'i') return e.preventDefault(), this.invertSelection()
+    // Esc: the search box's words first, then the selection (as in a folder's list)
+    if (k === 'Escape' && this.host.clearFilter()) return e.preventDefault()
     if (k === 'Escape' && this.sel.size) return e.preventDefault(), this.deselectAll()
     // Delete (and Shift+Delete): what is selected out of the bin for good, asked first — not the keyboard's item alone, as
     // in a folder (the first row went when nothing was picked: R5)
@@ -734,21 +822,30 @@ export class TrashView {
     if (k === 'F5' && !e.ctrlKey && !e.altKey && !e.shiftKey) return e.preventDefault(), void this.render()
     if (k === 'ContextMenu' || (k === 'F10' && e.shiftKey)) {
       e.preventDefault()
+      // the keyboard's item brought into view and selected first, as a folder's list does: scrolled away, its row was not
+      // drawn and the bin's own menu came up; unselected, the menu's 完全に削除 took an item nobody had picked
+      if (this.cursor >= 0 && this.shown[this.cursor]) {
+        this.scrollTo(this.cursor)
+        this.renderRows()
+        if (!this.sel.has(keyOf(this.shown[this.cursor]))) this.selectOnly(this.cursor)
+      }
       const row = this.cursor >= 0 ? this.rowEls.get(keyOf(this.shown[this.cursor])) : undefined
       const b = (row ?? this.list).getBoundingClientRect()
       if (row && this.targets().length) this.itemMenu(b.left + 40, b.bottom)
       else this.backgroundMenu(b.left + 40, b.top + 8)
       return
     }
-    // 名前ジャンプ: letters go to the next item whose name starts so (the folders' and Explorer's)
+    // 名前ジャンプ: letters go to the next item whose name starts so (the folders' and Explorer's) — or, with 入力で絞り込む
+    // (設定 → 操作), into the search box as in a folder's list
     if (!e.ctrlKey && !e.altKey && !e.metaKey && k.length === 1 && (k !== ' ' || recentTyping)) {
       e.preventDefault()
+      if (settings.typeToFilter) return this.host.toSearchBox(k)
       this.jump(k)
     }
   }
   private jump(ch: string): void {
     const now = performance.now()
-    this.typed = now - this.typedAt > 1000 ? ch : this.typed + ch
+    this.typed = now - this.typedAt > settings.tuning.typeAheadMs ? ch : this.typed + ch
     this.typedAt = now
     const n = this.shown.length
     if (!n) return
@@ -784,27 +881,30 @@ export class TrashView {
     }
   }
 
-  /** What left the bin leaves the page at once (the keyboard on the item after it), before a word on the rest and
-   *  before the bins are read again. */
+  /** What left the bin leaves the page at once (the keyboard on the item after it, selected), before a word on the rest
+   *  and before the bins are read again. */
   private drop(gone: TrashItem[]): void {
     if (!gone.length) return
     const keys = new Set(gone.map(keyOf))
     for (const k of keys) this.sel.delete(k)
     // the keyboard on the item after what went, else the one before (the folders' survivorAfter): kept by its number, it
     // landed as many rows on as went, off the screen, and the next Delete asked about an item nobody was looking at (R5)
-    if (this.cursorKey && keys.has(this.cursorKey)) {
+    const moved = !!this.cursorKey && keys.has(this.cursorKey)
+    if (moved) {
       const stays = (x: TrashItem): boolean => !keys.has(keyOf(x))
       const next = this.shown.slice(this.cursor + 1).find(stays) ?? this.shown.slice(0, Math.max(0, this.cursor)).reverse().find(stays)
       this.cursorKey = next ? keyOf(next) : null
-      this.anchor = -1
+      this.setAnchor(-1)
     }
     known = this.items = this.items.filter((x) => !keys.has(keyOf(x)))
     this.draw()
-    if (this.cursor >= 0) {
-      this.anchor = this.cursor
-      this.scrollTo(this.cursor)
-      this.renderRows()
-    }
+    if (this.cursor < 0) return
+    // …and selected, as a folder's list selects the item after a delete: left unselected, Delete did nothing, and
+    // 元の場所に戻す under the pointer turned into すべて元の場所に戻す — a second press asked to restore the whole bin
+    if (moved && !this.sel.size) this.sel.add(keyOf(this.shown[this.cursor]))
+    this.setAnchor(this.cursor)
+    this.scrollTo(this.cursor)
+    this.changed()
   }
 
   /** 元の場所に戻す: with the bin's own restore (and the カラーラベル they had); what could not, said. */
@@ -812,11 +912,16 @@ export class TrashView {
     if (!items.length) return Promise.resolve()
     return this.run(async () => {
       let r: RestoreResult
+      // a long one says so, as 完全に削除 does (the buttons only went dim while it ran)
+      const toast = new ProgressToast(items.length === 1 ? t('「{name}」を元の場所に戻しています', { name: baseName(items[0].path) }) : t('{n} 個の項目を元の場所に戻しています', { n: items.length }), null, 600)
+      toast.busy(t('しばらくお待ちください…'))
       try {
         r = await api.fs.restoreTrash(asked(items))
       } catch (err) {
         await alert(t('元の場所に戻せませんでした'), (err as Error).message)
         return
+      } finally {
+        toast.dismiss()
       }
       const answer = restoreAnswers(items, r)
       const done = items.filter((_, k) => answer[k] === 'restored')
@@ -830,7 +935,7 @@ export class TrashView {
         forgetPutBack(done)
         this.drop(done)
         infoToast(done.length === 1 ? t('元の場所に戻しました: {label}', { label: baseName(done[0].path) }) : t('{n} 個の項目を元の場所に戻しました', { n: done.length }))
-        this.host.changed()
+        this.host.changed(done.map((x) => x.path))
       }
       const left = items.map((x, k) => ({ x, a: answer[k] })).filter((l) => l.a !== 'restored')
       if (!left.length) return
@@ -877,6 +982,9 @@ export class TrashView {
       )
       const done = items.filter((_, k) => answer[k] === 'deleted')
       if (done.length) {
+        // (gone for good: Ctrl+Z's deletes no longer have them to bring back — the next Ctrl+Z went for them and said it
+        // could not)
+        forgetPutBack(done)
         this.drop(done)
         infoToast(done.length === 1 ? t('完全に削除しました: {label}', { label: baseName(done[0].path) }) : t('{n} 個の項目を完全に削除しました', { n: done.length }))
       }
@@ -913,6 +1021,7 @@ export class TrashView {
       if (!r.ok) await alert(t('ごみ箱を空にできませんでした'), r.error ?? '')
       else if (r.dryRun) infoToast(t('試験の実行のため、ごみ箱は空にしていません'))
       else {
+        forgetPutBack(this.items)
         this.drop(this.items)
         infoToast(t('ごみ箱を空にしました'))
       }

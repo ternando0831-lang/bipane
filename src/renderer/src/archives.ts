@@ -24,5 +24,6 @@ export function readOnlyPlace(p: string): boolean {
 
 /** Said when something would write inside an archive (a key, a drop). */
 export function readOnlyNotice(): void {
-  infoToast(t('書庫の中は読み取り専用です。取り出すには「反対側へコピー」かコピー（Ctrl+C）を使ってください'), 3500)
+  // (the way out that works with one pane too: 反対側へコピー, named alone, answered 「2 画面のときに使えます」 there)
+  infoToast(t('書庫の中は読み取り専用です。取り出すには右クリックの「書庫と同じフォルダーに取り出す」かコピー（Ctrl+C）を使ってください'), 3500)
 }

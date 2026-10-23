@@ -31,12 +31,14 @@ const looksLikePath = (s: string): boolean => /^[a-z]:|^\\\\|[\\/]|^~|^%/i.test(
 
 /**
  * Ask where the items go. `choices`: the places to offer, in order (each place once, under the first heading it comes
- * under); `base`: what a relative path typed is taken against. Null when cancelled.
+ * under); `base`: what a relative path typed is taken against; `skip`: a place picked before that is no place for these
+ * items (the folder they are in). Null when cancelled.
  */
-export async function pickDestination(kind: 'copy' | 'move', choices: DestChoice[], base: string): Promise<string | null> {
+export async function pickDestination(kind: 'copy' | 'move', choices: DestChoice[], base: string, skip: (path: string) => boolean = () => false): Promise<string | null> {
   const seen = new Set<string>()
   const all: DestChoice[] = []
-  for (const c of [...lastPicked.map((p) => ({ path: p, name: baseName(p) || p, group: t('最近の行き先') })), ...choices]) {
+  const recent = lastPicked.filter((p) => !skip(p)).map((p) => ({ path: p, name: baseName(p) || p, group: t('最近の行き先') }))
+  for (const c of [...recent, ...choices]) {
     const k = c.path.toLowerCase().replace(/\\+$/, '')
     if (seen.has(k)) continue
     seen.add(k)

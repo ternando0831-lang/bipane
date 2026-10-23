@@ -163,6 +163,10 @@ const host: PaneHost = {
   activate: (p) => {
     if (activeIndex === p.index) return
     activeIndex = p.index
+    // the keyboard goes with it when it was in the other pane (or nowhere): ⟳, ◀ ▶ and the like take no focus of their
+    // own — the highlight moved to this pane and the keys stayed in the other, where Delete took its selection
+    const a = document.activeElement
+    if (!a || a === document.body || panes[p.index === 0 ? 1 : 0].root.contains(a)) p.focus()
     for (const x of panes) x.root.classList.toggle('active', x.index === activeIndex)
     updateTitle()
     previewFollows(p) // the preview follows the active pane, not just its cursor moves
@@ -267,10 +271,11 @@ async function sendTo(p: PaneView, kind: 'copy' | 'move'): Promise<void> {
   for (const f of settings.favorites) add(f.path, settings.shareQuickAccess ? t('クイック アクセス') : t('ピン留め'), f.name)
   for (const r of shownRecent()) add(r, t('最近のフォルダー'))
   for (const d of sidebar.driveList) add(d.path, t('ドライブ'), `${d.label} (${d.path.slice(0, 2)})`)
-  const dest = await pickDestination(kind, choices, p.tab.path)
+  // (the places picked before, offered on top, by the same rule: the folder they are in was highlighted first, and Enter
+  // asked about each item against itself)
+  const dest = await pickDestination(kind, choices, p.tab.path, (path) => paths.every((s) => isSamePath(parentOf(s) ?? '', path)))
   if (!dest) return
-  if (!(await copyOrMove(kind, paths, dest))) return
-  for (const x of panes) if (!x.isPage && (isSamePath(x.tab.path, dest) || (kind === 'move' && x === p))) await x.refresh()
+  await p.sendPaths(kind, paths, dest)
 }
 
 /** The last session's tabs that had a folder (the home page's and the recycle bin's left out: a session of those alone
@@ -340,10 +345,10 @@ function openQuickLook(): void {
   // (the recycle bin page: its items are no files to look into where they are)
   if (p.isTrash) return
   quickLook ??= new QuickLook()
-  // the home page: the card picked (a recent file), alone
+  // the home page: the card picked (a recent file), alone — a folder's or a drive's opens nothing, as in the list
   if (p.isHome) {
     const e = p.homePick
-    if (!e) return
+    if (!e || e.isDir) return
     quickLook.open({
       items: () => [e],
       cursorPath: () => e.path,
@@ -363,10 +368,14 @@ function openQuickLook(): void {
     })
     return
   }
-  if (!p.cursorEntry) return
+  // (a folder is no file to look into: Space selects it — pane.ts — and the viewer walks past the folders)
+  if (!p.cursorEntry || p.cursorEntry.isDir) return
   // several picked: Space walks those (as Peek and macOS's Quick Look do), and they stay picked — it walked the whole
   // folder, and closing left the last one alone picked
   const among = p.tab.selected.size > 1 && p.tab.selected.has(p.cursorEntry.path) ? new Set([...p.tab.selected].map((x) => x.toLowerCase())) : null
+  // items picked, and the keyboard on another (Ctrl+click took it out, Ctrl+↓ moved on): the whole list is walked and
+  // what was picked stays picked — each step selected the item on show alone, and the picked ones were lost
+  const keep = !among && p.tab.selected.size > 0 && !p.tab.selected.has(p.cursorEntry.path)
   let from: Entry[] | null = null
   let picked: Entry[] = []
   quickLook.open({
@@ -380,7 +389,7 @@ function openQuickLook(): void {
       return picked
     },
     cursorPath: () => p.cursorEntry?.path ?? null,
-    moveTo: (path) => (among ? p.focusPathOnly(path) : p.focusPath(path)),
+    moveTo: (path) => (among || keep ? p.focusPathOnly(path) : p.focusPath(path)),
     open: (e) => p.openEntry(e),
     reveal: (path) => preview.onReveal?.(path),
     closed: () => {
@@ -388,6 +397,7 @@ function openQuickLook(): void {
       void preview.show(p.previewEntry)
     },
     writable: () => !p.inArchive,
+    readOnly: () => readOnlyNotice(),
     // 写真の選別: what goes along is said, and that it is asked once while the viewer is up
     confirmRemove: (e, companions, permanent, noBin) => {
       const paths = [e.path]
@@ -413,8 +423,10 @@ function openQuickLook(): void {
     },
     hasBin: (path) => api.fs.hasRecycleBin(path),
     label: (paths, color) => labelWithUndo(paths, color),
+    // (what came back is shown by the viewer and the list's cursor goes to it: the items picked that it walks stay
+    // picked — a Ctrl+Z left the one that came back alone selected, the walk through the others ended)
     undo: async (isRedo) => {
-      await doUndo(isRedo)
+      await doUndo(isRedo, false)
       await Promise.all(panes.map((x) => x.refresh()))
     }
   })
@@ -577,7 +589,8 @@ function listsChanged(): void {
 }
 
 /** Ctrl+Z / Ctrl+Y: run the journal, then re-list both panes (the change may touch either side). */
-async function doUndo(isRedo: boolean): Promise<void> {
+/** `select` false: what came back is not selected in the lists (クイックルック shows it itself) */
+async function doUndo(isRedo: boolean, select = true): Promise<void> {
   dismissUndoToast() // (what it offered is what this undoes, or no longer the latest)
   // one still running (a big move going back): this press is not taken — said, and the preview left alone (it reopened
   // the file the running step was moving: R4)
@@ -597,9 +610,11 @@ async function doUndo(isRedo: boolean): Promise<void> {
   if (label) infoToast(isRedo ? t('やり直しました（{label}）', { label }) : t('元に戻しました（{label}）', { label }))
   // what came back (or was made again) selected where it is on show, once the lists have it
   const back = label ? steppedPaths() : []
-  void Promise.all(panes.map((p) => p.refresh())).then(() => {
-    if (back.length) for (const p of panes) p.selectPaths(back)
-  })
+  await Promise.all(panes.map((p) => p.refresh()))
+  // what came back is on a list of results again (it had been dropped from it: 元に戻しました, and nothing there) —
+  // then selected where it is on show
+  for (const p of panes) p.bringBackHits(back)
+  if (select && back.length) for (const p of panes) p.selectPaths(back)
   void preview.resumeIfPresent()
 }
 /** What a step did, said for its 元に戻す toast. Only the ones that are easy to regret: a delete, a move or copy (a
@@ -626,12 +641,20 @@ function undoOfferBase(e: UndoEntry): string | null {
           ? t('{name} を移動しました（検証済み）', { name: one(e.items[0].from) })
           : t('{n} 個の項目を移動しました（検証済み）', { n: e.items.length.toLocaleString() })
       return e.items.length === 1 ? t('{name} を移動しました', { name: one(e.items[0].from) }) : t('{n} 個の項目を移動しました', { n: e.items.length.toLocaleString() })
-    case 'copy':
+    case 'copy': {
+      // out of an archive: taken out, and to where — it said コピーしました, with nothing to tell where they went (書庫と
+      // 同じフォルダーに取り出す leaves the archive on show)
+      const into = parentOf(e.items[0]?.to ?? '') ?? ''
+      if (e.items.length && inArchive(e.items[0].from) && into)
+        return e.items.length === 1
+          ? t('{name} を「{folder}」に取り出しました', { name: one(e.items[0].from), folder: baseName(into) || into })
+          : t('{n} 個の項目を「{folder}」に取り出しました', { n: e.items.length.toLocaleString(), folder: baseName(into) || into })
       if (e.verified)
         return e.items.length === 1
           ? t('{name} をコピーしました（検証済み）', { name: one(e.items[0].from) })
           : t('{n} 個の項目をコピーしました（検証済み）', { n: e.items.length.toLocaleString() })
       return e.items.length === 1 ? t('{name} をコピーしました', { name: one(e.items[0].from) }) : t('{n} 個の項目をコピーしました', { n: e.items.length.toLocaleString() })
+    }
     case 'rename':
       return e.items.length > 1 ? t('{n} 個の項目の名前を変更しました', { n: e.items.length.toLocaleString() }) : null
     default:
@@ -1030,6 +1053,34 @@ window.addEventListener('mouseup', (e) => {
   else active().forward()
 })
 
+// the middle button: no autoscroll anywhere (the list had none; on a tab strip, the navigation pane, the home page or
+// the recycle bin it came up over a middle click meant to close a tab or open one, and the next click only ended it).
+// Its auxclick still comes
+/** where the right button went down (a menu comes where it is let go) */
+let rightPress: { x: number; y: number } | null = null
+window.addEventListener(
+  'mousedown',
+  (e) => {
+    if (e.button === 1) e.preventDefault()
+    if (e.button === 2) rightPress = { x: e.clientX, y: e.clientY }
+  },
+  true
+)
+// the right button dragged away and let go elsewhere: no menu there — Windows sends the menu where it is let go, and an
+// item of the other pane came up selected under its own menu (found 2026-10-23). The menu key and Shift+F10 press no
+// button: theirs come as ever
+window.addEventListener(
+  'contextmenu',
+  (e) => {
+    const at = rightPress
+    rightPress = null
+    if (!at || Math.hypot(e.clientX - at.x, e.clientY - at.y) <= 12) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+  },
+  true
+)
+
 // 取り出す: the preview lets go of a playing file first; once the drive is out, panes showing it go to the home page
 // (Explorer's windows go to PC). A drive coming or going redraws the home page's drive cards too
 setEjectHooks({
@@ -1426,7 +1477,8 @@ const tray = new TrayPanel({
   transfer: (kind, paths) => {
     const dest = active().tab.path
     if (!paths.length) return
-    if (isPagePath(dest)) {
+    // (a list of results: its path is the folder the search began in, out of sight — the items went there unseen)
+    if (isPagePath(dest) || active().tab.search) {
       void alert(t('移動先がありません'), t('アクティブなペインでフォルダーを開いてから、仮置きの「移動」「コピー」を押してください。'))
       return
     }
@@ -2050,6 +2102,31 @@ window.addEventListener('keydown', (e) => {
       e.preventDefault()
       if (k === 'l' || k === 'd' || e.key === 'F4') p.beginPathEdit()
       else p.focusFilter()
+    }
+  } else if (!inInput && !e.defaultPrevented && !isMenuOpen()) {
+    // the keys that move or read again, wherever the keyboard is — the home page, the navigation pane, the preview, or
+    // nowhere after a press on a part that takes none: the active pane takes them, as Explorer's do (they did nothing
+    // there: found 2026-10-23)
+    const p = active()
+    const alt = e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey
+    if (alt && (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'Home')) {
+      e.preventDefault()
+      if (e.key === 'ArrowLeft') p.back()
+      else if (e.key === 'ArrowRight') p.forward()
+      else if (e.key === 'ArrowUp') p.up()
+      else void p.navigate(homePath)
+    } else if (e.key === 'F5' && !e.shiftKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault()
+      void p.refreshOrSearch()
+    } else if (e.target === document.body && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      // the keyboard nowhere: back to the list in use, and the keys that only move go on there (a Delete or an Enter
+      // waits for the next press, with the list in front of the eyes)
+      p.focus()
+      const to = document.activeElement
+      if (to && to !== document.body && /^(Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down))$/.test(e.key)) {
+        e.preventDefault()
+        to.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, code: e.code, shiftKey: e.shiftKey, bubbles: true, cancelable: true }))
+      }
     }
   }
 })
