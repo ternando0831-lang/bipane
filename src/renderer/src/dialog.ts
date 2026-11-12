@@ -5,6 +5,7 @@ import { formatDate, formatSize } from './format'
 import { closeMenu } from './menu'
 import { tune } from './tune'
 import { TUNING } from '@shared/tuning'
+import { EASE, leave, motionOk } from './motion'
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag)
@@ -74,7 +75,7 @@ export function modal(opts: ModalOpts): Promise<string> {
     const shut = (v: string): void => {
       if (closed) return
       closed = true
-      overlay.remove()
+      leave(overlay)
       const at = stack.indexOf(box)
       if (at >= 0) stack.splice(at, 1)
       document.removeEventListener('keydown', onKey, true)
@@ -446,20 +447,48 @@ async function chooseEach(infos: ConflictInfo[], destDir: string): Promise<Map<s
   return new Map(picks.map((x) => [x.name.toLowerCase(), x.sel.value as ConflictPolicy]))
 }
 
+// Toasts come and go in a stack: the others make room for a new one and close up after one that left, instead of
+// jumping by its height (the gap between two goes with it: styles.css `#toasts { gap: 8px }`)
+const TOAST_GAP = 8
+const folded = { height: '0px', paddingTop: '0px', paddingBottom: '0px', marginTop: `-${TOAST_GAP}px`, borderTopWidth: '0px', borderBottomWidth: '0px' }
+const unfolded = (root: HTMLElement): Keyframe => {
+  const cs = getComputedStyle(root)
+  return { height: cs.height, paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom, marginTop: '0px', borderTopWidth: cs.borderTopWidth, borderBottomWidth: cs.borderBottomWidth }
+}
+function showToast(root: HTMLElement): void {
+  const stack = document.getElementById('toasts')!
+  const others = !!stack.querySelector('.toast:not(.leaving)')
+  stack.prepend(root) // (the stack is column-reverse: first = drawn last, at the bottom)
+  if (!others || !motionOk()) return
+  root.style.overflow = 'hidden'
+  const done = (): void => void (root.style.overflow = '')
+  root.animate([folded, unfolded(root)], { duration: 167, easing: EASE }).finished.then(done, done)
+}
+/** A toast whose time is up, or that was answered: it fades and the stack closes over it */
+function hideToast(root: HTMLElement): void {
+  if (root.classList.contains('leaving')) return
+  if (!root.isConnected || !motionOk()) return root.remove()
+  root.classList.add('leaving')
+  const gone = (): void => root.remove()
+  // (the fade at an even pace, as the other things that leave: on the fold's curve it was over within a frame)
+  root.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 83, easing: 'linear', fill: 'forwards' })
+  root.animate([unfolded(root), folded], { duration: 167, easing: EASE, fill: 'forwards' }).finished.then(gone, gone)
+}
+
 /** Short non-modal notice (no progress bar), e.g. 「元に戻しました」. */
 export function infoToast(message: string, ms?: number): void {
   const root = el('div', 'toast acrylic info')
   root.append(el('div', 'toast-label', message))
-  document.getElementById('toasts')!.prepend(root) // (the stack is column-reverse: first = drawn last, at the bottom)
+  showToast(root)
   // long enough to read (a sentence of 30 characters went in 1.8 s), and held while the pointer is on it, as the
   // 元に戻す toast is. A time given (「パスをコピーしました」 1.5 s) goes with 高度な設定 → 完了の通知を出しておく時間 too, as
   // its default (1.8 s) is to the one set — it named them and changed none of them (R5)
   const time = ms !== undefined ? Math.round((ms * tune.doneToastS) / TUNING.doneToastS.def) : Math.min(6000, Math.max(tune.doneToastS * 1000, 1200 + [...message].length * 70))
-  let timer = window.setTimeout(() => root.remove(), time)
+  let timer = window.setTimeout(() => hideToast(root), time)
   root.addEventListener('mouseenter', () => clearTimeout(timer))
   root.addEventListener('mouseleave', () => {
     clearTimeout(timer)
-    timer = window.setTimeout(() => root.remove(), 1500)
+    timer = window.setTimeout(() => hideToast(root), 1500)
   })
 }
 
@@ -476,19 +505,19 @@ export function actionToast(message: string, actionLabel: string, onAction: () =
   for (const old of document.querySelectorAll<HTMLElement>('#toasts > .toast.action')) if (old.dataset['msg'] === message) old.remove()
   const root = el('div', 'toast acrylic info action')
   root.dataset['msg'] = message
-  if (ms) setTimeout(() => root.remove(), ms)
+  if (ms) setTimeout(() => hideToast(root), ms)
   // like a Windows notification: the message gets the full width, the buttons their own row (never wrapped)
   const act = el('button', 'btn primary', actionLabel)
   act.addEventListener('click', () => {
-    root.remove()
+    hideToast(root)
     onAction()
   })
   const later = el('button', 'btn', t('あとで'))
-  later.addEventListener('click', () => root.remove())
+  later.addEventListener('click', () => hideToast(root))
   const actions = el('div', 'toast-actions')
   actions.append(act, later)
   root.append(el('div', 'toast-msg', message), actions)
-  document.getElementById('toasts')!.prepend(root)
+  showToast(root)
 }
 
 /**
@@ -498,7 +527,7 @@ export function actionToast(message: string, actionLabel: string, onAction: () =
  */
 let undoOffer: { root: HTMLElement; timer: number } | null = null
 export function undoToast(message: string, onUndo: () => void, ms = tune.undoToastS * 1000): void {
-  dismissUndoToast()
+  dismissUndoToast(true) // (this one takes its place: nothing to close up)
   for (const done of document.querySelectorAll('#toasts > .toast.done')) done.remove()
   const root = el('div', 'toast acrylic undo')
   const act = el('button', 'toast-cancel', t('元に戻す'))
@@ -509,20 +538,21 @@ export function undoToast(message: string, onUndo: () => void, ms = tune.undoToa
   const msg = el('div', 'toast-label', message)
   msg.title = message
   root.append(msg, act)
-  document.getElementById('toasts')!.prepend(root)
-  const offer = { root, timer: window.setTimeout(dismissUndoToast, ms) }
+  showToast(root)
+  const offer = { root, timer: window.setTimeout(() => dismissUndoToast(), ms) }
   root.addEventListener('mouseenter', () => clearTimeout(offer.timer))
   root.addEventListener('mouseleave', () => {
     clearTimeout(offer.timer)
-    offer.timer = window.setTimeout(dismissUndoToast, 3000)
+    offer.timer = window.setTimeout(() => dismissUndoToast(), 3000)
   })
   undoOffer = offer
 }
-/** The step it offered is gone (undone with Ctrl+Z, or another came after it). */
-export function dismissUndoToast(): void {
+/** The step it offered is gone (undone with Ctrl+Z, or another came after it). `now`: without the fade. */
+export function dismissUndoToast(now = false): void {
   if (!undoOffer) return
   clearTimeout(undoOffer.timer)
-  undoOffer.root.remove()
+  if (now) undoOffer.root.remove()
+  else hideToast(undoOffer.root)
   undoOffer = null
 }
 
@@ -578,7 +608,7 @@ export class ProgressToast {
   }
   private attach(): void {
     this.waiting = null
-    document.getElementById('toasts')!.prepend(this.root)
+    showToast(this.root)
   }
   private started = performance.now()
   /** [time, bytes] of the last few seconds: the speed is what they span */
@@ -654,6 +684,6 @@ export class ProgressToast {
     this.label.textContent = message
     this.sub.textContent = ''
     this.root.querySelector('.toast-cancel')?.remove()
-    setTimeout(() => this.root.remove(), isError ? Math.max(6000, tune.doneToastS * 1000) : tune.doneToastS * 1000)
+    setTimeout(() => hideToast(this.root), isError ? Math.max(6000, tune.doneToastS * 1000) : tune.doneToastS * 1000)
   }
 }

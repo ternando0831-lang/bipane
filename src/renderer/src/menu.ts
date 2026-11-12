@@ -1,4 +1,5 @@
 import { tune } from './tune'
+import { leave } from './motion'
 
 export interface MenuItem {
   label?: string
@@ -46,7 +47,7 @@ const SUBMENU_DELAY = 300
 export function closeMenu(): void {
   if (!stack.length) return
   clearTimeout(hoverTimer)
-  for (const m of stack.splice(0)) m.remove()
+  for (const m of stack.splice(0)) leave(m)
   document.removeEventListener('mousedown', onDocDown, true)
   document.removeEventListener('keydown', onDocKey, true)
   window.removeEventListener('blur', closeMenu)

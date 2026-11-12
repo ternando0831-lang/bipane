@@ -3,6 +3,7 @@ import { en } from '@shared/locales/en'
 import { fold } from '@shared/textmatch'
 import { closeMenu, svgIcon } from './menu'
 import { isDialogOpen } from './dialog'
+import { leave } from './motion'
 
 /**
  * コマンドパレット (Ctrl+K / Ctrl+Shift+P): every command, the open tabs, pinned / recent folders and the drives in
@@ -192,7 +193,7 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
   }
 
   const close = (): void => {
-    overlay.remove()
+    leave(overlay)
     document.removeEventListener('keydown', onKey, true)
     current = null
     if (prevFocus?.isConnected) prevFocus.focus({ preventScroll: true })

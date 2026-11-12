@@ -3127,6 +3127,11 @@ body:has(> .overlay) #toasts {
   box-shadow: var(--flyout-shadow);
   animation: toast-in var(--t) var(--ease);
 }
+/* on its way out (dialog.ts hideToast): nothing to press any more, and its words are cut as it folds */
+.toast.leaving {
+  pointer-events: none;
+  overflow: hidden;
+}
 @keyframes toast-in {
   from {
     opacity: 0;

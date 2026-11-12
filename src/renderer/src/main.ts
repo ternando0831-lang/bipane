@@ -66,7 +66,7 @@ import { mainTuning } from '@shared/tuning'
 import { setTimeSlack } from '@shared/compare'
 import { setTune } from './tune'
 import { forgetVisit, noteVisit } from './frecency'
-import { EASE, motionOk } from './motion'
+import { EASE, motionOk, prepareLeave } from './motion'
 import { actionToast, alert, confirm, dismissUndoToast, infoToast, prompt, undoToast } from './dialog'
 import { allLabeledPaths, batchLabelChanges, exportLabels, importLabels, onLabelsChanged } from './labels'
 import {
@@ -145,6 +145,7 @@ void api.win.accent().then(setAccent)
 // the pictures this PC's Windows codecs decode (HEIC, camera RAW…): the preview and the icon-view guess use them
 void api.inspect.imageExts().then(setWicExts)
 void loadNewFileTypes() // Windows' 「新規作成」 kinds for the new-item menus
+prepareLeave() // where a dialog, a menu and the palette fade out (motion.ts)
 api.win.onAccent(setAccent)
 // no Mica before 22H2, or when it could not be brought back after a restore (see styles.css): the page paints the
 // fallback color itself

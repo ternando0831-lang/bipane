@@ -283,7 +283,8 @@ export function emitProgress(p: any): void {
   setTimeout: (f: () => void, ms?: number) => setTimeout(f, ms),
   clearTimeout: (h: any) => clearTimeout(h)
 }
-;(globalThis as any).matchMedia = () => ({ matches: false, addEventListener() {} })
+// (no animations here — the elements have no animate(): the page says so, as Windows' 「アニメーション効果」 off does)
+;(globalThis as any).matchMedia = (q: string) => ({ matches: q.includes('prefers-reduced-motion'), addEventListener() {} })
 ;(globalThis as any).requestAnimationFrame = (f: () => void) => setTimeout(f, 0)
 
 /** let pending promise callbacks run */
