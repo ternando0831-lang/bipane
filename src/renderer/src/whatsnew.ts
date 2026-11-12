@@ -17,6 +17,13 @@ interface Notes {
 /** What each version brought, newest first. */
 const NOTES: Notes[] = [
   {
+    version: '0.18.1',
+    items: () => [
+      t('ダイアログ・メニュー・コマンドパレットは、閉じるときも短くフェードします。通知が出たり消えたりするとき、ほかの通知は跳ねずになめらかに場所を空け、詰めます'),
+      t('Electron 44.11.1 に更新しました（Chromium・PDFium・V8 の修正と、Node.js 24.22.2 を含みます）')
+    ]
+  },
+  {
     version: '0.18.0',
     items: () => [
       t('ごみ箱のページでもドラッグで範囲を選べます。大アイコンなどの表示では、絵や名前の外から押してドラッグすると範囲選択になります'),

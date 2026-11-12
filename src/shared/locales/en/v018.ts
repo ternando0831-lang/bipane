@@ -31,6 +31,12 @@ export const v018: Record<string, Phrase> = {
   // ---- folder totals ----
   'その後に変更があった古い合計です（Alt+S で数え直します）': 'A total from before something in it changed (Alt+S counts again)',
 
+  // ---- what's new in 0.18.1 ----
+  'ダイアログ・メニュー・コマンドパレットは、閉じるときも短くフェードします。通知が出たり消えたりするとき、ほかの通知は跳ねずになめらかに場所を空け、詰めます':
+    'Dialogs, menus and the command palette fade briefly as they close too. When a notification comes or goes, the others make room and close up smoothly instead of jumping',
+  'Electron 44.11.1 に更新しました（Chromium・PDFium・V8 の修正と、Node.js 24.22.2 を含みます）':
+    'Updated to Electron 44.11.1 (with fixes to Chromium, PDFium and V8, and Node.js 24.22.2)',
+
   // ---- search results ----
   '検索結果などの一覧には入れられません。フォルダーを開いてから操作してください': "You can't put items into search results or similar lists. Open a folder first"
 }
