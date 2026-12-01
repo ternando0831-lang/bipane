@@ -146,6 +146,7 @@ function sendDrivesChanged(): void {
  * smartphones switching from charging to MTP file transfer appear automatically even if not ready at 400 ms.
  */
 function scheduleDrivesChanged(followUp = false): void {
+  if (quitting) return
   if (driveTimer) clearTimeout(driveTimer)
   if (driveFollowTimer) {
     clearTimeout(driveFollowTimer)
@@ -153,16 +154,19 @@ function scheduleDrivesChanged(followUp = false): void {
   }
   driveTimer = setTimeout(() => {
     driveTimer = null
+    if (quitting) return
     forgetDrives()
     sendDrivesChanged()
     if (!followUp) return
     const first = listDrives().then(drivesSig).catch(() => '')
     driveFollowTimer = setTimeout(() => {
       driveFollowTimer = null
+      if (quitting) return
       void first.then(async (prev) => {
+        if (quitting) return
         forgetDrives()
         const now = await listDrives().then(drivesSig).catch(() => '')
-        if (now && now !== prev) sendDrivesChanged()
+        if (!quitting && now && now !== prev) sendDrivesChanged()
       })
     }, 1600)
   }, 400)
@@ -1794,6 +1798,14 @@ app.on('window-all-closed', () => app.quit())
 app.on('before-quit', () => (quitting = true))
 // the tarballs unwrapped to show them as folders can be big: not left behind in %TEMP%
 app.on('will-quit', () => {
+  if (driveTimer) {
+    clearTimeout(driveTimer)
+    driveTimer = null
+  }
+  if (driveFollowTimer) {
+    clearTimeout(driveFollowTimer)
+    driveFollowTimer = null
+  }
   dropTrees()
   forgetAllPasswords()
 })

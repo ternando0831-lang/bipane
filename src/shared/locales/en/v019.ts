@@ -36,5 +36,15 @@ export const v019: Record<string, Phrase> = {
     `${plural(v['n'] ?? '', 'item')} changed since copying. Permanently delete them? This cannot be undone.`,
   '{name} をデバイスから完全に削除しますか？この操作は元に戻せません。': 'Permanently delete {name} from the device? This cannot be undone.',
   '{n} 個の項目をデバイスから完全に削除しますか？この操作は元に戻せません。': (v) =>
-    `Permanently delete ${plural(v['n'] ?? '', 'item')} from the device? This cannot be undone.`
+    `Permanently delete ${plural(v['n'] ?? '', 'item')} from the device? This cannot be undone.`,
+
+  // ---- what's new (0.19.0) ----
+  'スマートフォンや携帯音楽プレーヤー、カメラなどのポータブル デバイス（MTP / PTP）を PC に接続すると、サイドバーとホームに表示され、中身を開いてコピー・移動・削除・プレビューできるようになりました':
+    'Portable devices (MTP / PTP) such as phones, music players and cameras now appear in the sidebar and Home when connected, and you can browse, copy, move, delete and preview their files',
+  'BitLocker でロックされたドライブやアクセスできないドライブも一覧に表示するようにし、ドライブやデバイスの抜き差しがより確実に反映されるようになりました':
+    'BitLocker-locked and inaccessible drives now appear in the drive list, and connecting or removing drives and devices updates more reliably',
+  '補助プロセス・書庫（7-Zip）・ネットワーク共有・ごみ箱・プレビュー・まとめて名前を変更・インストーラーの潜在的な不具合を多数修正しました':
+    'Fixed many underlying issues across the helper process, 7-Zip archives, network shares, the Recycle Bin, preview, Batch rename and the installer',
+  'Electron 44.11.6 に更新しました（Chromium・PDFium・V8 の修正と、Node.js 24.22.3 を含みます）':
+    'Updated to Electron 44.11.6 (with fixes from Chromium, PDFium and V8, and Node.js 24.22.3)'
 }

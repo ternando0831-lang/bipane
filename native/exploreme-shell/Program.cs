@@ -159,6 +159,10 @@ namespace ShellHost {
 
     /// <summary>Requests started and not answered yet (the exit after stdin closes waits for them).</summary>
     static int running;
+    /// <summary>Set once an op that can place a process-owned OLE data object on the clipboard ran (menu / clipWrite / dragOut).</summary>
+    static volatile bool clipboardTouched;
+    /// <summary>Set once an op that can show a visible OS window ran (props / openWith / menu / trash / share / etc.).</summary>
+    static volatile bool windowOpStarted;
     public static void BeginOp() { Interlocked.Increment(ref running); }
     public static void EndOp() { Interlocked.Decrement(ref running); }
     public static void Log(string s) {
@@ -220,21 +224,32 @@ namespace ShellHost {
       VerifyOp.CancelAll();
       Mtp.CancelAll();
       FlushClipboardNow();
-      // then let what the user started here finish: a property sheet, the recycle bin, Open with, a verb
+      // then let what the user started here finish: a property sheet, the recycle bin, Open with, a verb, or file writes
       var until = DateTime.UtcNow.AddHours(1);
       bool said = false;
       while (DateTime.UtcNow < until) {
         int ops = Thread.VolatileRead(ref running);
-        int windows = ShellOps.OwnVisibleWindows(false).Count;
+        int windows = windowOpStarted ? ShellOps.OwnVisibleWindows(false).Count : 0;
         if (ops <= 0 && windows == 0) break;
         if (!said) { Log("stdin closed; waiting for " + ops + " operation(s) and " + windows + " window(s)"); said = true; }
-        Thread.Sleep(500);
+        Thread.Sleep(100);
       }
       if (said) FlushClipboardNow(); // a verb that ran meanwhile may have put something new there
+      try { Console.Error.Flush(); } catch { }
+      // All mutating operations and visible windows have finished and the clipboard has been flushed; terminate directly
+      // so background read-only Win32/COM calls (Drives.List, Mtp.Devices) cannot stall CLR ExitProcess for 2+ seconds
+      // and hold inherited sockets or the exe lock during restart / auto-update.
+      TerminateProcess(GetCurrentProcess(), 0);
       Environment.Exit(0);
     }
 
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern IntPtr GetCurrentProcess();
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
     static void FlushClipboardNow() {
+      if (!clipboardTouched) return;
       try {
         var r = Ui.BeginInvoke((MethodInvoker)ShellOps.FlushClipboard);
         r.AsyncWaitHandle.WaitOne(2000);
@@ -248,103 +263,117 @@ namespace ShellHost {
 
     delegate string Work();
 
-    static void Run(long id, Work w) {
-      try { Reply(id, w()); } catch (Exception e) { Fail(id, e); } finally { EndOp(); }
+    static void Run(long id, Work w, bool keepAlive) {
+      try { Reply(id, w()); } catch (Exception e) { Fail(id, e); } finally { if (keepAlive) EndOp(); }
     }
     static void OnPool(long id, Work w) {
       BeginOp();
       try {
-        ThreadPool.QueueUserWorkItem(delegate { Run(id, w); });
+        ThreadPool.QueueUserWorkItem(delegate { Run(id, w, true); });
       } catch { EndOp(); throw; }
+    }
+    /// <summary>Read-only background query: nobody reads its reply after stdin closes, so never hold exit open for it.</summary>
+    static void OnPoolRead(long id, Work w) {
+      ThreadPool.QueueUserWorkItem(delegate { Run(id, w, false); });
     }
     static void OnUi(long id, Work w) {
       BeginOp();
       try {
-        Ui.BeginInvoke((MethodInvoker)delegate { Run(id, w); });
+        Ui.BeginInvoke((MethodInvoker)delegate { Run(id, w, true); });
       } catch { EndOp(); throw; }
+    }
+    static void OnUiRead(long id, Work w) {
+      Ui.BeginInvoke((MethodInvoker)delegate { Run(id, w, false); });
     }
     /// <summary>Modal shell dialogs (Open with) block their thread: give each its own STA thread.</summary>
     static void OnOwnSta(long id, Work w) {
       BeginOp();
-      var t = new Thread(delegate () { Run(id, w); });
+      var t = new Thread(delegate () { Run(id, w, true); });
       t.SetApartmentState(ApartmentState.STA);
       t.IsBackground = true;
       try { t.Start(); } catch { EndOp(); throw; }
+    }
+    /// <summary>Read-only STA query (MTP / Quick Access enumeration): runs on a background STA thread without blocking exit.</summary>
+    static void OnOwnStaRead(long id, Work w) {
+      var t = new Thread(delegate () { Run(id, w, false); });
+      t.SetApartmentState(ApartmentState.STA);
+      t.IsBackground = true;
+      t.Start();
     }
 
     static void Dispatch(long id, string op, Args a) {
       switch (op) {
         case "ping": Reply(id, J.Obj("version", J.Q("1"))); break;
-        case "list": OnPool(id, delegate { return Listing.List(a.Str("path"), a.Bool("dirsOnly")); }); break;
-        case "attrs": OnPool(id, delegate { return Listing.Attrs(a.Strs("paths")); }); break;
-        case "typeNames": OnPool(id, delegate { return Listing.TypeNames(a.Strs("exts")); }); break;
-        case "drives": OnPool(id, delegate { return Drives.List(); }); break;
-        case "volumeFs": OnPool(id, delegate { return Drives.VolumeFs(a.Str("path")); }); break;
-        case "volumeType": OnPool(id, delegate { return Drives.VolumeType(a.Str("path")); }); break;
-        case "confirmRecycle": OnPool(id, delegate { return ShellOps.ConfirmRecycle(); }); break;
+        case "list": OnPoolRead(id, delegate { return Listing.List(a.Str("path"), a.Bool("dirsOnly")); }); break;
+        case "attrs": OnPoolRead(id, delegate { return Listing.Attrs(a.Strs("paths")); }); break;
+        case "typeNames": OnPoolRead(id, delegate { return Listing.TypeNames(a.Strs("exts")); }); break;
+        case "drives": OnPoolRead(id, delegate { return Drives.List(); }); break;
+        case "volumeFs": OnPoolRead(id, delegate { return Drives.VolumeFs(a.Str("path")); }); break;
+        case "volumeType": OnPoolRead(id, delegate { return Drives.VolumeType(a.Str("path")); }); break;
+        case "confirmRecycle": OnPoolRead(id, delegate { return ShellOps.ConfirmRecycle(); }); break;
         case "icon": Thumbs.Icon(id, a); break;
         case "thumb": Thumbs.Enqueue(id, a, "thumb"); break;
         case "image": Thumbs.Enqueue(id, a, "image"); break;
         case "details": Thumbs.Enqueue(id, a, "details"); break;
-        case "imageExts": OnPool(id, delegate { return WicImage.Extensions(); }); break;
+        case "imageExts": OnPoolRead(id, delegate { return WicImage.Extensions(); }); break;
         case "fileInfo": Thumbs.Enqueue(id, a, "fileInfo"); break;
         case "certs": Thumbs.Enqueue(id, a, "certs"); break;
         case "thumbCancel": Thumbs.Cancel(a.Strs("keys")); Reply(id, "null"); break;
-        case "menu": OnUi(id, delegate { return ShellMenu.Show(a); }); break;
-        case "driveEject": OnOwnSta(id, delegate { return ShellMenu.EjectDrive(a.Str("path"), a.Bool("probe"), Hwnd(a)); }); break;
-        case "share": ShareSheet.Start(id, a.Strs("paths"), Hwnd(a)); break;
-        case "props": OnUi(id, delegate { return ShellOps.Properties(a.Strs("paths")); }); break;
+        case "menu": clipboardTouched = true; windowOpStarted = true; OnUi(id, delegate { return ShellMenu.Show(a); }); break;
+        case "driveEject": windowOpStarted = true; OnOwnSta(id, delegate { return ShellMenu.EjectDrive(a.Str("path"), a.Bool("probe"), Hwnd(a)); }); break;
+        case "share": windowOpStarted = true; ShareSheet.Start(id, a.Strs("paths"), Hwnd(a)); break;
+        case "props": windowOpStarted = true; OnUi(id, delegate { return ShellOps.Properties(a.Strs("paths")); }); break;
         // (the drag runs its own loop on the UI thread until the drop: the menus and the clipboard wait that long)
-        case "dragOut": OnUi(id, delegate { return DragOut.Run(a.Strs("paths"), Hwnd(a)); }); break;
-        case "clipWrite": OnUi(id, delegate { return ShellOps.ClipWrite(a.Strs("paths"), a.Bool("cut")); }); break;
-        case "clipRead": OnUi(id, delegate { return ShellOps.ClipRead(); }); break;
-        case "openWith": OnOwnSta(id, delegate { return ShellOps.OpenWith(a.Str("path"), Hwnd(a)); }); break;
+        case "dragOut": clipboardTouched = true; OnUi(id, delegate { return DragOut.Run(a.Strs("paths"), Hwnd(a)); }); break;
+        case "clipWrite": clipboardTouched = true; OnUi(id, delegate { return ShellOps.ClipWrite(a.Strs("paths"), a.Bool("cut")); }); break;
+        case "clipRead": OnUiRead(id, delegate { return ShellOps.ClipRead(); }); break;
+        case "openWith": windowOpStarted = true; OnOwnSta(id, delegate { return ShellOps.OpenWith(a.Str("path"), Hwnd(a)); }); break;
         case "imageRotate": OnOwnSta(id, delegate { return ImageOps.Rotate(a.Str("path"), a.Bool("cw")); }); break;
         case "imageConvert": OnOwnSta(id, delegate { return ImageOps.Convert(a.Str("path"), a.Str("dest"), a.StrOr("format", "jpeg"), a.Int("max", 0), a.Int("quality", 90)); }); break;
-        case "netMap": OnOwnSta(id, delegate { return NetDrives.MapDialog(Hwnd(a)); }); break;
-        case "netDisconnectDialog": OnOwnSta(id, delegate { return NetDrives.DisconnectDialog(Hwnd(a)); }); break;
+        case "netMap": windowOpStarted = true; OnOwnSta(id, delegate { return NetDrives.MapDialog(Hwnd(a)); }); break;
+        case "netDisconnectDialog": windowOpStarted = true; OnOwnSta(id, delegate { return NetDrives.DisconnectDialog(Hwnd(a)); }); break;
         case "netDisconnect": OnOwnSta(id, delegate { return NetDrives.Disconnect(a.Str("drive")); }); break;
-        case "trash": OnOwnSta(id, delegate { return ShellOps.Trash(a.Strs("paths"), Hwnd(a), a.Bool("silent")); }); break;
-        case "theme": OnUi(id, delegate { ShellMenu.SetDark(a.Bool("dark")); return "null"; }); break;
-        case "mica": OnPool(id, delegate { return ShellOps.ExtendFrame(new IntPtr(Convert.ToInt64(a.StrOr("hwnd", "0")))); }); break;
-        case "indexCovered": OnPool(id, delegate { return IndexSearch.Covered(a.Str("path")); }); break;
-        case "indexSearch": OnPool(id, delegate { return IndexSearch.Query(a.Str("path"), a.Str("query"), a.Bool("content"), a.Int("max", 5000), a.Bool("includeHidden"), a.Has("skip") ? a.Strs("skip").ToArray() : null); }); break;
-        case "defaultFmGet": OnPool(id, delegate { return DefaultFm.Get(a.Str("command")); }); break;
+        case "trash": windowOpStarted = true; OnOwnSta(id, delegate { return ShellOps.Trash(a.Strs("paths"), Hwnd(a), a.Bool("silent")); }); break;
+        case "theme": OnUiRead(id, delegate { ShellMenu.SetDark(a.Bool("dark")); return "null"; }); break;
+        case "mica": OnPoolRead(id, delegate { return ShellOps.ExtendFrame(new IntPtr(Convert.ToInt64(a.StrOr("hwnd", "0")))); }); break;
+        case "indexCovered": OnPoolRead(id, delegate { return IndexSearch.Covered(a.Str("path")); }); break;
+        case "indexSearch": OnPoolRead(id, delegate { return IndexSearch.Query(a.Str("path"), a.Str("query"), a.Bool("content"), a.Int("max", 5000), a.Bool("includeHidden"), a.Has("skip") ? a.Strs("skip").ToArray() : null); }); break;
+        case "defaultFmGet": OnPoolRead(id, delegate { return DefaultFm.Get(a.Str("command")); }); break;
         case "defaultFmSet": OnPool(id, delegate { return DefaultFm.Set(a.Bool("on"), a.Str("command"), a.Str("label"), a.Str("icon")); }); break;
-        case "everythingStatus": OnPool(id, delegate { return Everything.Status(); }); break;
-        case "everythingSearch": OnPool(id, delegate { return Everything.Search(a.Str("path"), a.Str("query"), a.Int("max", 5000), a.Bool("includeHidden"), a.Strs("skip").ToArray()); }); break;
+        case "everythingStatus": OnPoolRead(id, delegate { return Everything.Status(); }); break;
+        case "everythingSearch": OnPoolRead(id, delegate { return Everything.Search(a.Str("path"), a.Str("query"), a.Int("max", 5000), a.Bool("includeHidden"), a.Strs("skip").ToArray()); }); break;
         case "defaultFmRepair":OnPool(id, delegate { return DefaultFm.Repair(a.Str("command"), a.Str("label"), a.Str("icon")); }); break;
-        case "winEGet": OnPool(id, delegate { return WinE.Get(a.Str("command")); }); break;
+        case "winEGet": OnPoolRead(id, delegate { return WinE.Get(a.Str("command")); }); break;
         case "winESet": OnPool(id, delegate { return WinE.Set(a.Bool("on"), a.Str("command")); }); break;
         case "winERepair": OnPool(id, delegate { return WinE.Repair(a.Str("command")); }); break;
         case "copyFile": CopyOp.Start(id, a.Str("src"), a.Str("dst"), a.Bool("overwrite")); break;
         case "copyCancel": CopyOp.Cancel(a.Long("target")); Reply(id, "null"); break;
         case "verifyFile": VerifyOp.Start(id, a.Str("src"), a.Str("dst")); break;
         case "verifyCancel": VerifyOp.Cancel(a.Long("target")); Reply(id, "null"); break;
-        case "restoreTrash": OnOwnSta(id, delegate { return TrashRestore.Restore(a.Objs("items"), Hwnd(a)); }); break;
+        case "restoreTrash": windowOpStarted = true; OnOwnSta(id, delegate { return TrashRestore.Restore(a.Objs("items"), Hwnd(a)); }); break;
         case "purgeTrash": OnOwnSta(id, delegate { return TrashRestore.Purge(a.Objs("items"), Hwnd(a)); }); break;
-        case "emptyTrash": OnOwnSta(id, delegate { return TrashRestore.Empty(Hwnd(a)); }); break;
-        case "trashList": OnPool(id, delegate { return TrashList.List(a.Str("folder"), a.Int("max", 1000)); }); break;
-        case "whoLocks": OnPool(id, delegate { return WhoLocks.Find(a.Strs("paths")); }); break;
-        case "shellNewList": OnPool(id, delegate { return ShellNew.List(); }); break;
+        case "emptyTrash": windowOpStarted = true; OnOwnSta(id, delegate { return TrashRestore.Empty(Hwnd(a)); }); break;
+        case "trashList": OnPoolRead(id, delegate { return TrashList.List(a.Str("folder"), a.Int("max", 1000)); }); break;
+        case "whoLocks": OnPoolRead(id, delegate { return WhoLocks.Find(a.Strs("paths")); }); break;
+        case "shellNewList": OnPoolRead(id, delegate { return ShellNew.List(); }); break;
         case "shellNewCreate": OnPool(id, delegate { return ShellNew.Create(a.Str("ext"), a.Str("path")); }); break;
         case "photoDates": PhotoDates.Enqueue(id, a.Strs("paths"), a.StrOr("key", "")); break;
         case "photoDatesCancel": PhotoDates.Cancel(a.Strs("keys")); Reply(id, "null"); break;
-        case "qaList": OnOwnSta(id, delegate { return QuickAccess.List(); }); break;
+        case "qaList": OnOwnStaRead(id, delegate { return QuickAccess.List(); }); break;
         case "qaPin": OnOwnSta(id, delegate { return QuickAccess.Pin(a.Str("path")); }); break;
         case "qaUnpin": OnOwnSta(id, delegate { return QuickAccess.Unpin(a.Str("path")); }); break;
         case "shellRename": OnOwnSta(id, delegate { return ShellOps.Rename(a.Str("from"), a.Str("to")); }); break;
-        case "mtpDevices": OnOwnSta(id, delegate { return Mtp.Devices(); }); break;
-        case "mtpList": OnOwnSta(id, delegate { return Mtp.List(a.Str("path"), a.Bool("dirsOnly")); }); break;
-        case "mtpStat": OnOwnSta(id, delegate { return Mtp.Stat(a.Str("path")); }); break;
-        case "mtpParsingName": OnOwnSta(id, delegate { return Mtp.ParsingName(a.Str("path")); }); break;
+        case "mtpDevices": OnOwnStaRead(id, delegate { return Mtp.Devices(); }); break;
+        case "mtpList": OnOwnStaRead(id, delegate { return Mtp.List(a.Str("path"), a.Bool("dirsOnly")); }); break;
+        case "mtpStat": OnOwnStaRead(id, delegate { return Mtp.Stat(a.Str("path")); }); break;
+        case "mtpParsingName": OnOwnStaRead(id, delegate { return Mtp.ParsingName(a.Str("path")); }); break;
         case "mtpReadFile": Mtp.StartReadFile(id, a.Str("path"), a.Str("dest"), a.Has("maxBytes") ? a.Long("maxBytes") : 0L); break;
-        case "mtpTransfer": Mtp.StartTransfer(id, a.Str("src"), a.Str("dstDir"), a.StrOr("newName", ""), a.Bool("move"), a.Bool("overwrite"), Hwnd(a)); break;
+        case "mtpTransfer": windowOpStarted = true; Mtp.StartTransfer(id, a.Str("src"), a.Str("dstDir"), a.StrOr("newName", ""), a.Bool("move"), a.Bool("overwrite"), Hwnd(a)); break;
         case "mtpCancel": Mtp.Cancel(a.Long("target")); Reply(id, "null"); break;
-        case "mtpDelete": OnOwnSta(id, delegate { return Mtp.Delete(a.Strs("paths"), Hwnd(a)); }); break;
-        case "mtpRename": OnOwnSta(id, delegate { return Mtp.Rename(a.Str("from"), a.Str("name"), Hwnd(a)); }); break;
-        case "mtpMkdir": OnOwnSta(id, delegate { return Mtp.Mkdir(a.Str("parent"), a.Str("name"), Hwnd(a)); }); break;
-        case "mtpProps": OnUi(id, delegate { return Mtp.Properties(a.Strs("paths")); }); break;
+        case "mtpDelete": windowOpStarted = true; OnOwnSta(id, delegate { return Mtp.Delete(a.Strs("paths"), Hwnd(a)); }); break;
+        case "mtpRename": windowOpStarted = true; OnOwnSta(id, delegate { return Mtp.Rename(a.Str("from"), a.Str("name"), Hwnd(a)); }); break;
+        case "mtpMkdir": windowOpStarted = true; OnOwnSta(id, delegate { return Mtp.Mkdir(a.Str("parent"), a.Str("name"), Hwnd(a)); }); break;
+        case "mtpProps": windowOpStarted = true; OnUi(id, delegate { return Mtp.Properties(a.Strs("paths")); }); break;
         default: Fail(id, new HostError("EINVAL", "unknown op " + op)); break;
       }
     }

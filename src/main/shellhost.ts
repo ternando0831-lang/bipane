@@ -222,9 +222,26 @@ function start(): Promise<boolean> {
 }
 
 let quitting = false
-app.on('will-quit', () => {
+let waitedForHelper = false
+app.on('will-quit', (e) => {
   quitting = true
-  child?.stdin?.end()
+  const c = child
+  c?.stdin?.end()
+  // Wait briefly (up to 300 ms) for the helper to exit before main exits, so it releases its exe lock (auto-update)
+  // and any inherited handles cleanly, while still letting user-opened property sheets outlive the app past 300 ms.
+  if (waitedForHelper || !c || c.exitCode !== null || c.signalCode !== null) return
+  waitedForHelper = true
+  e.preventDefault()
+  let done = false
+  const finish = (): void => {
+    if (done) return
+    done = true
+    clearTimeout(tm)
+    c.off('exit', finish)
+    app.quit()
+  }
+  const tm = setTimeout(finish, 300)
+  c.once('exit', finish)
 })
 
 /** The app window's handle (decimal), passed as the owner of dialogs the helper shows so they come up in front. */
