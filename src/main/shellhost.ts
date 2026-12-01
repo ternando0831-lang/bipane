@@ -37,6 +37,12 @@ const exitListeners = new Set<(hadModal: boolean) => void>()
 export function onExit(fn: (hadModal: boolean) => void): void {
   exitListeners.add(fn)
 }
+const notifyListeners = new Set<(name: string) => void>()
+/** Unsolicited push notifications from the helper (e.g. "drivesChanged" from WPD / This PC watcher). */
+export function onNotify(fn: (name: string) => void): () => void {
+  notifyListeners.add(fn)
+  return () => notifyListeners.delete(fn)
+}
 
 /** Error from the helper, carrying a Node-style code (ENOENT, EACCES, …) for `describeError`. */
 export class HostError extends Error {
@@ -70,11 +76,21 @@ function exePath(): string {
 }
 
 function onLine(line: string): void {
-  let m: { id?: number; ok?: boolean; r?: unknown; code?: string; e?: string; ev?: unknown }
+  let m: { id?: number; ok?: boolean; r?: unknown; code?: string; e?: string; ev?: unknown; notify?: string }
   try {
     m = JSON.parse(line)
   } catch {
     console.error('[exploreme-shell] bad line', line.slice(0, 200))
+    return
+  }
+  if (typeof m.notify === 'string') {
+    for (const fn of notifyListeners) {
+      try {
+        fn(m.notify)
+      } catch (err) {
+        console.error('[exploreme-shell] notify handler', err)
+      }
+    }
     return
   }
   if (m.id === undefined) return

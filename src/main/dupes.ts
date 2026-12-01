@@ -14,7 +14,7 @@ import workerPath from './dupes-worker?modulePath'
 
 /** A folder's items, as much of each as the worker looks at; null when it could not be listed */
 async function itemsOf(dir: string): Promise<DupeItem[] | null> {
-  const res = await netCall(dir, () => listDir(dir), listDeadline()).catch(() => null)
+  const res = await netCall(dir, () => listDir(dir), listDeadline(), (r) => (r.error && !r.denied ? r.errorCode || true : false)).catch(() => null)
   if (!res || res.error) return null
   return res.entries.map((e) => ({
     path: e.path,

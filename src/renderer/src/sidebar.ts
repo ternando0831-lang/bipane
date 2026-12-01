@@ -2,13 +2,14 @@ import type { DriveInfo, QuickPlace } from '@shared/types'
 import { t } from '@shared/i18n'
 import { api } from './api'
 import { existsCached, forgetExists, noteDrives } from './exists'
-import { baseName, HOME_PATH, isInsideOf, isPagePath, isSamePath, joinPath, parentOf, stubEntry, TRASH_PATH } from './format'
+import { baseName, hasDragPaths, HOME_PATH, isInsideOf, isPagePath, isSamePath, joinPath, parentOf, readDragPaths, stubEntry, TRASH_PATH } from './format'
+import { isMtpPath, mtpIsDeviceRoot, noteMtpDevices } from '@shared/mtp'
 import { iconEl } from './icons'
 import { G } from './glyphs'
 import { showMenu, type MenuItem } from './menu'
 import { binDropEffect, dropEffectFor } from './pane'
 import { confirm, infoToast, prompt } from './dialog'
-import { driveMenu, probeEject } from './eject'
+import { driveMenu, forgetEjectFor, probeEject } from './eject'
 import { settings } from './state'
 import type { TrayPanel } from './tray'
 import { LABEL_COLORS, LABEL_HEX, LABEL_NAME, labelCounts, onLabelsChanged, type LabelColor } from './labels'
@@ -42,6 +43,8 @@ export interface SidebarHost {
   showLabel(color: LabelColor): void
   /** the keyboard back to the active pane's list (Esc, F6, Tab) */
   focusList(): void
+  /** called whenever drives were re-read (changed, or window regained focus): keeps Home cards & open tabs in sync */
+  onDrivesUpdated?(drives: DriveInfo[], changed: boolean, focused: boolean): void
 }
 
 export const PLACE_ICONS: Record<QuickPlace['kind'], string> = {
@@ -135,6 +138,7 @@ export class Sidebar {
   private placeList: QuickPlace[] = []
   private drives: DriveInfo[] = []
   private driveSig = ''
+  private driveSeq = 0
   /** expanded tree nodes (lower-cased paths) and their loaded children */
   private expanded = new Set<string>([PC_PATH])
   private children = new Map<string, string[]>()
@@ -196,15 +200,14 @@ export class Sidebar {
         this.renderFavorites()
       })
       .catch(() => undefined)
-    void this.loadDrives()
-    // drives come and go (USB sticks, network): Windows says so when a device arrives or leaves (main.ts
-    // WM_DEVICECHANGE); a slow poll and the window regaining focus catch the rest (the pins are looked at afresh then
-    // too: a folder may have come back or gone while the app was in the background)
-    api.fs.onDrivesChanged(() => void this.loadDrives())
-    setInterval(() => void this.loadDrives(), 60_000)
+    void this.loadDrives(false)
+    // drives come and go (USB sticks, MTP devices, network): Windows says so when a device arrives or leaves (main.ts
+    // WM_DEVICECHANGE + helper WPD/This PC watcher); a slow poll and window focus catch the rest
+    api.fs.onDrivesChanged(() => void this.loadDrives(false))
+    setInterval(() => void this.loadDrives(false), 60_000)
     window.addEventListener('focus', () => {
       forgetExists()
-      void this.loadDrives()
+      void this.loadDrives(true)
       this.markMissing(this.pinned)
     })
   }
@@ -371,11 +374,13 @@ export class Sidebar {
         // (as from the list, the home page and the tabs: it had no パスのコピー here; nor the recycle bin)
         ...(isPagePath(path)
           ? []
-          : [
-              { separator: true } as MenuItem,
-              { label: t('パスのコピー'), action: () => void api.shell.copyText(path).then(() => infoToast(t('パスをコピーしました'), 1500)) },
-              { label: t('プロパティ'), action: () => void api.shell.properties([path]) }
-            ])
+          : isMtpPath(path)
+            ? [{ separator: true } as MenuItem, { label: t('プロパティ'), action: () => void api.shell.properties([path]) }]
+            : [
+                { separator: true } as MenuItem,
+                { label: t('パスのコピー'), action: () => void api.shell.copyText(path).then(() => infoToast(t('パスをコピーしました'), 1500)) },
+                { label: t('プロパティ'), action: () => void api.shell.properties([path]) }
+              ])
       ])
     })
     if (opts.folderDrop) {
@@ -387,9 +392,9 @@ export class Sidebar {
         spring = 0
       }
       row.addEventListener('dragover', (e) => {
-        if (!e.dataTransfer?.types.includes('Files')) return
+        if (!hasDragPaths(e.dataTransfer) || mtpIsDeviceRoot(path)) return
         e.preventDefault()
-        e.dataTransfer.dropEffect = dropEffectFor(e)
+        e.dataTransfer!.dropEffect = dropEffectFor(e)
         row.classList.add('drop-target')
         if (!spring && path !== PC_PATH)
           spring = window.setTimeout(() => {
@@ -407,15 +412,15 @@ export class Sidebar {
         e.preventDefault()
         stopSpring()
         row.classList.remove('drop-target')
-        const paths = api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? []))
+        const paths = readDragPaths(e.dataTransfer, api.pathsFromFiles)
         if (paths.length) this.host.drop(paths, path, e.ctrlKey ? 'copy' : e.shiftKey ? 'move' : null)
       })
     }
     if (opts.binDrop) {
       row.addEventListener('dragover', (e) => {
-        if (!e.dataTransfer?.types.includes('Files')) return
+        if (!hasDragPaths(e.dataTransfer)) return
         e.preventDefault()
-        e.dataTransfer.dropEffect = binDropEffect(e)
+        e.dataTransfer!.dropEffect = binDropEffect(e)
         row.classList.add('drop-target')
       })
       row.addEventListener('dragleave', (e) => {
@@ -424,7 +429,7 @@ export class Sidebar {
       row.addEventListener('drop', (e) => {
         e.preventDefault()
         row.classList.remove('drop-target')
-        const paths = api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? []))
+        const paths = readDragPaths(e.dataTransfer, api.pathsFromFiles)
         if (paths.length) this.host.binDrop(paths, e.shiftKey)
       })
     }
@@ -620,33 +625,45 @@ export class Sidebar {
 
   /** the drives read again now (one mapped or let go: Windows does not always say so) */
   reloadDrives(): void {
-    void this.loadDrives()
+    void this.loadDrives(false)
   }
-  private async loadDrives(): Promise<void> {
+  private async loadDrives(focused = false): Promise<void> {
+    const my = ++this.driveSeq
+    let list: DriveInfo[]
     try {
-      this.drives = await api.fs.drives()
+      list = await api.fs.drives()
     } catch {
       return
     }
+    // Discard stale responses overtaken by a newer loadDrives() call
+    if (my !== this.driveSeq) return
+    this.drives = list
     noteDrives(this.drives)
+    noteMtpDevices(this.drives)
     // (which of them offer 取り出す: asked once per drive, in the background)
     void probeEject(this.drives).then((found) => found && this.renderTree())
     // rebuilding the rows mid-drag would swallow a drop: only touch the DOM when something changed
-    const sig = JSON.stringify(this.drives.map((d) => d.path + d.label))
-    if (sig === this.driveSig) return
-    this.driveSig = sig
-    // a drive that went away, or came back as another one under the same letter (the next USB stick): what the tree
-    // knew of it (folders read, branches open) was the old one's — its names led nowhere
-    const now = new Map(this.drives.map((d) => [d.path.toLowerCase(), d.label]))
-    for (const [root, label] of this.driveLabels) {
-      if (now.get(root) === label) continue
-      for (const k of [...this.children.keys()]) if (isInsideOf(k, root)) this.children.delete(k)
-      for (const k of [...this.expanded]) if (k !== PC_PATH && isInsideOf(k, root)) this.expanded.delete(k)
+    const sig = JSON.stringify(this.drives.map((d) => [d.path.toLowerCase(), d.label, d.type ?? 0, d.kind ?? 'drive', d.ready ?? true, !!d.locked]))
+    const changed = sig !== this.driveSig
+    if (changed) {
+      this.driveSig = sig
+      // a drive that went away, or came back as another one under the same letter (the next USB stick): what the tree
+      // knew of it (folders read, branches open) was the old one's — its names led nowhere
+      const now = new Map(this.drives.map((d) => [d.path.toLowerCase(), `${d.type ?? ''}|${d.kind ?? 'drive'}|${d.label}`]))
+      const dropped: string[] = []
+      for (const [root, info] of this.driveLabels) {
+        if (now.get(root) === info) continue
+        dropped.push(root)
+        for (const k of [...this.children.keys()]) if (isInsideOf(k, root)) this.children.delete(k)
+        for (const k of [...this.expanded]) if (k !== PC_PATH && isInsideOf(k, root)) this.expanded.delete(k)
+      }
+      if (dropped.length) forgetEjectFor(dropped)
+      this.driveLabels = now
+      this.renderTree()
     }
-    this.driveLabels = now
-    this.renderTree()
+    if (changed || focused) this.host.onDrivesUpdated?.(this.drives, changed, focused)
   }
-  /** each drive's label as last seen (root lower-cased → label) */
+  /** each drive's fingerprint as last seen (root lower-cased → type|kind|label) */
   private driveLabels = new Map<string, string>()
 
   private toggle(path: string): void {
@@ -680,7 +697,12 @@ export class Sidebar {
     rows.push(this.item(t('PC'), PC_PATH, icon(ICON_PC), { depth: 0, expandable: true, expanded: pcOpen, onToggle: () => this.toggle(PC_PATH) }))
     if (pcOpen) {
       for (const d of this.drives) {
-        const label = `${d.label} (${d.path.slice(0, 2)})`
+        const label =
+          d.kind === 'portable'
+            ? d.label
+            : d.locked
+              ? `${d.label} (${d.path.slice(0, 2)}) — ${t('ロック済み')}`
+              : `${d.label} (${d.path.slice(0, 2)})`
         const menu: MenuItem[] | undefined = driveMenu(d)
         this.addNode(rows, d.path, label, 1, iconEl(stubEntry(d.path, true, 0, true), 16), menu)
       }

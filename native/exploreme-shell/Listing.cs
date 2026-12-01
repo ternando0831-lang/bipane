@@ -18,7 +18,32 @@ namespace ShellHost {
     /// from Windows' menu on it, failed with .NET's words (R5).
     /// </summary>
     public static string ParentDir(string p) {
+      if (string.IsNullOrEmpty(p)) return null;
       string s = p.Replace('/', '\\');
+      // strip trailing separator except drive roots (C:\ and \\?\C:\)
+      while (s.Length > 1 && s.EndsWith("\\")) {
+        if (s.Length == 3 && s[1] == ':') break;
+        if (s.Length == 7 && s.StartsWith(@"\\?\") && s[5] == ':') break;
+        s = s.Substring(0, s.Length - 1);
+      }
+      // \\?\C:\... (extended local path)
+      if (s.StartsWith(@"\\?\") && !s.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) {
+        if (s.Length >= 7 && s[5] == ':' && s[6] == '\\') {
+          if (s.Length == 7) return null; // \\?\C:\ has no parent
+          int idx = s.LastIndexOf('\\');
+          if (idx <= 6) return s.Substring(0, 7); // \\?\C:\foo -> \\?\C:\
+          return s.Substring(0, idx);
+        }
+        return null;
+      }
+      // \\?\UNC\server\share\... (extended UNC path)
+      if (s.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) {
+        int server = s.IndexOf('\\', 8);
+        int share = server < 0 ? -1 : s.IndexOf('\\', server + 1);
+        int idx = s.LastIndexOf('\\');
+        if (share < 0 || idx < share) return null;
+        return s.Substring(0, idx);
+      }
       int i = s.LastIndexOf('\\');
       if (s.StartsWith(@"\\")) {
         int server = s.IndexOf('\\', 2);
@@ -33,9 +58,19 @@ namespace ShellHost {
 
     /// <summary>`\\?\` form so paths longer than MAX_PATH work.</summary>
     public static string LongPath(string p) {
-      if (p.StartsWith(@"\\?\")) return p;
-      if (p.StartsWith(@"\\")) return @"\\?\UNC\" + p.Substring(2);
-      return @"\\?\" + p;
+      if (string.IsNullOrEmpty(p)) return p;
+      string s = p.Replace('/', '\\');
+      if (s.StartsWith(@"\\?\") || s.StartsWith(@"\\.\")) return s;
+      if (s.StartsWith(@"\\")) return @"\\?\UNC\" + s.Substring(2);
+      return @"\\?\" + s;
+    }
+
+    /// <summary>Strip `\\?\` / `\\?\UNC\` prefix for APIs that refuse extended-length prefixes (e.g. GetDriveTypeW, Restart Manager).</summary>
+    public static string StripLongPrefix(string p) {
+      if (string.IsNullOrEmpty(p)) return p;
+      if (p.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return @"\\" + p.Substring(8);
+      if (p.StartsWith(@"\\?\")) return p.Substring(4);
+      return p;
     }
 
     /// <summary>A FILETIME as whole milliseconds since 1970 (written as an integer: a big listing spent much of its
@@ -63,7 +98,7 @@ namespace ShellHost {
         case 17: return new HostError("EXDEV", "not the same device: " + path);
         case 123: return new HostError("EINVAL", "invalid name: " + path);
         case 145: return new HostError("ENOTEMPTY", "not empty: " + path);
-        case 1235: return new HostError("ECANCELED", "cancelled: " + path);
+        case 1223: case 1235: return new HostError("ECANCELED", "cancelled: " + path);
         default: return new HostError("EWIN" + code, new System.ComponentModel.Win32Exception(code).Message);
       }
     }
@@ -214,13 +249,85 @@ namespace ShellHost {
   }
 
   static class Drives {
-    /// <summary>What one drive answered (filled in by its own thread; read whatever is there when its time is up).</summary>
+    // Win32 / BitLocker error codes where a volume IS present and worth showing (unlike ERROR_NOT_READY on empty slots)
+    const int ERROR_ACCESS_DENIED = 5;
+    const int ERROR_NOT_READY = 21;
+    const int ERROR_UNRECOGNIZED_VOLUME = 1005;
+    const int FVE_E_LOCKED_VOLUME = unchecked((int)0x80310000);
+
+    /// <summary>Immutable snapshot of one drive's probe result (swapped atomically by volatile reference to avoid races).</summary>
+    sealed class ProbeResult {
+      public readonly string Label, Fs;
+      public readonly double Total, Free;
+      public readonly bool Ready, Locked;
+      public readonly int Err;
+      public ProbeResult(string label, string fs, double total, double free, bool ready, bool locked, int err) {
+        Label = label; Fs = fs; Total = total; Free = free; Ready = ready; Locked = locked; Err = err;
+      }
+    }
+
+    /// <summary>Active probe per drive root: reused while a dead network drive is still timing out so repeated calls
+    /// never pile up OS threads or ManualResetEvents.</summary>
     sealed class Probe {
-      public string Root, Label = "", Fs = "";
-      public uint Type;
-      public double Total, Free;
-      public volatile bool Ready;
-      public readonly System.Threading.ManualResetEvent Done = new System.Threading.ManualResetEvent(false);
+      public readonly string Root;
+      public readonly uint Type;
+      public volatile ProbeResult Result;
+      public volatile bool Finished;
+      public readonly object WaitLock = new object();
+      public Probe(string root, uint type) { Root = root; Type = type; }
+    }
+
+    static readonly object activeLock = new object();
+    static readonly Dictionary<string, Probe> activeProbes = new Dictionary<string, Probe>(StringComparer.OrdinalIgnoreCase);
+
+    static Probe StartOrReuse(string root, uint type) {
+      lock (activeLock) {
+        Probe existing;
+        if (activeProbes.TryGetValue(root, out existing) && !existing.Finished && existing.Type == type) return existing;
+        var p = new Probe(root, type);
+        activeProbes[root] = p;
+        var t = new System.Threading.Thread(delegate () {
+          string label = "", fs = "";
+          double total = 0, free = 0;
+          bool ready = false, locked = false;
+          int err = 0;
+          try {
+            var nb = new StringBuilder(261);
+            var fb = new StringBuilder(261);
+            uint serial, maxc, flags;
+            if (Win.GetVolumeInformationW(p.Root, nb, nb.Capacity, out serial, out maxc, out flags, fb, fb.Capacity)) {
+              label = nb.ToString();
+              fs = fb.ToString();
+              ready = true;
+            } else {
+              err = Marshal.GetLastWin32Error();
+            }
+            ulong a, tt, f;
+            if (Win.GetDiskFreeSpaceExW(p.Root, out a, out tt, out f)) {
+              total = tt;
+              free = a;
+              ready = true;
+            } else if (err == 0) {
+              err = Marshal.GetLastWin32Error();
+            }
+            if (!ready) {
+              // FVE_E_LOCKED_VOLUME (BitLocker locked), ERROR_UNRECOGNIZED_VOLUME (RAW), ERROR_ACCESS_DENIED (ACL)
+              if (err == FVE_E_LOCKED_VOLUME) locked = true;
+            }
+          } catch { }
+          p.Result = new ProbeResult(label, fs, total, free, ready, locked, err);
+          p.Finished = true;
+          lock (p.WaitLock) System.Threading.Monitor.PulseAll(p.WaitLock);
+          lock (activeLock) {
+            Probe cur;
+            if (activeProbes.TryGetValue(root, out cur) && cur == p) activeProbes.Remove(root);
+          }
+        });
+        t.IsBackground = true;
+        t.Name = "drive " + p.Root;
+        t.Start();
+        return p;
+      }
     }
 
     public static string List() {
@@ -231,39 +338,34 @@ namespace ShellHost {
       // and each gets a short budget counted from the start
       for (int i = 0; i < 26; i++) {
         if ((mask & (1u << i)) == 0) continue;
-        var p = new Probe { Root = ((char)('A' + i)) + ":\\" };
-        p.Type = Win.GetDriveTypeW(p.Root);
-        probes.Add(p);
-        var t = new System.Threading.Thread(delegate () {
-          try {
-            var nb = new StringBuilder(261);
-            var fb = new StringBuilder(261);
-            uint serial, maxc, flags;
-            if (Win.GetVolumeInformationW(p.Root, nb, nb.Capacity, out serial, out maxc, out flags, fb, fb.Capacity)) {
-              p.Label = nb.ToString();
-              p.Fs = fb.ToString();
-              p.Ready = true;
-            }
-            ulong a, tt, f;
-            if (Win.GetDiskFreeSpaceExW(p.Root, out a, out tt, out f)) { p.Total = tt; p.Free = a; p.Ready = true; }
-          } catch { }
-          p.Done.Set();
-        });
-        t.IsBackground = true;
-        t.Name = "drive " + p.Root;
-        t.Start();
+        string root = ((char)('A' + i)) + ":\\";
+        uint type = Win.GetDriveTypeW(root);
+        probes.Add(StartOrReuse(root, type));
       }
       var start = DateTime.UtcNow;
       var items = new List<string>();
       foreach (var p in probes) {
         int budget = p.Type == 4 ? 1500 : 3000;
-        int left = budget - (int)(DateTime.UtcNow - start).TotalMilliseconds;
-        p.Done.WaitOne(Math.Max(0, left));
-        string display = "";
-        var fi = new SHFILEINFO();
-        if (p.Ready && Win.SHGetFileInfoW(p.Root, 0, ref fi, (uint)Marshal.SizeOf(fi), 0x200 /*DISPLAYNAME*/) != IntPtr.Zero) display = fi.szDisplayName;
-        items.Add(J.Obj("path", J.Q(p.Root), "type", p.Type.ToString(), "label", J.Q(p.Label), "display", J.Q(display),
-          "fs", J.Q(p.Fs), "total", J.N(p.Total), "free", J.N(p.Free), "ready", J.B(p.Ready)));
+        lock (p.WaitLock) {
+          while (!p.Finished) {
+            int left = budget - (int)(DateTime.UtcNow - start).TotalMilliseconds;
+            if (left <= 0) break;
+            System.Threading.Monitor.Wait(p.WaitLock, left);
+          }
+        }
+        var r = p.Result;
+        string label = r != null ? r.Label : "";
+        string fs = r != null ? r.Fs : "";
+        double total = r != null ? r.Total : 0;
+        double free = r != null ? r.Free : 0;
+        bool ready = r != null && r.Ready;
+        bool locked = r != null && r.Locked;
+        int err = r != null ? r.Err : 0;
+        // Present but unformatted (RAW) or ACL-restricted volumes are not empty card readers (ERROR_NOT_READY)
+        bool show = ready || p.Type == 4 || locked || err == ERROR_UNRECOGNIZED_VOLUME || err == ERROR_ACCESS_DENIED;
+        items.Add(J.Obj("path", J.Q(p.Root), "type", p.Type.ToString(), "label", J.Q(label),
+          "fs", J.Q(fs), "total", J.N(total), "free", J.N(free),
+          "ready", J.B(ready), "locked", J.B(locked), "show", J.B(show), "err", err.ToString()));
       }
       return J.Arr(items);
     }
@@ -272,7 +374,8 @@ namespace ShellHost {
     /// cannot be told). A mounted folder or a share is asked about itself, not about the drive it sits under.</summary>
     public static string VolumeFs(string path) {
       var root = new StringBuilder(1024);
-      if (!Win.GetVolumePathNameW(path, root, (uint)root.Capacity)) return J.Q("");
+      string target = path != null && path.Length >= 248 ? Listing.LongPath(path) : path;
+      if (!Win.GetVolumePathNameW(target, root, (uint)root.Capacity)) return J.Q("");
       var nb = new StringBuilder(261);
       var fb = new StringBuilder(261);
       uint serial, maxc, flags;
@@ -284,8 +387,10 @@ namespace ShellHost {
     /// volume itself: a USB stick mounted into a folder on C: is removable, not C:'s type. 0 when it cannot be told.</summary>
     public static string VolumeType(string path) {
       var root = new StringBuilder(1024);
-      if (!Win.GetVolumePathNameW(path, root, (uint)root.Capacity)) return "0";
-      return Win.GetDriveTypeW(root.ToString()).ToString();
+      string target = path != null && path.Length >= 248 ? Listing.LongPath(path) : path;
+      if (!Win.GetVolumePathNameW(target, root, (uint)root.Capacity)) return "0";
+      string vol = Listing.StripLongPrefix(root.ToString());
+      return Win.GetDriveTypeW(vol).ToString();
     }
   }
 }

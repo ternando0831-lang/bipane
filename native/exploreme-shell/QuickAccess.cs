@@ -45,8 +45,6 @@ namespace ShellHost {
           try { Marshal.FinalReleaseComObject(held[i]); } catch { }
         }
         held.Clear();
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
       }
     }
 

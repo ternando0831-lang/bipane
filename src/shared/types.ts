@@ -101,6 +101,8 @@ export interface DirListing {
   rows?: ListingRow[]
   prefix?: string
   error?: string
+  /** error code from OS / helper (e.g. ENETPATH) for network circuit breaker classification */
+  errorCode?: string
   /** the error was a refusal (no permission, sign-in needed), not a missing folder */
   denied?: boolean
   /** Explorer's type names for the items in this listing, by @shared/rows typeKey (the extension Windows sees in the
@@ -121,6 +123,7 @@ export interface FolderPeek {
   /** all the items that would be shown */
   total: number
   error?: string
+  errorCode?: string
   denied?: boolean
 }
 
@@ -131,6 +134,14 @@ export interface DriveInfo {
   free: number
   /** GetDriveType: 2 removable, 3 fixed, 4 network, 5 disc, 6 RAM disk (absent when not known) */
   type?: number
+  /** 'portable': MTP / PTP / WPD device without a drive letter (`mtp:\<deviceId>`) */
+  kind?: 'drive' | 'portable'
+  /** false when a volume is present but locked (BitLocker) or unformatted (RAW) */
+  ready?: boolean
+  /** true when BitLocker-locked (FVE_E_LOCKED_VOLUME) */
+  locked?: boolean
+  /** optional device subtitle (manufacturer / model / description) */
+  desc?: string
 }
 
 export interface QuickPlace {

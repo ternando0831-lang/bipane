@@ -15,15 +15,15 @@ import { clearJournal, conflictsAfter, forgetRestored, journalDays, journalRecor
 import { batchLabelChanges, LABEL_NAME, setLabel, type LabelColor } from './labels'
 import { svgIcon } from './menu'
 import { shownPath } from './opreport'
-import { forgetPutBack, liveEntry, undoStep, type UndoEntry } from './undo'
+import { forgetPutBack, liveEntry, steppedPaths, undoStep, type UndoEntry } from './undo'
 
 export interface HistoryHost {
   /** the folder the active pane shows; null on the home page or inside an archive */
   folder(): string | null
   /** show `dir` in the active pane, with `name` selected when given */
   reveal(dir: string, name?: string): void
-  /** a step was undone or an item put back from here: the panes list again */
-  changed(): void
+  /** a step was undone or an item put back from here: the panes list again (and restore matching search hits) */
+  changed(restored?: string[]): void
   /** before a step is undone from here: the preview lets go of a file it plays; after: it picks it up again if still there */
   release?(): void
   resume?(): void
@@ -306,7 +306,7 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
     }
     if (out === 'done') infoToast(t('元に戻しました（{label}）', { label: describe(e).title }))
     if (out === 'cancelled') b.disabled = false
-    else host.changed()
+    else host.changed(out === 'done' ? steppedPaths() : undefined)
     // (the journal says what changed: its listener draws the list again)
   }
 
@@ -370,6 +370,7 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
   const picked = new Set<string>()
   const keyOf = (item: TrashItem): string => `${item.path}|${item.deleted}`
   let shown: TrashItem[] = []
+  let restoring = false
   const pickAllLabel = h('label', 'hist-check')
   const pickAll = h('input', 'hist-pick-all')
   pickAll.type = 'checkbox'
@@ -379,11 +380,15 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
     const n = shown.filter((x) => picked.has(keyOf(x))).length
     // (the recycle bin page's words for the same thing: 元に戻す is Ctrl+Z's here — R5)
     restorePicked.textContent = n ? t('選んだ {n} 個の項目を元の場所に戻す', { n }) : t('選んだ項目を元の場所に戻す')
-    restorePicked.disabled = !n
+    restorePicked.disabled = restoring || !n
     pickAll.checked = n > 0 && n === shown.length
     pickAll.indeterminate = n > 0 && n < shown.length
-    pickAll.disabled = !shown.length
-    for (const box of list.querySelectorAll<HTMLInputElement>('.hist-pick')) box.checked = picked.has(box.dataset['key'] ?? '')
+    pickAll.disabled = restoring || !shown.length
+    for (const box of list.querySelectorAll<HTMLInputElement>('.hist-pick')) {
+      box.checked = picked.has(box.dataset['key'] ?? '')
+      box.disabled = restoring
+    }
+    for (const b of list.querySelectorAll<HTMLButtonElement>('.hist-acts .btn')) b.disabled = restoring
   }
   pickAll.addEventListener('change', () => {
     for (const x of shown) {
@@ -417,72 +422,94 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
     clear.hidden = !recs.length
   }
 
-  const restoreOne = async (item: TrashItem, b: HTMLButtonElement): Promise<void> => {
-    b.disabled = true
-    let r: RestoreResult
+  const restoreOne = async (item: TrashItem): Promise<void> => {
+    if (restoring) return
+    restoring = true
+    syncPicked()
     try {
-      r = await api.fs.restoreTrash([{ path: item.path, since: item.deleted, until: item.deleted }])
-    } catch (err) {
-      await alert(t('元に戻せませんでした'), (err as Error).message)
-      b.disabled = false
-      return
-    }
-    if (!r.restored.length) {
-      await alert(
-        t('元に戻せませんでした'),
-        r.blocked.length ? t('元の場所に同じ名前の項目があります') : r.missing.length ? t('ごみ箱に見つかりません') : t('ごみ箱から戻せませんでした')
-      )
-      if (!r.blocked.length) deleted = null // (gone from the bin meanwhile: read it again)
-      else b.disabled = false
+      let r: RestoreResult
+      try {
+        r = await api.fs.restoreTrash([{ path: item.path, since: item.deleted, until: item.deleted }])
+      } catch (err) {
+        restoring = false
+        syncPicked()
+        await alert(t('元に戻せませんでした'), (err as Error).message)
+        return
+      }
+      restoring = false
+      if (!r.restored.length) {
+        if (!r.blocked.length) deleted = null // (gone from the bin meanwhile: read it again)
+        if (alive && current === 'deleted') void renderDeleted()
+        else syncPicked()
+        await alert(
+          t('元に戻せませんでした'),
+          r.blocked.length ? t('元の場所に同じ名前の項目があります') : r.missing.length ? t('ごみ箱に見つかりません') : t('ごみ箱から戻せませんでした')
+        )
+        return
+      }
+      const labels = labelsOf(item)
+      if (labels.length)
+        batchLabelChanges(() => {
+          for (const [p, c] of labels) setLabel([p], c)
+        })
+      infoToast(t('元の場所に戻しました: {label}', { label: baseName(item.path) }))
+      forgetRestored([item])
+      forgetPutBack([item])
+      deleted = deleted?.filter((x) => x !== item) ?? null
+      host.changed([item.path])
       if (alive && current === 'deleted') void renderDeleted()
-      return
+    } finally {
+      if (restoring) {
+        restoring = false
+        syncPicked()
+      }
     }
-    const labels = labelsOf(item)
-    if (labels.length)
-      batchLabelChanges(() => {
-        for (const [p, c] of labels) setLabel([p], c)
-      })
-    infoToast(t('元の場所に戻しました: {label}', { label: baseName(item.path) }))
-    forgetRestored([item])
-    forgetPutBack([item])
-    deleted = deleted?.filter((x) => x !== item) ?? null
-    host.changed()
-    if (alive && current === 'deleted') void renderDeleted()
   }
 
   /** The ticked items back out of the recycle bin in one go; what could not come back is listed with why. */
   const restoreMany = async (items: TrashItem[]): Promise<void> => {
-    if (!items.length) return
-    restorePicked.disabled = true
-    let r: RestoreResult
+    if (!items.length || restoring) return
+    restoring = true
+    syncPicked()
     try {
-      r = await api.fs.restoreTrash(items.map((x) => ({ path: x.path, since: x.deleted, until: x.deleted })))
-    } catch (err) {
-      await alert(t('元に戻せませんでした'), (err as Error).message)
-      syncPicked()
-      return
-    }
-    const answer = restoreAnswers(items, r)
-    const done = items.filter((_, k) => answer[k] === 'restored')
-    if (done.length) {
-      const labels = labelsOfMany(done)
-      batchLabelChanges(() => {
-        for (const list of labels) for (const [p, c] of list) setLabel([p], c)
-      })
-      forgetRestored(done)
-      forgetPutBack(done)
-      for (const x of done) picked.delete(keyOf(x))
-      infoToast(done.length === 1 ? t('元の場所に戻しました: {label}', { label: baseName(done[0].path) }) : t('{n} 個の項目を元の場所に戻しました', { n: done.length }))
-      host.changed()
-    }
-    const left = items.map((x, k) => ({ x, a: answer[k] })).filter((l) => l.a !== 'restored')
-    // (gone from the bin meanwhile: read it again; else the ones that came back leave the list)
-    deleted = r.missing.length ? null : (deleted?.filter((x) => !done.includes(x)) ?? null)
-    if (alive && current === 'deleted') void renderDeleted()
-    if (left.length) {
-      const lines = left.slice(0, 8).map((l) => `${baseName(l.x.path)}: ${restoreWhy(l.a)}`)
-      if (left.length > 8) lines.push(t('…他 {n} 件', { n: left.length - 8 }))
-      await alert(done.length ? t('一部を元に戻せませんでした') : t('元に戻せませんでした'), lines.join('\n'))
+      let r: RestoreResult
+      try {
+        r = await api.fs.restoreTrash(items.map((x) => ({ path: x.path, since: x.deleted, until: x.deleted })))
+      } catch (err) {
+        restoring = false
+        syncPicked()
+        await alert(t('元に戻せませんでした'), (err as Error).message)
+        return
+      }
+      restoring = false
+      const answer = restoreAnswers(items, r)
+      const done = items.filter((_, k) => answer[k] === 'restored')
+      if (done.length) {
+        const labels = labelsOfMany(done)
+        batchLabelChanges(() => {
+          for (const list of labels) for (const [p, c] of list) setLabel([p], c)
+        })
+        forgetRestored(done)
+        forgetPutBack(done)
+        for (const x of done) picked.delete(keyOf(x))
+        infoToast(done.length === 1 ? t('元の場所に戻しました: {label}', { label: baseName(done[0].path) }) : t('{n} 個の項目を元の場所に戻しました', { n: done.length }))
+        host.changed(done.map((x) => x.path))
+      }
+      const left = items.map((x, k) => ({ x, a: answer[k] })).filter((l) => l.a !== 'restored')
+      // (gone from the bin meanwhile: read it again; else the ones that came back leave the list)
+      deleted = r.missing.length ? null : (deleted?.filter((x) => !done.includes(x)) ?? null)
+      if (alive && current === 'deleted') void renderDeleted()
+      else syncPicked()
+      if (left.length) {
+        const lines = left.slice(0, 8).map((l) => `${baseName(l.x.path)}: ${restoreWhy(l.a)}`)
+        if (left.length > 8) lines.push(t('…他 {n} 件', { n: left.length - 8 }))
+        await alert(done.length ? t('一部を元に戻せませんでした') : t('元に戻せませんでした'), lines.join('\n'))
+      }
+    } finally {
+      if (restoring) {
+        restoring = false
+        syncPicked()
+      }
     }
   }
 
@@ -494,6 +521,7 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
     box.type = 'checkbox'
     box.dataset['key'] = keyOf(item)
     box.checked = picked.has(keyOf(item))
+    box.disabled = restoring
     box.setAttribute('aria-label', t('選ぶ: {name}', { name: baseName(item.path) }))
     box.addEventListener('change', () => {
       if (box.checked) picked.add(keyOf(item))
@@ -510,7 +538,8 @@ export async function showHistory(host: HistoryHost, page: HistoryPage = 'steps'
     main.title = item.path
     const acts = h('div', 'hist-acts')
     const b = h('button', 'btn', t('元の場所に戻す'))
-    b.addEventListener('click', () => void restoreOne(item, b))
+    b.disabled = restoring
+    b.addEventListener('click', () => void restoreOne(item))
     acts.append(b)
     row.append(icon, main, h('span', 'hist-time', formatDate(item.deleted)), acts)
     return row

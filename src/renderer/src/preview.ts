@@ -1,4 +1,5 @@
 import type { Entry, FileDetail, FolderPeek } from '@shared/types'
+import { isMtpPath } from '@shared/mtp'
 import { t } from '@shared/i18n'
 import { formatKind } from '@shared/formats'
 import { api } from './api'
@@ -188,13 +189,15 @@ export class Preview {
     const metaH = e && before && this.meta.childElementCount ? this.meta.offsetHeight : 0
     // stepping from a picture to a picture: the one before stays until this one is ready (or the list's thumbnail of this
     // one stands in) — the stage went blank and faded in for every arrow key
-    const kind = e && !e.isDir && !e.virt && e.cloud !== 1 ? formatKind(e.ext) : null
+    const downloaded = !!e && this.download.has(e.path.toLowerCase())
+    const kind = e && !e.isDir && !e.virt && !isMtpPath(e.path) && (e.cloud !== 1 || downloaded) ? formatKind(e.ext) : null
     const prevPic = kind === 'image' || kind === 'wic' ? this.stage.querySelector<HTMLImageElement>(':scope > img.pv-image') : null
     this.head.replaceChildren()
     this.toggleHost?.replaceChildren()
     if (prevPic) {
       for (const c of [...this.stage.children]) if (c !== prevPic) c.remove()
       prevPic.classList.add('pv-prev')
+      if (e) prevPic.dataset['path'] = e.path
     } else this.stage.replaceChildren()
     this.stage.scrollTop = scrolled
     this.meta.replaceChildren()
@@ -252,6 +255,28 @@ export class Preview {
     }
     if (e.isDir) {
       this.showFolder(e, my, rows)
+      return
+    }
+    // portable devices (MTP/WPD): cannot load file:/// directly; text-like small files use fs:readHead, media/binaries
+    // show the device's own shell thumbnail without downloading huge files over USB
+    if (isMtpPath(e.path)) {
+      this.releaseMeta(my)
+      const k = formatKind(e.ext)
+      const ctx = this.context(e, my, addRow)
+      if ((k === 'markdown' || k === 'json' || k === 'csv' || k === 'ipynb' || k === null) && e.size <= 256 * 1024) {
+        try {
+          if (k === 'markdown') await this.markdown(ctx)
+          else if (k === 'json' && (await json(ctx))) return
+          else if (k === 'csv') await csv(ctx)
+          else if (k === 'ipynb' && (await notebook(ctx))) return
+          else await this.text(ctx)
+          return
+        } catch {
+          if (!ctx.alive()) return
+          this.stage.replaceChildren()
+        }
+      }
+      await this.shellThumb(e, my, t('ポータブル デバイス上のファイルです。開くと一時フォルダーに取り出して開きます'), 512)
       return
     }
     if (e.cloud) addRow(t('状態'), CLOUD_LABEL[e.cloud])
@@ -435,18 +460,25 @@ export class Preview {
     const e = ctx.e
     const img = el('img', 'pv-image')
     img.alt = e.name
+    img.dataset['path'] = e.path
     let failed = false
     img.addEventListener('load', () => ctx.row(t('寸法'), `${img.naturalWidth} × ${img.naturalHeight}`, 'System.Image.Dimensions'))
     img.addEventListener('error', () => {
       failed = true
       if (!ctx.alive()) return
       img.remove()
-      void wicImage(ctx)
+      void wicImage(ctx).catch(() => {
+        if (ctx.alive()) void ctx.fallback(t('読み込めませんでした'))
+      })
     })
-    img.addEventListener('dblclick', () => void api.shell.open(e.path))
+    img.addEventListener('dblclick', () => {
+      const p = img.dataset['path']
+      if (p) void api.shell.open(p)
+    })
     img.src = fileUrl(e.path)
     const prev = this.stage.querySelector<HTMLImageElement>(':scope > img.pv-prev')
     if (!prev) return void this.stage.append(img)
+    prev.dataset['path'] = e.path
     img.classList.add('instant')
     const listed = listedThumb(e)
     if (listed) {
@@ -579,7 +611,9 @@ export class Preview {
       const icon = iconEl(e, 128)
       icon.classList.add('pv-folder-icon')
       this.stage.append(icon)
-      void api.thumb.get({ key: `pv|dir|${e.path.toLowerCase()}|${e.mtime}`, path: e.path, px: 256, cacheOnly: e.cloud === 1, urgent: true }).then((r) => {
+      const key = `pv|dir|${e.path.toLowerCase()}|${e.mtime}|${my}`
+      this.keys.push(key)
+      void api.thumb.get({ key, path: e.path, px: 256, cacheOnly: e.cloud === 1, urgent: true }).then((r) => {
         if (my !== this.seq || !r.url || !icon.isConnected) return
         const img = el('img', 'pv-folder-pic')
         img.alt = e.name
@@ -675,10 +709,17 @@ export class Preview {
 
   /** Online-only files the user chose to open here anyway (this session). */
   private download = new Set<string>()
+  /** True when the user explicitly opted to download and view this cloud-only file in this session. */
+  isDownloaded(path: string): boolean {
+    return this.download.has(path.toLowerCase())
+  }
 
   /** Windows' thumbnail at `px` device pixels in the stage (before `before`, or first); `fallback` text when there is none. */
   private async shellThumb(e: Entry, my: number, fallback: string | null, px: number, before?: HTMLElement): Promise<void> {
-    const r = await api.thumb.get({ key: `pv|${e.path.toLowerCase()}|${e.mtime}|${px}`, path: e.path, px, cacheOnly: e.cloud === 1, urgent: true })
+    const key = `pv|thumb|${e.path.toLowerCase()}|${e.mtime}|${px}|${my}`
+    this.keys.push(key)
+    const cacheOnly = e.cloud === 1 && !this.download.has(e.path.toLowerCase())
+    const r = await api.thumb.get({ key, path: e.path, px, cacheOnly, urgent: true })
     if (my !== this.seq) return
     if (r.url) {
       const img = el('img', 'pv-image')

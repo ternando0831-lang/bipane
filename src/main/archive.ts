@@ -190,8 +190,10 @@ async function zipPaths(req: ArchiveCreateRequest, wc: WebContents): Promise<voi
     }
     zip.end()
     const finished = pipeline(zip.outputStream, stream)
+    void finished.catch(() => undefined)
     // (on, not once: a second failing file must still find a listener — an 'error' event with none throws)
     const failed = new Promise<never>((_, reject) => zip.on('error', reject))
+    void failed.catch(() => undefined)
     abort = () => {
       const err = new Error('cancelled')
       ;(zip.outputStream as unknown as { destroy(e: Error): void }).destroy(err)

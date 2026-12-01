@@ -19,7 +19,7 @@ import { G } from './glyphs'
 import { dateSlot } from './groups'
 import { labelsOfMany } from './history-panel'
 import { iconEl } from './icons'
-import { forgetRestored } from './journal'
+import { forgetAllTrashed, forgetPurged, forgetRestored } from './journal'
 import { batchLabelChanges, setLabel } from './labels'
 import { startMarquee } from './marquee'
 import { showMenu, type MenuItem } from './menu'
@@ -292,9 +292,9 @@ export class TrashView {
   purgeSelected(): Promise<void> {
     return this.purge(this.picked())
   }
-  /** 元の場所に戻す (the command bar): what is selected; with nothing selected every item shown (asked first). */
-  async restoreSelected(): Promise<void> {
-    const picked = this.picked()
+  /** 元の場所に戻す (the command bar): what is selected; with nothing selected (or `all`) every item shown (asked first). */
+  async restoreSelected(all = false): Promise<void> {
+    const picked = all ? [] : this.picked()
     if (picked.length) return this.restore(picked)
     if (!this.shown.length || this.busy) return
     const ok = await confirm(
@@ -765,8 +765,7 @@ export class TrashView {
     ])
   }
   private async restoreAll(): Promise<void> {
-    this.sel.clear()
-    await this.restoreSelected()
+    await this.restoreSelected(true)
   }
 
   private onKey(e: KeyboardEvent): void {
@@ -984,6 +983,7 @@ export class TrashView {
       if (done.length) {
         // (gone for good: Ctrl+Z's deletes no longer have them to bring back — the next Ctrl+Z went for them and said it
         // could not)
+        forgetPurged(done)
         forgetPutBack(done)
         this.drop(done)
         infoToast(done.length === 1 ? t('完全に削除しました: {label}', { label: baseName(done[0].path) }) : t('{n} 個の項目を完全に削除しました', { n: done.length }))
@@ -1021,6 +1021,7 @@ export class TrashView {
       if (!r.ok) await alert(t('ごみ箱を空にできませんでした'), r.error ?? '')
       else if (r.dryRun) infoToast(t('試験の実行のため、ごみ箱は空にしていません'))
       else {
+        forgetAllTrashed()
         forgetPutBack(this.items)
         this.drop(this.items)
         infoToast(t('ごみ箱を空にしました'))

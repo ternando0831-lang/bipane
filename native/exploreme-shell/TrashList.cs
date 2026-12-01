@@ -16,7 +16,19 @@ namespace ShellHost {
     public static string List(string folder, int max) {
       string key = TrashRestore.Norm(folder);
       if (key.Length < 3 || key[1] != ':' || key[2] != '\\') return "[]";
-      string dir = key.Substring(0, 3) + "$Recycle.Bin\\" + System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+      string volRoot = key.Substring(0, 3);
+      var vbuf = new System.Text.StringBuilder(1024);
+      string target = key.Length >= 248 ? Listing.LongPath(key) : key;
+      if (Win.GetVolumePathNameW(target, vbuf, (uint)vbuf.Capacity)) {
+        string vr = Listing.StripLongPrefix(vbuf.ToString());
+        if (vr.Length >= 3) volRoot = vr.EndsWith("\\") ? vr : vr + "\\";
+      }
+      string sid;
+      using (var id = System.Security.Principal.WindowsIdentity.GetCurrent()) {
+        if (id == null || id.User == null) return "[]";
+        sid = id.User.Value;
+      }
+      string dir = volRoot + "$Recycle.Bin\\" + sid;
       string prefix = key.EndsWith("\\") ? key : key + "\\";
       var found = new List<Item>();
       WIN32_FIND_DATAW fd;

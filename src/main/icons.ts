@@ -1,5 +1,6 @@
 import { app } from 'electron'
 import type { IconRequest, ThumbRequest, ThumbResult } from '@shared/types'
+import { isMtpPath } from '@shared/mtp'
 import * as host from './shellhost'
 import { windowsExt } from '@shared/rows'
 
@@ -22,6 +23,8 @@ async function fetchIcon(r: IconRequest): Promise<string> {
       if (!host.isHostFailure(err)) return ''
     }
   }
+  // virtual MTP paths cannot be queried by Electron's app.getFileIcon
+  if (isMtpPath(r.path)) return ''
   // fallback: Electron's own lookup (32px at most, blurry when scaled up but better than nothing)
   const img = await app.getFileIcon(r.path, { size: r.px > 32 ? 'large' : 'normal' })
   return img.isEmpty() ? '' : img.toDataURL()

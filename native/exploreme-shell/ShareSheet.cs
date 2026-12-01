@@ -109,11 +109,22 @@ namespace ShellHost {
       foreach (string p in paths) {
         var op = StorageFile.GetFileFromPathAsync(p);
         // no Task bridge in C# 5 against the OS metadata: wait for the operation's own completion callback
-        var done = new ManualResetEvent(false);
-        op.Completed = delegate (Windows.Foundation.IAsyncOperation<StorageFile> info, Windows.Foundation.AsyncStatus status) { done.Set(); };
-        if (!done.WaitOne(10000)) {
-          try { op.Cancel(); } catch { }
-          throw new HostError("ETIMEDOUT", "no answer for " + p);
+        var gate = new object();
+        bool closed = false;
+        using (var done = new ManualResetEvent(false)) {
+          try {
+            op.Completed = delegate (Windows.Foundation.IAsyncOperation<StorageFile> info, Windows.Foundation.AsyncStatus status) {
+              lock (gate) {
+                if (!closed) done.Set();
+              }
+            };
+            if (!done.WaitOne(10000)) {
+              try { op.Cancel(); } catch { }
+              throw new HostError("ETIMEDOUT", "no answer for " + p);
+            }
+          } finally {
+            lock (gate) closed = true;
+          }
         }
         if (op.Status != Windows.Foundation.AsyncStatus.Completed) throw new HostError("EFAIL", "cannot share " + p);
         files.Add(op.GetResults());

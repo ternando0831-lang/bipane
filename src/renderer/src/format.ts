@@ -1,6 +1,7 @@
 import type { Entry } from '@shared/types'
 import { intlLocale, t } from '@shared/i18n'
 import { TRASH_PATH } from '@shared/trash'
+import { isMtpPath, mtpDeviceName, mtpDeviceRoot, mtpIsProtectedRoot, mtpParent, mtpVolumeOf, normalizeMtpPath, parseMtpPath } from '@shared/mtp'
 import { typeKey } from '@shared/rows'
 
 export function formatSize(bytes: number): string {
@@ -167,6 +168,7 @@ export function sortEntries(entries: Entry[], key: SortKey, asc: boolean, folder
 
 export function parentOf(p: string): string | null {
   if (isPagePath(p)) return null
+  if (isMtpPath(p)) return mtpParent(p)
   const m = p.match(/^([A-Za-z]:\\)(.*)$/)
   if (!m) {
     // UNC: \\server\share\dir; a share's parent is its server (which lists the shares)
@@ -189,6 +191,7 @@ export function joinPath(dir: string, name: string): string {
 }
 
 export function normalizePath(p: string): string {
+  if (isMtpPath(p)) return normalizeMtpPath(p)
   let s = p.trim().replace(/\//g, '\\').replace(/"/g, '')
   if (/^[A-Za-z]:$/.test(s)) s += '\\'
   // `C:\` keeps its backslash; `\\server\share\` and `\\server\` don't (so they compare equal to the bare forms)
@@ -218,6 +221,17 @@ export function breadcrumbs(p: string): Array<{ label: string; path: string }> {
   const out: Array<{ label: string; path: string }> = []
   if (isHomePath(p)) return [{ label: t('ホーム'), path: HOME_PATH }]
   if (isTrashPath(p)) return [{ label: t('ごみ箱'), path: TRASH_PATH }]
+  if (isMtpPath(p)) {
+    const parsed = parseMtpPath(p)
+    if (!parsed) return [{ label: p, path: p }]
+    let cur = mtpDeviceRoot(parsed.deviceId)
+    out.push({ label: mtpDeviceName(parsed.deviceId), path: cur })
+    for (const part of parsed.segments) {
+      cur = joinPath(cur, part)
+      out.push({ label: part, path: cur })
+    }
+    return out
+  }
   const m = p.match(/^([A-Za-z]:\\)(.*)$/)
   if (m) {
     out.push({ label: m[1].slice(0, 2), path: m[1] })
@@ -247,13 +261,19 @@ export function breadcrumbs(p: string): Array<{ label: string; path: string }> {
 export function baseName(p: string): string {
   if (isHomePath(p)) return t('ホーム')
   if (isTrashPath(p)) return t('ごみ箱')
+  if (isMtpPath(p)) {
+    const parsed = parseMtpPath(p)
+    if (!parsed) return p
+    return parsed.segments.length ? parsed.segments[parsed.segments.length - 1] : mtpDeviceName(parsed.deviceId)
+  }
   const s = p.replace(/\\$/, '')
   const i = s.lastIndexOf('\\')
   return i >= 0 ? s.slice(i + 1) || s : s
 }
 
-/** `c:` for a drive path, `\\server\share` for a network path: what decides move vs. copy on a drag */
+/** `c:` for a drive path, `\\server\share` for a network path, `mtp:\dev\storage` for MTP: what decides move vs. copy on a drag */
 export function volumeOf(p: string): string {
+  if (isMtpPath(p)) return mtpVolumeOf(p)
   const d = p.match(/^[A-Za-z]:/)
   if (d) return d[0].toLowerCase()
   const u = p.match(/^\\\\[^\\]+\\[^\\]+/)
@@ -345,14 +365,39 @@ export function isSameFolderTransfer(paths: string[], dest: string): boolean {
  */
 export function transferProblem(paths: string[], dest: string): string | null {
   if (!paths.length) return t('項目がありません')
-  // a drive or a share dropped in (from Explorer's This PC): its name is empty, so it would land on the folder itself
-  // and "overwrite" would pour the whole drive into it
-  const root = paths.find((p) => /^[A-Za-z]:\\?$/.test(p) || /^\\\\[^\\]+(\\[^\\]+)?\\?$/.test(p))
-  if (root) return t('ドライブやネットワークの共有そのものはコピー・移動できません: {name}', { name: root })
+  // a drive, a share or a portable device/storage root dropped in: cannot be copied/moved as a whole
+  const root = paths.find((p) => /^[A-Za-z]:\\?$/.test(p) || /^\\\\[^\\]+(\\[^\\]+)?\\?$/.test(p) || mtpIsProtectedRoot(p))
+  if (root) return t('ドライブやネットワークの共有そのものはコピー・移動できません: {name}', { name: baseName(root) || root })
+  if (isMtpPath(dest)) {
+    const parsed = parseMtpPath(dest)
+    if (!parsed || parsed.segments.length === 0) return t('デバイスの直下にはコピーできません。内部ストレージなどを開いてください')
+  }
   if (isSameFolderTransfer(paths, dest)) return t('同じフォルダーです')
   const self = paths.find((p) => isInsideOf(dest, p))
   if (self) return t('フォルダーを自分自身の中には入れられません: {name}', { name: baseName(self) })
   return null
+}
+
+/** Custom drag payload type for in-app MTP item drags (native OS CF_HDROP cannot hold virtual `mtp:\` paths). */
+export const MTP_DRAG_TYPE = 'application/x-bipane-mtp'
+
+export function hasDragPaths(dt: DataTransfer | null | undefined): boolean {
+  if (!dt) return false
+  return dt.types.includes('Files') || dt.types.includes(MTP_DRAG_TYPE)
+}
+
+export function readDragPaths(dt: DataTransfer | null | undefined, fromFiles: (files: File[]) => string[]): string[] {
+  if (!dt) return []
+  const raw = dt.getData(MTP_DRAG_TYPE)
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (Array.isArray(parsed)) return parsed.filter((x): x is string => typeof x === 'string' && isMtpPath(x))
+    } catch {
+      /* ignore malformed drag payload */
+    }
+  }
+  return fromFiles(Array.from(dt.files ?? []))
 }
 
 const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i

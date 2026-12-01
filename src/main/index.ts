@@ -10,6 +10,7 @@ import { FEEDBACK_EMAIL, type FeedbackKind } from '@shared/app-info'
 import { DEFAULT_SKIP_DIRS, DEFAULT_TUNING, mainTuning, sanitizeMainTuning, type MainTuning } from '@shared/tuning'
 import { setTimeSlack } from '@shared/compare'
 import { isRecycleBinName, TRASH_PATH } from '@shared/trash'
+import { isMtpPath, normalizeMtpPath } from '@shared/mtp'
 import type {
   ArchiveCreateRequest,
   DirListing,
@@ -96,6 +97,23 @@ import { findDuplicates } from './dupes'
 import { isDefaultFileManager, isWinE, repairDefaultFileManager, setDefaultFileManager, setWinE } from './defaultfm'
 import { checkForUpdates, initUpdates, installUpdate, onUpdateStateChange, updateState } from './updater'
 import { qaList, qaPin, qaUnpin, renameThroughShell, shellRename, watchQuickAccess } from './quickaccess'
+import {
+  checkMtpConflicts,
+  deleteMtp,
+  existsMtp,
+  listMtpDir,
+  listMtpDirForPage,
+  listMtpSubdirs,
+  mkdirMtp,
+  openMtpInExplorer,
+  openMtpProperties,
+  peekMtpDir,
+  readMtpHeadBytes,
+  renameMtp,
+  runMtpOp,
+  statMtp,
+  takeOutMtpToOpen
+} from './mtpfs'
 import { loginItemAllowed, loginItemOn, loginItemState, noteHiddenToTray, repairLoginItem, setLoginItem, showTray, startedInBackground, trayLanguageChanged, trayUpdateReady, type TrayActions } from './resident'
 
 let win: BrowserWindow | null = null
@@ -104,6 +122,51 @@ let win: BrowserWindow | null = null
  *  in before the page was ready — handed over once when the renderer has booted; after that they go straight in. */
 const launchQueue: string[] = []
 let rendererBooted = false
+/** Drive/device change arrived while renderer was not booted or window was hidden; flushed once ready/shown. */
+let drivesPending = false
+let driveTimer: NodeJS.Timeout | null = null
+let driveFollowTimer: NodeJS.Timeout | null = null
+
+function drivesSig(drives: Array<{ path: string; label: string; type?: number; kind?: string; ready?: boolean; locked?: boolean }>): string {
+  return JSON.stringify(drives.map((d) => [d.path.toLowerCase(), d.label, d.type ?? 0, d.kind ?? 'drive', d.ready ?? true, !!d.locked]))
+}
+
+function sendDrivesChanged(): void {
+  if (win && !win.isDestroyed() && rendererBooted && win.isVisible()) {
+    drivesPending = false
+    win.webContents.send('fs:drivesChanged')
+  } else {
+    drivesPending = true
+  }
+}
+
+/**
+ * Coalesce rapid WM_DEVICECHANGE / WPD / This PC shell notifications, clear cached drives, and notify the renderer.
+ * When `followUp` is true (arrival / devnodes / WPD), re-check once 1.6 s later so slow-mounting USB drives or
+ * smartphones switching from charging to MTP file transfer appear automatically even if not ready at 400 ms.
+ */
+function scheduleDrivesChanged(followUp = false): void {
+  if (driveTimer) clearTimeout(driveTimer)
+  if (driveFollowTimer) {
+    clearTimeout(driveFollowTimer)
+    driveFollowTimer = null
+  }
+  driveTimer = setTimeout(() => {
+    driveTimer = null
+    forgetDrives()
+    sendDrivesChanged()
+    if (!followUp) return
+    const first = listDrives().then(drivesSig).catch(() => '')
+    driveFollowTimer = setTimeout(() => {
+      driveFollowTimer = null
+      void first.then(async (prev) => {
+        forgetDrives()
+        const now = await listDrives().then(drivesSig).catch(() => '')
+        if (now && now !== prev) sendDrivesChanged()
+      })
+    }, 1600)
+  }, 400)
+}
 
 function pathFromArgv(argv: string[], cwd: string): string | null {
   // dev: electron.exe <app dir> [args]; packaged: app.exe [args] — drop switches and the app dir itself
@@ -237,6 +300,11 @@ function createWindow(): void {
   win.on('show', () => {
     shownOnce = true
     setWatchHidden(false)
+    forgetDrives()
+    if (drivesPending && win && !win.isDestroyed() && rendererBooted) {
+      drivesPending = false
+      win.webContents.send('fs:drivesChanged')
+    }
     if (qaPending && win && !win.isDestroyed()) {
       qaPending = false
       win.webContents.send('qa:changed')
@@ -277,22 +345,18 @@ function createWindow(): void {
     // the settings window belongs to the main one: it would otherwise keep the app running on its own
     if (settingsWin && !settingsWin.isDestroyed()) settingsWin.close()
   })
-  // a USB stick, a card or a disc comes or goes: the drive list is asked again now instead of at the next minute's
-  // poll. WM_DEVICECHANGE with DBT_DEVICEARRIVAL / DBT_DEVICEREMOVECOMPLETE (volumes are announced to every top-level
-  // window); several come at once for one device
-  let driveTimer: NodeJS.Timeout | null = null
+  // a USB stick, a card, a disc or a portable device (MTP/WPD) comes or goes: listen to DBT_DEVICEARRIVAL (0x8000),
+  // DBT_DEVICEREMOVECOMPLETE (0x8004) and DBT_DEVNODES_CHANGED (0x0007), plus helper's WPD/This PC push notifications
   win.hookWindowMessage(0x219, (wParam) => {
     const ev = wParam.length >= 4 ? wParam.readUInt32LE(0) : 0
-    if (ev !== 0x8000 && ev !== 0x8004) return
-    if (driveTimer) clearTimeout(driveTimer)
-    driveTimer = setTimeout(() => {
-      driveTimer = null
-      forgetDrives()
-      if (win && !win.isDestroyed()) win.webContents.send('fs:drivesChanged')
-    }, 400)
+    if (ev !== 0x8000 && ev !== 0x8004 && ev !== 0x0007) return
+    scheduleDrivesChanged(ev !== 0x8004)
   })
   // folder watches hold handles that block renaming / ejecting what they are under: only while in front (fsops.ts)
-  win.on('focus', () => setWatchForeground(true))
+  win.on('focus', () => {
+    setWatchForeground(true)
+    forgetDrives()
+  })
   win.on('blur', () => setWatchForeground(false))
   win.on('minimize', () => setWatchForeground(false))
   // The renderer is local UI only: never let it navigate away (e.g. a file dropped outside a drop zone)
@@ -647,9 +711,10 @@ function wrap<T extends unknown[], R>(fn: (...args: T) => Promise<R> | R) {
  *  one that does not answer gets its "no answer" in time, not after a minute. `forPage`: the helper's rows as they
  *  are, for the page to make into entries (listDirForPage); else entries. */
 async function listAny(p: string, forPage = false): Promise<DirListing> {
+  if (isMtpPath(p)) return forPage ? listMtpDirForPage(p) : listMtpDir(p)
   let r: DirListing
   try {
-    r = await netCall(p, () => (forPage ? listDirForPage(p) : listDir(p)), listDeadline(), (x) => !!x.error && !x.denied)
+    r = await netCall(p, () => (forPage ? listDirForPage(p) : listDir(p)), listDeadline(), (x) => (x.error && !x.denied ? x.errorCode || true : false))
   } catch (err) {
     if (err instanceof NetDownError) return { path: p, entries: [], error: err.message }
     throw err
@@ -664,14 +729,19 @@ async function listAny(p: string, forPage = false): Promise<DirListing> {
 function registerIpc(): void {
   // items inside an archive are taken out by the copy engine (fsops.ts) through archivefs.ts
   setArchiveStager({ which: archiveSources, stage: stageArchiveItems })
+  // portable devices (WPD) and This PC shell notifications pushed by exploreme-shell
+  shellhost.onNotify((name) => {
+    if (name === 'drivesChanged') scheduleDrivesChanged(true)
+  })
   // ---- fs ----
   ipc.handle('fs:list', wrap((p: string) => listAny(p, true)))
   ipc.handle(
     'fs:peek',
     wrap(async (p: string, max: number, showHidden: boolean): Promise<FolderPeek> => {
       const n = Math.max(0, Math.min(1000, Math.floor(Number(max) || 0)))
+      if (isMtpPath(p)) return peekMtpDir(p, n, showHidden === true)
       try {
-        return await netCall(p, () => peekDir(p, n, showHidden === true), listDeadline(), (x) => !!x.error && !x.denied)
+        return await netCall(p, () => peekDir(p, n, showHidden === true), listDeadline(), (x) => (x.error && !x.denied ? x.errorCode || true : false))
       } catch (err) {
         if (err instanceof NetDownError) return { path: p, entries: [], total: 0, error: err.message }
         throw err
@@ -691,6 +761,7 @@ function registerIpc(): void {
     'fs:subdirs',
     // (one collator for the sort: localeCompare with options made one per comparison — slow for WinSxS's 24,000)
     wrap(async (d: string, showHidden?: boolean) => {
+      if (isMtpPath(d)) return (await listMtpSubdirs(d)).sort(SUBDIR_ORDER.compare)
       let names: string[]
       try {
         names = await netCall(d, () => listSubdirs(d, showHidden === true), listDeadline())
@@ -708,6 +779,7 @@ function registerIpc(): void {
   ipc.handle(
     'fs:exists',
     wrap(async (p: string) => {
+      if (isMtpPath(p)) return existsMtp(p)
       try {
         await netCall(p, () => fs.access(p))
         return true
@@ -719,6 +791,7 @@ function registerIpc(): void {
   ipc.handle(
     'fs:stat',
     wrap(async (p: string): Promise<StatInfo | null> => {
+      if (isMtpPath(p)) return statMtp(p)
       try {
         const st = await netCall(p, () => fs.stat(p))
         return { isDir: st.isDirectory(), size: st.isDirectory() ? 0 : st.size, mtime: st.mtimeMs, birthtime: st.birthtimeMs }
@@ -762,6 +835,12 @@ function registerIpc(): void {
         if (sh) s = sh
       }
       if (/^[A-Za-z]:$/.test(s)) s += '\\'
+      // portable devices (mtp:\<deviceId>\...): absolute or relative to an MTP base folder
+      if (isMtpPath(s) || (isMtpPath(base) && s && !/^[A-Za-z]:/.test(s) && !s.startsWith('\\\\'))) {
+        const target = isMtpPath(s) ? normalizeMtpPath(s) : normalizeMtpPath(normalizeMtpPath(base) + '\\' + s.replace(/^\.\\/, ''))
+        const st = await statMtp(target)
+        return st ? { path: target, kind: st.isDir ? 'dir' : 'file' } : { path: target, kind: 'missing' }
+      }
       // `\\server` alone lists its shares; path.resolve would read it as `\server` on the current drive
       const server = s.match(/^\\\\([^\\?.][^\\]*)\\?$/)
       if (server) {
@@ -803,30 +882,35 @@ function registerIpc(): void {
   ipc.handle(
     'fs:readHead',
     // (open, read and close as one call: on a server past its deadline the file is still closed when the open ends)
-    wrap((p: string, maxBytes: number) =>
-      netCall(p, async () => {
-        const fh = await fs.open(p, 'r')
-        try {
-          const want = Number.isFinite(maxBytes) ? maxBytes : 64 * 1024
-          const buf = Buffer.alloc(Math.max(1, Math.min(want, 1024 * 1024)))
-          const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
-          const st = await fh.stat()
-          const slice = buf.subarray(0, bytesRead)
-          const truncated = st.size > bytesRead
-          const decoded = decodeText(slice, truncated)
-          return { ...decoded, truncated }
-        } finally {
-          await fh.close()
-        }
-      })
-    )
+    wrap(async (p: string, maxBytes: number) => {
+      if (isMtpPath(p)) {
+        const { buf, truncated } = await readMtpHeadBytes(p, maxBytes)
+        return { ...decodeText(buf, truncated), truncated }
+      }
+      return netCall(p, async () => {
+            const fh = await fs.open(p, 'r')
+            try {
+              const want = Number.isFinite(maxBytes) ? maxBytes : 64 * 1024
+              const buf = Buffer.alloc(Math.max(1, Math.min(want, 1024 * 1024)))
+              const { bytesRead } = await fh.read(buf, 0, buf.length, 0)
+              const st = await fh.stat()
+              const slice = buf.subarray(0, bytesRead)
+              const truncated = st.size > bytesRead
+              const decoded = decodeText(slice, truncated)
+              return { ...decoded, truncated }
+            } finally {
+              await fh.close()
+            }
+          })
+    })
   )
   // (on a server: in turn with the other calls there, as every call that touches a path — R4)
-  ipc.handle('fs:mkdir', wrap((p: string) => netCall(p, () => fs.mkdir(p))))
-  ipc.handle('fs:createFile', wrap((p: string) => netCall(p, () => fs.writeFile(p, '', { flag: 'wx' }))))
+  ipc.handle('fs:mkdir', wrap((p: string) => (isMtpPath(p) ? mkdirMtp(p) : netCall(p, () => fs.mkdir(p)))))
+  ipc.handle('fs:createFile', wrap((p: string) => (isMtpPath(p) ? Promise.reject(new Error(t('この場所では空のファイルを直接作成できません'))) : netCall(p, () => fs.writeFile(p, '', { flag: 'wx' })))))
   ipc.handle(
     'fs:rename',
     wrap(async (from: string, to: string) => {
+      if (isMtpPath(from)) return renameMtp(from, to)
       if (await netCall(from, () => renameBlocked(from, to))) throw Object.assign(new Error('exists'), { code: 'EEXIST' })
       // a pane showing the inside of the folder holds a watch that would make Windows refuse the rename
       try {
@@ -849,10 +933,15 @@ function registerIpc(): void {
       }
     })
   )
-  ipc.handle('fs:trash', wrap((paths: string[]) => trashPaths(paths)))
-  // (a fixed disk, asked of the volume itself; a network path has none — and is not asked of, so a silent server
-  // cannot hold this up)
-  ipc.handle('fs:hasRecycleBin', wrap((p: string) => (typeof p === 'string' && !serverOf(p) ? isFixedDrive(p) : false)))
+  ipc.handle(
+    'fs:trash',
+    wrap(async (paths: string[]) => {
+      if (paths.some(isMtpPath)) throw Object.assign(new Error(t('このドライブにはごみ箱がないため、ごみ箱には入りません。')), { code: 'ENOTSUP' })
+      return trashPaths(paths)
+    })
+  )
+  // (a fixed disk, asked of the volume itself; a network path or portable MTP device has no recycle bin)
+  ipc.handle('fs:hasRecycleBin', wrap((p: string) => (typeof p === 'string' && !isMtpPath(p) && !serverOf(p) ? isFixedDrive(p) : false)))
   ipc.handle('fs:restoreTrash', wrap((items: Array<{ path: string; since: number; until?: number }>) => restoreTrash(items)))
   ipc.handle('fs:trashList', wrap((folder: string, max: number) => trashList(folder, max)))
   // (keys only — "", "/" or ".ext": nothing the helper is asked about is a path)
@@ -864,9 +953,40 @@ function registerIpc(): void {
   )
   ipc.handle('fs:purgeTrash', wrap((items: Array<{ path: string; since: number; until?: number }>) => purgeTrash(items)))
   ipc.handle('fs:emptyTrash', wrap(() => emptyTrash()))
-  ipc.handle('fs:remove', wrap((paths: string[]) => removePaths(paths)))
-  ipc.handle('fs:checkConflicts', wrap((s: string[], d: string) => checkConflicts(s, d, archiveStat)))
-  ipc.handle('fs:cloud', wrap((ps: string[]) => cloudStates(Array.isArray(ps) ? ps.filter((p) => typeof p === 'string') : [])))
+  ipc.handle(
+    'fs:remove',
+    wrap(async (paths: string[]) => {
+      const mtp = paths.filter(isMtpPath)
+      const local = paths.filter((p) => !isMtpPath(p))
+      if (mtp.length) await deleteMtp(mtp)
+      if (local.length) await removePaths(local)
+    })
+  )
+  ipc.handle(
+    'fs:checkConflicts',
+    wrap((s: string[], d: string) => (isMtpPath(d) || s.some(isMtpPath) ? checkMtpConflicts(s, d) : checkConflicts(s, d, archiveStat)))
+  )
+  ipc.handle(
+    'fs:cloud',
+    wrap(async (ps: string[]) => {
+      const list = Array.isArray(ps) ? ps.filter((p) => typeof p === 'string') : []
+      if (!list.some(isMtpPath)) return cloudStates(list)
+      const localIdx: number[] = []
+      const localPaths: string[] = []
+      list.forEach((p, i) => {
+        if (!isMtpPath(p)) {
+          localIdx.push(i)
+          localPaths.push(p)
+        }
+      })
+      const out = list.map(() => 0 as const)
+      if (!localPaths.length) return out
+      const got = await cloudStates(localPaths)
+      const res: number[] = [...out]
+      localIdx.forEach((idx, k) => (res[idx] = got[k]))
+      return res
+    })
+  )
   ipc.handle('fs:hash', wrap((req: { id: string; path: string }) => hashFile(req)))
   ipc.handle('fs:newFileTypes', () => newFileTypes())
   ipc.handle('fs:createFromTemplate', wrap((ext: string, p: string) => createFromTemplate(ext, p)))
@@ -900,7 +1020,9 @@ function registerIpc(): void {
       return { unblocked, failed }
     })
   )
-  ipc.handle('fs:run', (e, req: OpRequest) => runOp(req, e.sender))
+  ipc.handle('fs:run', (e, req: OpRequest) =>
+    isMtpPath(req.destDir) || req.sources.some(isMtpPath) || req.targets?.some(isMtpPath) ? runMtpOp(req, e.sender) : runOp(req, e.sender)
+  )
   ipc.handle('fs:cancel', wrap((id: string) => cancelOp(id)))
   // a change the page makes in several steps (renames through temporary names): counted as writing, so closing asks
   // first — closed half-way, items were left under their temporary ".__tmp_" names
@@ -944,12 +1066,21 @@ function registerIpc(): void {
     if (!isWinPath(p)) throw new Error(t('開けない場所です'))
     return p
   }
-  ipc.handle('shell:open', wrap((p: string) => shellx.openPath(fullPath(p))))
-  ipc.handle('shell:openInExplorer', wrap((p: string) => shellx.openInExplorer(isShellFolder(p) ? p : fullPath(p))))
+  ipc.handle(
+    'shell:open',
+    wrap(async (p: string) => (isMtpPath(p) ? shellx.openPath(await takeOutMtpToOpen(p)) : shellx.openPath(fullPath(p))))
+  )
+  ipc.handle(
+    'shell:openInExplorer',
+    wrap((p: string) => (isMtpPath(p) ? openMtpInExplorer(p) : shellx.openInExplorer(isShellFolder(p) ? p : fullPath(p))))
+  )
   ipc.handle('shell:share', wrap((ps: string[]) => shellx.share(Array.isArray(ps) ? ps.filter((p) => typeof p === 'string') : [])))
   ipc.handle('shell:codeEditor', () => shellx.codeEditor())
   ipc.handle('shell:openInCode', wrap((p: string) => shellx.openInCode(fullPath(p))))
-  ipc.handle('shell:openWith', wrap((p: string) => shellx.openWith(fullPath(p))))
+  ipc.handle(
+    'shell:openWith',
+    wrap(async (p: string) => (isMtpPath(p) ? shellx.openWith(await takeOutMtpToOpen(p)) : shellx.openWith(fullPath(p))))
+  )
   ipc.handle('shell:canEject', wrap((root: string) => shellx.canEject(root)))
   ipc.handle('shell:eject', wrap((root: string) => shellx.eject(root)))
   ipc.handle('shell:rotateImage', wrap((p: unknown, cw: unknown) => shellx.rotateImage(p as string, cw === true)))
@@ -962,8 +1093,15 @@ function registerIpc(): void {
       return shellx.networkDrive({ action, drive: typeof req.drive === 'string' ? req.drive : undefined })
     })
   )
-  ipc.handle('shell:showInExplorer', wrap((p: string) => shellx.showInExplorer(fullPath(p))))
-  ipc.handle('shell:properties', wrap((ps: string[]) => shellx.showProperties(Array.isArray(ps) ? ps.map(fullPath) : [])))
+  ipc.handle('shell:showInExplorer', wrap((p: string) => (isMtpPath(p) ? openMtpInExplorer(p) : shellx.showInExplorer(fullPath(p)))))
+  ipc.handle(
+    'shell:properties',
+    wrap((ps: string[]) => {
+      if (!Array.isArray(ps) || !ps.length) return
+      if (ps.every(isMtpPath)) return openMtpProperties(ps)
+      return shellx.showProperties(ps.map(fullPath))
+    })
+  )
   ipc.handle('shell:openTerminal', wrap((d: string) => shellx.openTerminal(fullPath(d))))
   ipc.handle('shell:copyFiles', wrap((paths: string[], cut: boolean) => shellx.copyFilesToClipboard(paths, cut)))
   ipc.handle('shell:readFiles', wrap(() => shellx.readFilesFromClipboard()))
@@ -1241,6 +1379,12 @@ function registerIpc(): void {
   })
   ipc.handle('app:launchPaths', () => {
     rendererBooted = true
+    if (drivesPending && win && !win.isDestroyed()) {
+      drivesPending = false
+      setImmediate(() => {
+        if (win && !win.isDestroyed()) win.webContents.send('fs:drivesChanged')
+      })
+    }
     return launchQueue.splice(0)
   })
   // (given up on before the page could hear it — the exe missing at the start: it asks)

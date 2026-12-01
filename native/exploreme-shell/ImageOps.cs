@@ -106,30 +106,48 @@ namespace ShellHost {
     public static string Convert(string path, string dest, string format, int max, int quality) {
       bool jpeg = format == "jpeg";
       quality = Math.Max(30, Math.Min(100, quality));
-      using (var fs = Win.OpenRead(path)) {
-        CheckSize(fs);
-        BitmapDecoder dec = Decode(fs, BitmapCacheOption.OnLoad);
-        var frame = dec.Frames[0];
-        BitmapSource src = frame;
-        int w = frame.PixelWidth, h = frame.PixelHeight;
-        double s = max > 0 ? Math.Min(1.0, (double)max / Math.Max(w, h)) : 1.0;
-        if (s < 1) src = new TransformedBitmap(src, new ScaleTransform(s, s));
-        var turn = WicImage.OrientTransform(WicImage.Orientation(frame));
-        if (turn != null) src = new TransformedBitmap(src, turn);
-        BitmapEncoder enc;
-        BitmapMetadata md = null;
-        if (jpeg) {
-          src = OnWhite(src);
-          enc = new JpegBitmapEncoder { QualityLevel = quality };
-          // a JPEG from a JPEG keeps the camera's details, upright now; from another format (HEIC, a camera's RAW), the
-          // date taken and the camera at least (the new file had none: R5)
-          md = dec is JpegBitmapDecoder ? Upright(frame) : Carried(frame);
-        } else {
-          enc = new PngBitmapEncoder();
+      if (Win.GetFileAttributesW(Listing.LongPath(dest)) != Win.INVALID_ATTRIBUTES)
+        throw new HostError("EEXIST", "already exists: " + dest);
+      string dir = Listing.ParentDir(dest);
+      if (string.IsNullOrEmpty(dir)) throw new HostError("EINVAL", "no folder: " + dest);
+      string tmp = (dir.EndsWith("\\") ? dir : dir + "\\") + "~exploreme-" + Guid.NewGuid().ToString("N").Substring(0, 12) + ".part";
+      try {
+        int outW, outH;
+        using (var fs = Win.OpenRead(path)) {
+          CheckSize(fs);
+          BitmapDecoder dec = Decode(fs, BitmapCacheOption.OnLoad);
+          var frame = dec.Frames[0];
+          BitmapSource src = frame;
+          int w = frame.PixelWidth, h = frame.PixelHeight;
+          double s = max > 0 ? Math.Min(1.0, (double)max / Math.Max(w, h)) : 1.0;
+          if (s < 1) src = new TransformedBitmap(src, new ScaleTransform(s, s));
+          var turn = WicImage.OrientTransform(WicImage.Orientation(frame));
+          if (turn != null) src = new TransformedBitmap(src, turn);
+          BitmapEncoder enc;
+          BitmapMetadata md = null;
+          if (jpeg) {
+            src = OnWhite(src);
+            enc = new JpegBitmapEncoder { QualityLevel = quality };
+            // a JPEG from a JPEG keeps the camera's details, upright now; from another format (HEIC, a camera's RAW), the
+            // date taken and the camera at least (the new file had none: R5)
+            md = dec is JpegBitmapDecoder ? Upright(frame) : Carried(frame);
+          } else {
+            enc = new PngBitmapEncoder();
+          }
+          outW = src.PixelWidth;
+          outH = src.PixelHeight;
+          enc.Frames.Add(BitmapFrame.Create(src, null, md, null));
+          using (var outFs = CreateNew(tmp)) enc.Save(outFs);
         }
-        enc.Frames.Add(BitmapFrame.Create(src, null, md, null));
-        using (var outFs = CreateNew(dest)) enc.Save(outFs);
-        return J.Obj("w", src.PixelWidth.ToString(), "h", src.PixelHeight.ToString());
+        // Atomic move without REPLACE_EXISTING: if dest appeared concurrently, fail EEXIST and delete tmp in finally
+        if (!MoveFileExW(Listing.LongPath(tmp), Listing.LongPath(dest), MOVEFILE_WRITE_THROUGH)) {
+          int err = Marshal.GetLastWin32Error();
+          if (err == 80 || err == 183) throw new HostError("EEXIST", "already exists: " + dest);
+          throw Listing.ErrorFor(err, dest);
+        }
+        return J.Obj("w", outW.ToString(), "h", outH.ToString());
+      } finally {
+        Win.DeleteFileW(Listing.LongPath(tmp)); // (gone already once moved into place)
       }
     }
 
@@ -219,17 +237,28 @@ namespace ShellHost {
     static BitmapSource OnWhite(BitmapSource src) {
       if (!WicImage.HasAlpha(ref src)) return src.Format == PixelFormats.Bgr24 ? src : new FormatConvertedBitmap(src, PixelFormats.Bgr24, null, 0);
       // (HasAlpha gave it back as Bgra32)
-      int w = src.PixelWidth, h = src.PixelHeight, stride = w * 4;
-      var px = new byte[stride * h];
-      src.CopyPixels(px, stride, 0);
-      var outPx = new byte[w * 3 * h];
-      for (int i = 0, o = 0; i < px.Length; i += 4, o += 3) {
-        int a = px[i + 3];
-        outPx[o] = (byte)((px[i] * a + 255 * (255 - a)) / 255);
-        outPx[o + 1] = (byte)((px[i + 1] * a + 255 * (255 - a)) / 255);
-        outPx[o + 2] = (byte)((px[i + 2] * a + 255 * (255 - a)) / 255);
+      int w = src.PixelWidth, h = src.PixelHeight;
+      if ((long)w * 4 > int.MaxValue || (long)w * h > WicImage.MaxPixels) throw new HostError("ETOOBIG", "too big");
+      int inStride = w * 4, outStride = w * 3;
+      int stripMax = Math.Max(1, Math.Min(h, (4 * 1024 * 1024) / Math.Max(1, inStride)));
+      var dst = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr24, null);
+      var px = new byte[inStride * stripMax];
+      var outPx = new byte[outStride * stripMax];
+      for (int y = 0; y < h; y += stripMax) {
+        int rows = Math.Min(stripMax, h - y);
+        var rect = new System.Windows.Int32Rect(0, y, w, rows);
+        src.CopyPixels(rect, px, inStride, 0);
+        int limit = rows * inStride;
+        for (int i = 0, o = 0; i < limit; i += 4, o += 3) {
+          int a = px[i + 3];
+          outPx[o] = (byte)((px[i] * a + 255 * (255 - a)) / 255);
+          outPx[o + 1] = (byte)((px[i + 1] * a + 255 * (255 - a)) / 255);
+          outPx[o + 2] = (byte)((px[i + 2] * a + 255 * (255 - a)) / 255);
+        }
+        dst.WritePixels(rect, outPx, outStride, 0);
       }
-      return BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr24, null, outPx, w * 3);
+      dst.Freeze();
+      return dst;
     }
 
     static FileStream CreateNew(string path) {

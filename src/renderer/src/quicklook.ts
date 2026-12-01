@@ -88,7 +88,7 @@ const ICON_PREV = 'M10 3.5 5.5 8l4.5 4.5'
 const ICON_NEXT = 'M6 3.5 10.5 8 6 12.5'
 const ICON_CLOSE = 'M3.5 3.5l9 9M12.5 3.5l-9 9'
 const ICON_INFO = 'M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM8 7.2v4.3M8 4.8h.01'
-const isPicture = (e: Entry): boolean => !e.isDir && e.cloud !== 1 && ['image', 'wic'].includes(formatKind(e.ext) ?? '')
+const isPicture = (e: Entry, downloaded = false): boolean => !e.isDir && (e.cloud !== 1 || downloaded) && ['image', 'wic'].includes(formatKind(e.ext) ?? '')
 
 export class QuickLook {
   private overlay = el('div', 'ql-overlay')
@@ -424,7 +424,7 @@ export class QuickLook {
   private checkZoomable(): void {
     if (this.zoomed) return
     const e = this.current
-    const img = e && isPicture(e) ? this.stageEl()?.querySelector<HTMLImageElement>(':scope > img.pv-image:not(.pv-placeholder):not(.pv-prev)') : null
+    const img = e && isPicture(e, this.preview.isDownloaded(e.path)) ? this.stageEl()?.querySelector<HTMLImageElement>(':scope > img.pv-image:not(.pv-placeholder):not(.pv-prev)') : null
     let ok = false
     if (img && (!img.complete || !img.naturalWidth)) img.addEventListener('load', () => this.checkZoomable(), { once: true })
     else if (img) {
@@ -595,7 +595,7 @@ export class QuickLook {
   /** The keys of 写真の選別, told the first time a picture is on show where they work (then never again). */
   private offerTips(): void {
     const e = this.current
-    if (!e || !isPicture(e) || !this.host?.writable()) return
+    if (!e || !isPicture(e, this.preview.isDownloaded(e.path)) || !this.host?.writable()) return
     try {
       if (localStorage.getItem(TIPS_KEY)) return
       localStorage.setItem(TIPS_KEY, '1')

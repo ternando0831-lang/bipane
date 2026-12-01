@@ -58,6 +58,8 @@ namespace ShellHost {
     static readonly Dictionary<Thread, DateTime> busySince = new Dictionary<Thread, DateTime>();
     /// <summary>each worker's current job: one the watchdog gives up on gives its key back (runningKeys) with it</summary>
     static readonly Dictionary<Thread, Job> working = new Dictionary<Thread, Job>();
+    /// <summary>workers replaced by the watchdog: refused DecodeBudget so a resumed stuck thread cannot deadlock the pool</summary>
+    static readonly HashSet<Thread> abandonedThreads = new HashSet<Thread>();
 
     /// <summary>The current worker is still at it (waiting its turn for memory: WicImage's DecodeBudget), not hanging.</summary>
     internal static void StillWorking() {
@@ -65,6 +67,11 @@ namespace ShellHost {
         var me = Thread.CurrentThread;
         if (busySince.ContainsKey(me)) busySince[me] = DateTime.UtcNow;
       }
+    }
+
+    /// <summary>True when the watchdog has already abandoned and replaced this worker thread.</summary>
+    internal static bool IsAbandoned(Thread t) {
+      lock (gate) return abandonedThreads.Contains(t);
     }
 
     /// <summary>A job with `key` is no longer running (done, or its worker given up on); true when it was cancelled
@@ -129,8 +136,10 @@ namespace ShellHost {
           foreach (var kv in busySince) if ((DateTime.UtcNow - kv.Value).TotalSeconds > 20) stuck.Add(kv.Key);
           foreach (var t in stuck) {
             busySince.Remove(t);
+            abandonedThreads.Add(t);
             // (counted out here: a stuck thumbnail must not hold Windows' own making of the photos back for good)
             if (t.Name == "Thumb" || t.Name == "Folder") foreground--;
+            if (t == warmer) warmer = null;
             // its job's key goes too: left in runningKeys, a later job with that key was answered {cancelled} (R5)
             Job sj;
             if (working.TryGetValue(t, out sj)) {
@@ -144,7 +153,13 @@ namespace ShellHost {
           Program.Log("worker stuck, replacing " + t.Name);
           // (outside gate: the budget's lock is taken before this one, never after)
           WicImage.WriteOffBudget(t);
-          StartWorker((Kind)Enum.Parse(typeof(Kind), t.Name));
+          if (t.Name == "Warm") {
+            lock (gate) {
+              if (warmer == null && warmQueue.Count > 0) StartWarmerLocked();
+            }
+          } else {
+            StartWorker((Kind)Enum.Parse(typeof(Kind), t.Name));
+          }
         }
       }
     }
@@ -253,7 +268,10 @@ namespace ShellHost {
         if (wasCancelled && !keep) Program.Reply(j.Id, "{\"cancelled\":true}");
         else if (error != null) Program.Fail(j.Id, error);
         else Program.Reply(j.Id, result);
-        if (abandoned) return; // the watchdog already started a replacement
+        if (abandoned) {
+          lock (gate) abandonedThreads.Remove(Thread.CurrentThread);
+          return; // the watchdog already started a replacement
+        }
       }
     }
 
@@ -284,6 +302,16 @@ namespace ShellHost {
     }
 
     static string IconJson(Job j) {
+      if (Mtp.IsMtpPath(j.Path) && j.Mode == "file") {
+        IntPtr hbm;
+        if (!Mtp.TryGetHbitmap(j.Path, j.Px, false, false, out hbm)) throw new HostError("ENOICON", "no mtp icon");
+        try {
+          bool alpha;
+          using (var bmp = FromHbitmap32(hbm, out alpha)) return J.Obj("url", J.Q(ToDataUrl(bmp, true)), "index", "-1");
+        } finally {
+          Win.DeleteObject(hbm);
+        }
+      }
       var fi = new SHFILEINFO();
       uint cb = (uint)Marshal.SizeOf(fi);
       IntPtr ok;
@@ -291,8 +319,18 @@ namespace ShellHost {
       // plain path: SHGetFileInfo does not understand the \\?\ form (it answers with the generic document icon)
       else if (j.Mode == "file") ok = Win.SHGetFileInfoW(j.Path, 0, ref fi, cb, SHGFI_SYSICONINDEX);
       else ok = Win.SHGetFileInfoW(System.IO.Path.GetFileName(j.Path), Win.FILE_ATTRIBUTE_NORMAL, ref fi, cb, SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES);
-      if (ok == IntPtr.Zero && j.Mode == "file") // unreadable path: fall back to the type's icon
-        ok = Win.SHGetFileInfoW(System.IO.Path.GetFileName(j.Path), Win.FILE_ATTRIBUTE_NORMAL, ref fi, cb, SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES);
+      if (ok == IntPtr.Zero && j.Mode == "file") {
+        // unreachable drive root or custom folder: never fall back to FILE_ATTRIBUTE_NORMAL + GetFileName (which returns
+        // a generic document icon or a fake extension icon for a dotted folder name and poisons the cache)
+        bool driveRoot = j.Path != null && j.Path.Length >= 2 && j.Path.Length <= 3 && j.Path[1] == ':' && char.IsLetter(j.Path[0]);
+        if (!driveRoot) {
+          uint at = Win.GetFileAttributesW(Listing.LongPath(j.Path));
+          if (at != Win.INVALID_ATTRIBUTES && (at & Win.FILE_ATTRIBUTE_DIRECTORY) != 0)
+            ok = Win.SHGetFileInfoW("folder", Win.FILE_ATTRIBUTE_DIRECTORY, ref fi, cb, SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES);
+          else if (at != Win.INVALID_ATTRIBUTES)
+            ok = Win.SHGetFileInfoW(System.IO.Path.GetFileName(j.Path), Win.FILE_ATTRIBUTE_NORMAL, ref fi, cb, SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES);
+        }
+      }
       if (ok == IntPtr.Zero) throw new HostError("ENOICON", "no icon");
       string cacheKey = fi.iIcon + "@" + j.Px;
       string png;
@@ -390,6 +428,17 @@ namespace ShellHost {
     /// folders, online-only files — is Windows' own.
     /// </summary>
     static string ThumbJson(Job j) {
+      if (Mtp.IsMtpPath(j.Path)) {
+        IntPtr hbm;
+        if (!Mtp.TryGetHbitmap(j.Path, j.Px, true, j.CacheOnly, out hbm)) return "{\"none\":true}";
+        try {
+          bool alpha;
+          using (var b = FromHbitmap32(hbm, out alpha))
+            return J.Obj("url", J.Q(ToDataUrl(b, alpha)), "w", b.Width.ToString(), "h", b.Height.ToString());
+        } finally {
+          Win.DeleteObject(hbm);
+        }
+      }
       var sw = traceThumbs ? System.Diagnostics.Stopwatch.StartNew() : null;
       string way = "windows", result = null;
       Own kind = !j.Folder && !j.CacheOnly && j.Op == "thumb" ? OwnKind(j.Path) : Own.No;
@@ -489,21 +538,27 @@ namespace ShellHost {
           warmWaiting.Remove(warmQueue[0].Key);
           warmQueue.RemoveAt(0);
         }
-        if (warmer == null) {
-          warmer = new Thread(WarmLoop);
-          warmer.Name = "Warm";
-          warmer.SetApartmentState(ApartmentState.STA);
-          warmer.IsBackground = true;
-          warmer.Start();
-        }
+        if (warmer == null) StartWarmerLocked();
         Monitor.PulseAll(gate);
       }
+    }
+
+    static void StartWarmerLocked() {
+      warmer = new Thread(WarmLoop);
+      warmer.Name = "Warm";
+      warmer.SetApartmentState(ApartmentState.STA);
+      warmer.IsBackground = true;
+      warmer.Start();
     }
 
     static void WarmLoop() {
       while (true) {
         KeyValuePair<string, int> next;
         lock (gate) {
+          if (abandonedThreads.Contains(Thread.CurrentThread)) {
+            abandonedThreads.Remove(Thread.CurrentThread);
+            return;
+          }
           for (;;) {
             if (warmQueue.Count > 0 && thumbQueue.Count == 0 && folderQueue.Count == 0 && foreground == 0) {
               long quiet = clock.ElapsedMilliseconds - lastForeground;
@@ -514,14 +569,23 @@ namespace ShellHost {
           next = warmQueue[warmQueue.Count - 1];
           warmQueue.RemoveAt(warmQueue.Count - 1);
           warmWaiting.Remove(next.Key);
+          busySince[Thread.CurrentThread] = DateTime.UtcNow;
         }
         try {
           ShellImage(next.Key, next.Value, false);
         } catch { }
+        lock (gate) {
+          bool abandoned = !busySince.ContainsKey(Thread.CurrentThread);
+          busySince.Remove(Thread.CurrentThread);
+          if (abandoned) {
+            abandonedThreads.Remove(Thread.CurrentThread);
+            return;
+          }
+        }
       }
     }
 
-    /// <summary>Image.FromHbitmap drops alpha: copy the 32bpp DIB rows (bottom-up) by hand.</summary>
+    /// <summary>Image.FromHbitmap drops alpha: copy the 32bpp DIB rows by hand without reading back WriteOnly LockBits.</summary>
     static Bitmap FromHbitmap32(IntPtr hbm, out bool hasAlpha) {
       hasAlpha = false;
       var ds = new DIBSECTION();
@@ -532,42 +596,36 @@ namespace ShellHost {
       int w = bm.bmWidth, h = Math.Abs(bm.bmHeight);
       // IShellItemImageFactory's DIB stores rows top-down even though its header says bottom-up (biHeight > 0):
       // measured 2026-09-23 against the source images' top / bottom bands. Copy rows as stored.
-      const bool bottomUp = false;
-      var outBmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-      var data = outBmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-      var row = new byte[bm.bmWidthBytes];
+      int rowBytes = w * 4;
+      var buf = new byte[rowBytes * h];
       for (int y = 0; y < h; y++) {
-        int srcRow = bottomUp ? h - 1 - y : y;
-        Marshal.Copy(new IntPtr(bm.bmBits.ToInt64() + (long)srcRow * bm.bmWidthBytes), row, 0, bm.bmWidthBytes);
-        if (!hasAlpha) for (int x = 3; x < w * 4; x += 4) if (row[x] != 0) { hasAlpha = true; break; }
-        Marshal.Copy(row, 0, new IntPtr(data.Scan0.ToInt64() + (long)y * data.Stride), w * 4);
+        Marshal.Copy(new IntPtr(bm.bmBits.ToInt64() + (long)y * bm.bmWidthBytes), buf, y * rowBytes, rowBytes);
+        if (!hasAlpha) for (int x = 3; x < rowBytes; x += 4) if (buf[y * rowBytes + x] != 0) { hasAlpha = true; break; }
       }
       if (!hasAlpha) {
         // an opaque picture whose alpha bytes are all zero: make it opaque instead of invisible
-        var buf = new byte[data.Stride * h];
-        Marshal.Copy(data.Scan0, buf, 0, buf.Length);
         for (int i = 3; i < buf.Length; i += 4) buf[i] = 255;
-        Marshal.Copy(buf, 0, data.Scan0, buf.Length);
       } else {
         // IShellItemImageFactory hands out premultiplied alpha; GDI+ wants straight alpha
-        var buf = new byte[data.Stride * h];
-        Marshal.Copy(data.Scan0, buf, 0, buf.Length);
-        bool translucent = false;
+        bool anyClear = false;
         for (int i = 0; i < buf.Length; i += 4) {
           int a = buf[i + 3];
+          if (a != 255) anyClear = true;
           if (a == 255 || a == 0) continue;
-          translucent = true;
           buf[i] = (byte)Math.Min(255, buf[i] * 255 / a);
           buf[i + 1] = (byte)Math.Min(255, buf[i + 1] * 255 / a);
           buf[i + 2] = (byte)Math.Min(255, buf[i + 2] * 255 / a);
         }
-        if (translucent) Marshal.Copy(buf, 0, data.Scan0, buf.Length);
-        // fully opaque everywhere: JPEG is fine
-        bool anyClear = false;
-        for (int i = 3; i < buf.Length; i += 4) if (buf[i] != 255) { anyClear = true; break; }
         hasAlpha = anyClear;
       }
-      outBmp.UnlockBits(data);
+      var outBmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+      var data = outBmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+      try {
+        if (data.Stride == rowBytes) Marshal.Copy(buf, 0, data.Scan0, buf.Length);
+        else for (int y = 0; y < h; y++) Marshal.Copy(buf, y * rowBytes, new IntPtr(data.Scan0.ToInt64() + (long)y * data.Stride), rowBytes);
+      } finally {
+        outBmp.UnlockBits(data);
+      }
       return outBmp;
     }
 
@@ -579,9 +637,11 @@ namespace ShellHost {
           return "data:image/png;base64," + Convert.ToBase64String(ms.ToArray());
         }
         if (jpegCodec == null) foreach (var c in ImageCodecInfo.GetImageEncoders()) if (c.MimeType == "image/jpeg") jpegCodec = c;
-        var ep = new EncoderParameters(1);
-        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 88L);
-        b.Save(ms, jpegCodec, ep);
+        using (var ep = new EncoderParameters(1))
+        using (var q = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 88L)) {
+          ep.Param[0] = q;
+          b.Save(ms, jpegCodec, ep);
+        }
         return "data:image/jpeg;base64," + Convert.ToBase64String(ms.ToArray());
       }
     }

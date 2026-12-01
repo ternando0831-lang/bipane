@@ -1,6 +1,7 @@
 // first: the UI language is fixed before any other module builds its labels
 import { applyStaticText } from './lang'
-import type { Entry } from '@shared/types'
+import type { DriveInfo, Entry } from '@shared/types'
+import { isMtpPath, mtpDeviceRoot, parseMtpPath } from '@shared/mtp'
 import { getLang, resolveLang, t } from '@shared/i18n'
 import { setFoldKana } from '@shared/textmatch'
 import './styles.css'
@@ -271,7 +272,7 @@ async function sendTo(p: PaneView, kind: 'copy' | 'move'): Promise<void> {
   for (const x of panes) for (const tab of x.tabs) add(tab.path, t('開いているタブ'))
   for (const f of settings.favorites) add(f.path, settings.shareQuickAccess ? t('クイック アクセス') : t('ピン留め'), f.name)
   for (const r of shownRecent()) add(r, t('最近のフォルダー'))
-  for (const d of sidebar.driveList) add(d.path, t('ドライブ'), `${d.label} (${d.path.slice(0, 2)})`)
+  for (const d of sidebar.driveList) add(d.path, d.kind === 'portable' ? t('ポータブル デバイス') : t('ドライブ'), d.kind === 'portable' ? d.label : `${d.label} (${d.path.slice(0, 2)})`)
   // (the places picked before, offered on top, by the same rule: the folder they are in was highlighted first, and Enter
   // asked about each item against itself)
   const dest = await pickDestination(kind, choices, p.tab.path, (path) => paths.every((s) => isSamePath(parentOf(s) ?? '', path)))
@@ -692,8 +693,11 @@ function openHistory(page: HistoryPage = 'steps'): void {
           p.focus()
         })
       },
-      changed: () => {
-        for (const p of panes) void p.refresh()
+      changed: (restored?: string[]) => {
+        for (const p of panes) {
+          void p.refresh()
+          if (restored?.length) p.bringBackHits(restored)
+        }
       },
       release: () => preview.releaseMedia(),
       resume: () => void preview.resumeIfPresent()
@@ -1082,13 +1086,31 @@ window.addEventListener(
   true
 )
 
+/** Move active AND background tabs whose drive or portable device is gone back to the home page. */
+function evictMissingDriveTabs(drives: DriveInfo[]): void {
+  if (!drives.length) return
+  const roots = new Set(drives.map((d) => d.path.toLowerCase()))
+  for (const p of panes) {
+    p.evictGoneDrives((tabPath) => {
+      if (isMtpPath(tabPath)) {
+        const parsed = parseMtpPath(tabPath)
+        return !!parsed && !roots.has(mtpDeviceRoot(parsed.deviceId).toLowerCase())
+      }
+      if (/^[A-Za-z]:\\/.test(tabPath)) return !roots.has(tabPath.slice(0, 3).toLowerCase())
+      return false
+    })
+  }
+}
+
 // 取り出す: the preview lets go of a playing file first; once the drive is out, panes showing it go to the home page
 // (Explorer's windows go to PC). A drive coming or going redraws the home page's drive cards too
 setEjectHooks({
   before: () => preview.releaseMedia(),
   after: (root, gone) => {
     forgetExists()
-    if (gone && root) for (const p of panes) if (!p.isPage && isInsideOf(p.tab.path, root)) void p.navigate(HOME_PATH)
+    if (gone && root) {
+      for (const p of panes) p.evictGoneDrives((tp) => isInsideOf(tp, root))
+    }
     void preview.resumeIfPresent()
     // (a network drive mapped or let go: Windows does not always tell the windows)
     sidebar.reloadDrives()
@@ -1387,7 +1409,7 @@ async function boot(): Promise<void> {
       activeTab += pinned.length
     }
     panes[i].tabs = valid.map((t) => Object.assign(newTab(t.path, t.view ?? 'details'), t.pinned ? { pinned: true } : {}))
-    panes[i].switchTab(activeTab)
+    panes[i].switchTab(activeTab, null)
     // the tab on show first: tabs on one server wait their turn there (two at a time), and it came after the others
     const current = panes[i].tab
     for (const t of [current, ...panes[i].tabs.filter((x) => x !== current)]) void panes[i].load(t, t !== current)
@@ -1570,7 +1592,14 @@ const sidebar = new Sidebar(sideEl, {
     const p = active()
     void p.showLabelled(c).then(() => p.focus())
   },
-  focusList: () => active().focus()
+  focusList: () => active().focus(),
+  onDrivesUpdated: (drives, changed, focused) => {
+    if (changed) evictMissingDriveTabs(drives)
+    if (changed || focused) {
+      forgetHomeDrives()
+      for (const p of panes) p.refreshHome()
+    }
+  }
 })
 // moved to a monitor of another scale (125 % → 100 %): the icons and thumbnails asked again at its size
 function watchScale(): void {
@@ -1726,6 +1755,10 @@ async function followMerged(src: string, dest: string): Promise<void> {
 // pinned, parked and recent paths follow whatever moved them: a drag or paste (and the undo of one), a rename's
 // undo / redo, a batch rename. (The tray drops items it moved itself before this runs: its listener came first.)
 onOpCompleted((r) => {
+  // MTP folders have no fs.watch handle: refresh any pane currently showing an affected MTP folder
+  if (isMtpPath(r.destDir) || r.progress.results?.some((x) => isMtpPath(x.src) || isMtpPath(x.dest))) {
+    for (const p of panes) if (!p.isPage && isMtpPath(p.tab.path)) void p.refresh()
+  }
   if (r.kind !== 'move' || !r.progress.results) return
   const results = r.progress.results.filter((x) => !x.skipped)
   followMoves(results.filter((x) => !x.merged && !x.partial).map((x) => ({ from: x.src, to: x.dest })))

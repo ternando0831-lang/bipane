@@ -136,7 +136,7 @@ namespace ShellHost {
     [DllImport("wintrust.dll")] static extern IntPtr WTHelperGetProvSignerFromChain(IntPtr prov, uint idxSigner, bool counter, uint idxCounter);
     [DllImport("wintrust.dll", CharSet = CharSet.Unicode)] static extern bool CryptCATAdminAcquireContext2(out IntPtr h, IntPtr subsystem, string hashAlg, IntPtr policy, uint flags);
     [DllImport("wintrust.dll")] static extern bool CryptCATAdminCalcHashFromFileHandle2(IntPtr h, SafeFileHandle file, ref uint cb, byte[] hash, uint flags);
-    [DllImport("wintrust.dll")] static extern IntPtr CryptCATAdminEnumCatalogFromHash(IntPtr h, byte[] hash, uint cb, uint flags, IntPtr prev);
+    [DllImport("wintrust.dll")] static extern IntPtr CryptCATAdminEnumCatalogFromHash(IntPtr h, byte[] hash, uint cb, uint flags, ref IntPtr prev);
     [DllImport("wintrust.dll")] static extern bool CryptCATCatalogInfoFromContext(IntPtr cat, ref CATALOG_INFO info, uint flags);
     [DllImport("wintrust.dll")] static extern bool CryptCATAdminReleaseCatalogContext(IntPtr h, IntPtr cat, uint flags);
     [DllImport("wintrust.dll")] static extern bool CryptCATAdminReleaseContext(IntPtr h, uint flags);
@@ -235,37 +235,58 @@ namespace ShellHost {
       byte[] sha256 = null, sha1 = null;
       bool pe;
       try { pe = PeHashes(path, out sha256, out sha1); } catch { return false; } // unreadable (locked, gone)
+      bool foundAny = false;
+      int bestHr = TRUST_E_NOSIGNATURE;
+      string bestSigner = null;
       foreach (var alg in new[] { "SHA256", "SHA1" }) {
         IntPtr admin;
         if (!CryptCATAdminAcquireContext2(out admin, IntPtr.Zero, alg, IntPtr.Zero, 0)) continue;
         try {
           byte[] hash = pe ? (alg == "SHA256" ? sha256 : sha1) : WindowsHash(admin, path);
           if (hash == null) continue;
-          IntPtr cat = CryptCATAdminEnumCatalogFromHash(admin, hash, (uint)hash.Length, 0, IntPtr.Zero);
-          if (cat == IntPtr.Zero) continue;
           IntPtr hashCopy = Marshal.AllocHGlobal(hash.Length);
+          IntPtr prev = IntPtr.Zero;
           try {
-            var ci = new CATALOG_INFO { cbStruct = (uint)Marshal.SizeOf(typeof(CATALOG_INFO)) };
-            if (!CryptCATCatalogInfoFromContext(cat, ref ci, 0)) continue;
             Marshal.Copy(hash, 0, hashCopy, hash.Length);
-            var wc = new WINTRUST_CATALOG_INFO {
-              cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_CATALOG_INFO)), pcwszCatalogFilePath = ci.wszCatalogFile,
-              pcwszMemberTag = BitConverter.ToString(hash).Replace("-", ""), pcwszMemberFilePath = Listing.LongPath(path), hCatAdmin = admin,
-              pbCalculatedFileHash = hashCopy, cbCalculatedFileHash = (uint)hash.Length
-            };
-            string s = null;
-            hr = WithStruct(wc, delegate (IntPtr p) { return Verify(2 /*WTD_CHOICE_CATALOG*/, p, out s); });
-            signer = s;
-            return true;
+            IntPtr cat;
+            while ((cat = CryptCATAdminEnumCatalogFromHash(admin, hash, (uint)hash.Length, 0, ref prev)) != IntPtr.Zero) {
+              prev = cat;
+              var ci = new CATALOG_INFO { cbStruct = (uint)Marshal.SizeOf(typeof(CATALOG_INFO)) };
+              if (!CryptCATCatalogInfoFromContext(cat, ref ci, 0)) continue;
+              var wc = new WINTRUST_CATALOG_INFO {
+                cbStruct = (uint)Marshal.SizeOf(typeof(WINTRUST_CATALOG_INFO)), pcwszCatalogFilePath = ci.wszCatalogFile,
+                pcwszMemberTag = BitConverter.ToString(hash).Replace("-", ""), pcwszMemberFilePath = Listing.LongPath(path), hCatAdmin = admin,
+                pbCalculatedFileHash = hashCopy, cbCalculatedFileHash = (uint)hash.Length
+              };
+              string s = null;
+              int curHr = WithStruct(wc, delegate (IntPtr p) { return Verify(2 /*WTD_CHOICE_CATALOG*/, p, out s); });
+              if (curHr == 0) {
+                hr = 0;
+                signer = s;
+                return true;
+              }
+              if (!foundAny) {
+                foundAny = true;
+                bestHr = curHr;
+                bestSigner = s;
+              }
+            }
+            // EnumCatalogFromHash returning null already released the last prev handle
+            prev = IntPtr.Zero;
           } finally {
+            if (prev != IntPtr.Zero) CryptCATAdminReleaseCatalogContext(admin, prev, 0);
             Marshal.FreeHGlobal(hashCopy);
-            CryptCATAdminReleaseCatalogContext(admin, cat, 0);
           }
         } catch {
           // unreadable (locked, gone): no catalog answer
         } finally {
           CryptCATAdminReleaseContext(admin, 0);
         }
+      }
+      if (foundAny) {
+        hr = bestHr;
+        signer = bestSigner;
+        return true;
       }
       return false;
     }
@@ -297,8 +318,10 @@ namespace ShellHost {
         int got = 0;
         while (got < head.Length) { int n = fs.Read(head, got, head.Length - got); if (n <= 0) break; got += n; }
         if (got < 0x40 || head[0] != 'M' || head[1] != 'Z') return false;
-        int pe = BitConverter.ToInt32(head, 0x3C);
-        if (pe <= 0 || pe + 24 + 2 > got || BitConverter.ToUInt32(head, pe) != 0x00004550) return false;
+        long peLong = BitConverter.ToInt32(head, 0x3C);
+        if (peLong <= 0 || peLong + 26L > got) return false;
+        int pe = (int)peLong;
+        if (BitConverter.ToUInt32(head, pe) != 0x00004550) return false;
         int optSize = BitConverter.ToUInt16(head, pe + 20);
         int opt = pe + 24;
         ushort magic = BitConverter.ToUInt16(head, opt);

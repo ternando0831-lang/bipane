@@ -65,3 +65,63 @@ test('7-Zip worker: a listing with a password keeps names, dates and sizes that 
     rmSync(work, { recursive: true, force: true })
   }
 })
+
+test('7-Zip worker: extracting an NFD-named archive with nfc=true opens the input archive and normalizes only extracted output', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'bipane-7z-nfd-'))
+  const wFile = path.join(dir, 'worker.cjs')
+  try {
+    await build({
+      entryPoints: [path.join(root, 'src', 'main', 'sevenzip-worker.ts')],
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      outfile: wFile,
+      alias: { '@shared': path.join(root, 'src', 'shared') },
+      logLevel: 'warning'
+    })
+    const runHere = (data: Record<string, unknown>): Promise<Done> =>
+      new Promise((resolve, reject) => {
+        const w = new Worker(wFile, { workerData: { moduleDir: path.join(root, 'node_modules', '7z-wasm'), cancel: new SharedArrayBuffer(4), ...data } })
+        w.on('message', (m: { type: string }) => {
+          if (m.type !== 'done') return
+          resolve(m as Done)
+          void w.terminate()
+        })
+        w.on('error', reject)
+      })
+    const nfd = 'か\u3099'
+    const nfc = 'が'
+    const inDir = path.join(dir, 'in')
+    mkdirSync(inDir)
+    writeFileSync(path.join(inDir, `${nfd}.txt`), 'hello-nfd')
+
+    const arcDir = path.join(dir, 'arc')
+    mkdirSync(arcDir)
+    const arcName = `${nfd}.7z`
+    const made = await runHere({
+      op: 'add',
+      archive: '',
+      inputs: [{ real: path.join(inDir, `${nfd}.txt`), top: `${nfd}.txt` }],
+      outDir: arcDir,
+      outName: arcName,
+      level: 1
+    })
+    assert.equal(made.rc, 0, JSON.stringify(made.err))
+
+    // 1) Extract into a separate destination folder with nfc=true
+    const dest1 = path.join(dir, 'dest1')
+    mkdirSync(dest1)
+    const ext1 = await runHere({ op: 'extract', archive: path.join(arcDir, arcName), dest: dest1, overwrite: true, nfc: true })
+    assert.equal(ext1.rc, 0, JSON.stringify(ext1.err))
+
+    // 2) Extract into the SAME folder as the NFD archive itself (exercises /a... vs /d mountpoint separation)
+    const ext2 = await runHere({ op: 'extract', archive: path.join(arcDir, arcName), dest: arcDir, overwrite: true, nfc: true })
+    assert.equal(ext2.rc, 0, JSON.stringify(ext2.err))
+
+    const { readdirSync } = await import('node:fs')
+    assert.ok(readdirSync(dest1).includes(`${nfc}.txt`), `expected NFC output in dest1, got ${JSON.stringify(readdirSync(dest1))}`)
+    assert.ok(readdirSync(arcDir).includes(`${nfc}.txt`), `expected NFC output in arcDir, got ${JSON.stringify(readdirSync(arcDir))}`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

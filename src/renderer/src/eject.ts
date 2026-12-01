@@ -5,26 +5,39 @@ import { alert } from './dialog'
 
 // 取り出す (a USB stick, a card, a disc, a mounted image): Windows' own eject, as in Explorer's menu for a drive.
 
-/** Which drives offer it, asked once per drive in the background so a menu knows without waiting. Keyed by root and
- *  label: the next USB stick under the same letter is asked again. */
+/** Which drives offer it, asked once per drive in the background so a menu knows without waiting. Keyed by root,
+ *  type and label: a drive replaced under the same letter is asked again. */
 const known = new Map<string, boolean>()
-const keyOf = (d: DriveInfo): string => d.path.toLowerCase() + '|' + d.label
+const keyOf = (d: DriveInfo): string => `${d.path.toLowerCase()}|${d.type ?? ''}|${d.label}`
 
 export function ejectable(d: DriveInfo): boolean {
-  return known.get(keyOf(d)) === true
+  return d.kind !== 'portable' && known.get(keyOf(d)) === true
 }
 
-/** Ask about the drives not asked yet (network drives and RAM disks never eject). Resolves true when one turned out
- *  to be ejectable (its menu gains the item). */
+/** Drop cached eject capability for drives that were removed, ejected or replaced. */
+export function forgetEjectFor(roots: Iterable<string>): void {
+  const drop = new Set([...roots].map((r) => r.toLowerCase()))
+  for (const k of [...known.keys()]) {
+    const root = k.split('|', 1)[0]
+    if (drop.has(root)) known.delete(k)
+  }
+}
+
+/** Ask about the drives not asked yet (portable devices, network drives and RAM disks never eject). Resolves true when
+ *  one turned out to be ejectable (its menu gains the item). */
 export async function probeEject(drives: DriveInfo[]): Promise<boolean> {
   let found = false
   await Promise.all(
     drives
-      .filter((d) => !known.has(keyOf(d)) && d.type !== 4 && d.type !== 6)
+      .filter((d) => d.kind !== 'portable' && !known.has(keyOf(d)) && d.type !== 4 && d.type !== 6)
       .map(async (d) => {
-        const ok = await api.shell.canEject(d.path).catch(() => false)
-        known.set(keyOf(d), ok)
-        if (ok) found = true
+        try {
+          const ok = await api.shell.canEject(d.path)
+          known.set(keyOf(d), ok)
+          if (ok) found = true
+        } catch {
+          /* transient helper failure: leave uncached so the next probe retries */
+        }
       })
   )
   return found
@@ -45,6 +58,7 @@ export function setEjectHooks(h: EjectHooks): void {
 
 /** A drive's menu: 取り出す when Windows offers it, 切断 for a mapped network drive */
 export function driveMenu(d: DriveInfo): Array<{ label: string; action: () => void }> | undefined {
+  if (d.kind === 'portable') return [{ label: t('エクスプローラーで開く'), action: () => void api.shell.openInExplorer(d.path) }]
   if (d.type === 4) return [{ label: t('切断'), action: () => void disconnectDrive(d.path) }]
   return ejectable(d) ? [{ label: t('取り出す'), action: () => void ejectDrive(d.path) }] : undefined
 }
@@ -83,6 +97,7 @@ export async function ejectDrive(root: string): Promise<void> {
     failed = err as Error
   }
   const gone = !(await api.fs.exists(root).catch(() => true))
+  if (gone) forgetEjectFor([root])
   hooks.after(root, gone)
   if (failed) await alert(t('取り出せませんでした'), failed.message)
 }

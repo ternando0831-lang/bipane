@@ -10,6 +10,7 @@ const LOCAL_MS = 30_000
 const NETWORK_MS = 120_000
 const known = new Map<string, { ok: boolean; at: number }>()
 const asking = new Map<string, Promise<boolean>>()
+let existsGen = 0
 
 /** The letters of mapped network drives ("Z:"), from the last drive list the navigation pane read (sidebar.ts). */
 const networkDrives = new Set<string>()
@@ -38,20 +39,28 @@ export function existsCached(path: string): Promise<boolean> {
   if (hit && Date.now() - hit.at < (isNetwork(path) ? NETWORK_MS : LOCAL_MS)) return Promise.resolve(hit.ok)
   const out = asking.get(key)
   if (out) return out
+  const gen = existsGen
   const p = api.fs
     .exists(path)
     .catch(() => false)
     .then((ok) => {
-      known.set(key, { ok, at: Date.now() })
-      if (known.size > 2000) known.delete(known.keys().next().value!)
+      // Do not repollute `known` if forgetExists() invalidated this generation while the IPC was in flight
+      if (gen === existsGen) {
+        known.set(key, { ok, at: Date.now() })
+        if (known.size > 2000) known.delete(known.keys().next().value!)
+      }
       return ok
     })
-    .finally(() => asking.delete(key))
+    .finally(() => {
+      if (asking.get(key) === p) asking.delete(key)
+    })
   asking.set(key, p)
   return p
 }
 
 /** Forget what is known (the window came back to the front: folders may have come back, or gone). */
 export function forgetExists(): void {
+  existsGen++
   known.clear()
+  asking.clear()
 }

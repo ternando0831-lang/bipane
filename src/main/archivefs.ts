@@ -49,6 +49,7 @@ function tooMany(count: number): void {
 }
 
 const hash = (s: string): string => createHash('sha1').update(s).digest('hex').slice(0, 16)
+let unwrapSeq = 0
 const tmpRoot = (kind: string): string => path.join(os.tmpdir(), kind)
 
 /** The names are encrypted too, and no password (or not the right one) is kept for the archive. */
@@ -85,7 +86,7 @@ async function read(file: string, stamp: string): Promise<Tree> {
   // a compressed tarball (x.tar.gz): its one item is the .tar — taken off once, and the tar is what is shown
   const one = l.items.length === 1 ? l.items[0] : null
   if (STREAM_EXTS.has(ext) && one && !one.isDir && /\.tar$/i.test(one.path) && normParts(one.path)) {
-    const into = path.join(tmpRoot('exploreme-arch'), hash(file.toLowerCase() + '|' + stamp))
+    const into = path.join(tmpRoot('exploreme-arch'), `${hash(file.toLowerCase() + '|' + stamp)}-${process.pid}-${++unwrapSeq}`)
     await fs.rm(into, { recursive: true, force: true }).catch(() => undefined)
     await fs.mkdir(into, { recursive: true })
     try {
@@ -430,10 +431,16 @@ export async function stageArchiveItems(
   const treesOf = new Map<string, Tree>()
   for (const i of which) {
     const at = await locate(sources[i])
-    if (!at) continue
+    if (!at) {
+      notes.push(`${path.basename(sources[i])}: ${t('書庫から取り出せませんでした')}`)
+      continue
+    }
     const tree = await treeOf(at.file)
     const node = find(tree.root, at.inner)
-    if (!node) continue
+    if (!node) {
+      notes.push(`${path.basename(sources[i])}: ${t('書庫から取り出せませんでした')}`)
+      continue
+    }
     const key = at.file.toLowerCase()
     treesOf.set(key, tree)
     if (!groups.has(key)) groups.set(key, [])

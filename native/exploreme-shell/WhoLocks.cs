@@ -50,7 +50,10 @@ namespace ShellHost {
           if (p.Length < 260) { files.Add(p); continue; }
           var sb = new StringBuilder(1024);
           uint n = GetShortPathNameW(Listing.LongPath(p), sb, (uint)sb.Capacity);
-          if (n > 0 && n < sb.Capacity && n < 260 + 4) files.Add(sb.ToString());
+          if (n > 0 && n < sb.Capacity) {
+            string plain = Listing.StripLongPrefix(sb.ToString());
+            if (plain.Length < 260) files.Add(plain);
+          }
         }
         if (files.Count == 0) return "[]";
         if (RmRegisterResources(session, (uint)files.Count, files.ToArray(), 0, IntPtr.Zero, 0, null) != 0) return "[]";

@@ -37,10 +37,10 @@ export function comparedEntries(p: PaneView): Entry[] {
   return p.tab.entries.filter((e) => !e.system && (settings.showHidden || !e.hidden))
 }
 
-/** A pane can take part: a folder listed (an archive shown as one too), not the home page, not on its way. */
+/** A pane can take part: a folder listed (an archive shown as one too), not the home page, not on its way, not a search / flat / label result list. */
 function comparable(p: PaneView): boolean {
   const t = p.tab
-  return !p.isPage && !t.loading && !t.error
+  return !p.isPage && !t.loading && !t.error && !t.search
 }
 
 export function setCompare(next: boolean): void {

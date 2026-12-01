@@ -340,7 +340,8 @@ function folderItems(c: CommandContext): PaletteItem[] {
   for (const p of c.places()) go(p.path, p.name, p.path, 'place', true)
   for (const r of shownRecent()) go(r, baseName(r) || r, `${t('最近のフォルダー')} · ${parentOf(r) ?? ''}`, 'recent')
   for (const v of frequentFolders(40)) go(v.path, baseName(v.path) || v.path, `${t('よく使うフォルダー')} · ${parentOf(v.path) ?? ''}`, 'freq')
-  for (const d of c.drives()) go(d.path, `${d.label} (${d.path.slice(0, 2)})`, t('ドライブ'), 'drive', true)
+  for (const d of c.drives())
+    go(d.path, d.kind === 'portable' ? d.label : `${d.label} (${d.path.slice(0, 2)})`, d.kind === 'portable' ? t('ポータブル デバイス') : t('ドライブ'), 'drive', true)
   return out
 }
 

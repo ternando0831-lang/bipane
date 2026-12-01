@@ -1,5 +1,6 @@
 import type { Entry, IconMode } from '@shared/types'
 import { windowsExt } from '@shared/rows'
+import { mtpIsProtectedRoot } from '@shared/mtp'
 import { api } from './api'
 
 /** Files whose icon belongs to the file itself rather than to its type. */
@@ -21,7 +22,7 @@ const PER_FILE_MAX = 2000
 function modeFor(e: Entry): IconMode {
   // inside an archive there is no file to ask: an .exe gets the icon of its kind
   if (e.virt) return e.isDir ? 'dir' : 'ext'
-  if (e.isDir) return /^[A-Za-z]:\\?$/.test(e.path) || e.attr & (A_READONLY | A_SYSTEM) ? 'file' : 'dir'
+  if (e.isDir) return /^[A-Za-z]:\\?$/.test(e.path) || mtpIsProtectedRoot(e.path) || e.attr & (A_READONLY | A_SYSTEM) ? 'file' : 'dir'
   return PER_FILE.has(windowsExt(e.name)) ? 'file' : 'ext'
 }
 
@@ -47,20 +48,24 @@ export function iconFor(e: Entry, cssSize: number, onReady: (url: string) => voi
   if (hit !== undefined) return hit
   let p = pending.get(key)
   if (!p) {
-    p = api.icon.get({ path: e.path, mode, px }).then((url) => {
-      if (url) {
-        cache.set(key, url)
-        if (mode === 'file') {
-          perFile.push(key)
-          while (perFile.length > PER_FILE_MAX) cache.delete(perFile.shift()!)
+    p = api.icon
+      .get({ path: e.path, mode, px })
+      .then((url) => {
+        if (url) {
+          cache.set(key, url)
+          if (mode === 'file') {
+            perFile.push(key)
+            while (perFile.length > PER_FILE_MAX) cache.delete(perFile.shift()!)
+          }
         }
-      }
-      pending.delete(key)
-      return url
-    })
+        return url
+      })
+      .finally(() => {
+        if (pending.get(key) === p) pending.delete(key)
+      })
     pending.set(key, p)
   }
-  void p.then(onReady)
+  void p.then(onReady, () => undefined)
   return null
 }
 

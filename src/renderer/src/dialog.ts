@@ -467,6 +467,8 @@ function showToast(root: HTMLElement): void {
 /** A toast whose time is up, or that was answered: it fades and the stack closes over it */
 function hideToast(root: HTMLElement): void {
   if (root.classList.contains('leaving')) return
+  root.inert = true
+  for (const b of root.querySelectorAll<HTMLButtonElement>('button')) b.disabled = true
   if (!root.isConnected || !motionOk()) return root.remove()
   root.classList.add('leaving')
   const gone = (): void => root.remove()
@@ -487,6 +489,7 @@ export function infoToast(message: string, ms?: number): void {
   let timer = window.setTimeout(() => hideToast(root), time)
   root.addEventListener('mouseenter', () => clearTimeout(timer))
   root.addEventListener('mouseleave', () => {
+    if (root.classList.contains('leaving')) return
     clearTimeout(timer)
     timer = window.setTimeout(() => hideToast(root), 1500)
   })
@@ -507,8 +510,11 @@ export function actionToast(message: string, actionLabel: string, onAction: () =
   root.dataset['msg'] = message
   if (ms) setTimeout(() => hideToast(root), ms)
   // like a Windows notification: the message gets the full width, the buttons their own row (never wrapped)
+  let acted = false
   const act = el('button', 'btn primary', actionLabel)
   act.addEventListener('click', () => {
+    if (acted) return
+    acted = true
     hideToast(root)
     onAction()
   })
@@ -530,8 +536,11 @@ export function undoToast(message: string, onUndo: () => void, ms = tune.undoToa
   dismissUndoToast(true) // (this one takes its place: nothing to close up)
   for (const done of document.querySelectorAll('#toasts > .toast.done')) done.remove()
   const root = el('div', 'toast acrylic undo')
+  let acted = false
   const act = el('button', 'toast-cancel', t('元に戻す'))
   act.addEventListener('click', () => {
+    if (acted) return
+    acted = true
     dismissUndoToast()
     onUndo()
   })
@@ -539,11 +548,17 @@ export function undoToast(message: string, onUndo: () => void, ms = tune.undoToa
   msg.title = message
   root.append(msg, act)
   showToast(root)
-  const offer = { root, timer: window.setTimeout(() => dismissUndoToast(), ms) }
+  const offer = { root, timer: 0 }
+  offer.timer = window.setTimeout(() => {
+    if (undoOffer === offer) dismissUndoToast()
+  }, ms)
   root.addEventListener('mouseenter', () => clearTimeout(offer.timer))
   root.addEventListener('mouseleave', () => {
+    if (undoOffer !== offer || root.classList.contains('leaving')) return
     clearTimeout(offer.timer)
-    offer.timer = window.setTimeout(() => dismissUndoToast(), 3000)
+    offer.timer = window.setTimeout(() => {
+      if (undoOffer === offer) dismissUndoToast()
+    }, 3000)
   })
   undoOffer = offer
 }

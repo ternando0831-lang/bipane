@@ -12,7 +12,8 @@ import { t } from '@shared/i18n'
 import { diskName, isMacJunk, safeName, STREAM_EXTS } from '@shared/archives'
 import { itemParts } from './archivetree'
 import { describeError } from './listing'
-import { clean, failure, notAnArchive, parseList, passwordState, skippedInputs, type Item } from './sevenzip-text'
+import { clean, damagedItem, failure, notAnArchive, onlyDamagedOrSymlink, onlyRefusedSymlinks, parseList, passwordState, skippedInputs, type Item } from './sevenzip-text'
+export { damagedItem }
 import { registerJob, replaceFile, sweepLeftovers } from './fsops'
 import { forgetPassword, passwordFor, stampOf } from './passwords'
 import { system32 } from './winpaths'
@@ -307,17 +308,12 @@ export async function extract7zItems(
     .map(clean)
     .filter((l) => /^ERROR:\s*\S/.test(l) && !/^ERROR: Cannot create symbolic link\b/.test(l))
     .map((l) => l.replace(/^ERROR:\s*/, ''))
-  // errors that each name an item (a CRC or data error, a wrong password for it): the others came out — the caller
-  // leaves those out and says which (one damaged file failed a whole copy of many: R4). Anything else is the archive's
-  if (r.rc !== 0 && r.rc !== 1 && (errors.length || !r.err.length) && !(errors.length && errors.every((e) => damagedItem(e) !== null)))
+  // errors that each name an item (a CRC or data error, a wrong password for it) or refused symlinks: the others came
+  // out — the caller leaves those out and says which. Anything else (System ERROR, Open ERROR, worker crash, empty
+  // stderr) is a whole-archive failure and must throw
+  if (r.rc !== 0 && r.rc !== 1 && !onlyDamagedOrSymlink(r.err))
     throw new Error(hidePassword(failure(r), password))
   return { written, errors }
-}
-
-/** The item a 7-Zip error names as not taken out whole ("CRC Failed : docs/a.txt"), without its "ERROR: "; else null. */
-export function damagedItem(error: string): string | null {
-  const m = /^(?:CRC Failed|Data Error|Unexpected end of data|Wrong password)[^:]* : (.+)$/.exec(error)
-  return m ? m[1] : null
 }
 
 type Send = (p: Partial<OpProgress>) => void
@@ -625,7 +621,7 @@ export async function extract7z(req: { id: string; zip: string; destDir: string;
     // reported as a link, and not a reason to call the whole extraction failed
     const errors = r.err.map(clean).filter((l) => /^ERROR:\s*\S/.test(l) && !/^ERROR: Cannot create symbolic link\b/.test(l))
     if (wrong && wrongItems >= total) return { done, error: t('パスワードが違います') }
-    if (r.rc !== 0 && r.rc !== 1 && !wrong && (errors.length || !r.err.length)) return { done, error: hidePassword(failure(r), password) }
+    if (r.rc !== 0 && r.rc !== 1 && !wrong && !onlyRefusedSymlinks(r.err)) return { done, error: hidePassword(failure(r), password) }
     // some items failed and 7-Zip carried on: its per-item errors (not the summary lines)
     for (const l of errors) if (!named.has(l)) notes.push(hidePassword(l.replace(/^ERROR:\s*/, ''), password))
     return { done: total, ...(junk ? { macJunk: junk } : {}) }

@@ -260,12 +260,19 @@
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
     ; electron-updater's downloads (a copy of the installer for differential updates, a pending one): ~160 MB that
     ; would otherwise stay behind after the app is gone. By this build's package name (the real app's is explore-me):
-    ; written out, a test build's uninstaller removed the real app's cache and left its own (2026-10-04)
+    ; written out, a test build's uninstaller removed the real app's cache and left its own (2026-10-04).
+    ; In a per-machine ("all") install, switch shell var context to current so $LOCALAPPDATA points to the user's cache.
+    ${if} $installMode == "all"
+      SetShellVarContext current
+    ${endIf}
     !ifdef APP_PACKAGE_NAME
       RMDir /r "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
     !else
       RMDir /r "$LOCALAPPDATA\explore-me-updater"
     !endif
+    ${if} $installMode == "all"
+      SetShellVarContext all
+    ${endIf}
     ; the uninstaller works with $INSTDIR as its current directory (electron-builder's un.onInit), so the folder
     ; itself survives its files: step out of it and remove it (only when empty)
     SetOutPath $TEMP

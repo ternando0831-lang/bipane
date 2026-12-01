@@ -125,23 +125,28 @@ function guardNodefs(sz: SevenZip): void {
     return p
   }
   // what is written: every name made one Windows can hold before it goes into the real path (joined after the
-  // parent's real path as it is) — and put together (NFC) when asked. Only for the destination: names read from the
-  // disk (op `add`) are the real ones already
+  // parent's real path as it is) — and put together (NFC) when asked. Only for the destination mount (/d): never
+  // rewrite names looked up on the input archive mount (/a...), or an archive with an NFD filename fails ENOENT
   if (job.op === 'extract') {
+    const isDest = (node: unknown): boolean => {
+      if (!node) return false
+      const p = FS.getPath(node as FSNode)
+      return p === '/d' || p.startsWith('/d/')
+    }
     const name = (s: string): string => safeName(diskName(s, !!job.nfc))
-    const renameArg = (op: string, at: number): void => {
+    const renameArg = (op: string, nodeAt: number, argAt: number): void => {
       const orig = ops[op]
       if (!orig) return
       ops[op] = (...args: unknown[]): unknown => {
-        if (typeof args[at] === 'string') args[at] = name(args[at] as string)
+        if (isDest(args[nodeAt]) && typeof args[argAt] === 'string') args[argAt] = name(args[argAt] as string)
         return orig(...args)
       }
     }
-    renameArg('lookup', 1) // (parent, name)
-    renameArg('mknod', 1) // (parent, name, mode, dev)
-    renameArg('unlink', 1) // (parent, name)
-    renameArg('rmdir', 1) // (parent, name)
-    renameArg('rename', 2) // (oldNode, newDir, newName)
+    renameArg('lookup', 0, 1) // (parent, name)
+    renameArg('mknod', 0, 1) // (parent, name, mode, dev)
+    renameArg('unlink', 0, 1) // (parent, name)
+    renameArg('rmdir', 0, 1) // (parent, name)
+    renameArg('rename', 1, 2) // (oldNode, newDir, newName)
   }
   // a link in an archive can point anywhere: never create one (the main process names them in its report)
   ops['symlink'] = (): never => {

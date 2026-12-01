@@ -13,13 +13,35 @@ namespace ShellHost {
   [StructLayout(LayoutKind.Sequential)]
   struct PROPVARIANT { public ushort vt; public ushort r1, r2, r3; public IntPtr p1; public IntPtr p2; }
 
+  [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IShellItem {
+    [PreserveSig] int BindToHandler(IntPtr pbc, [In] ref Guid bhid, [In] ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object ppv);
+    [PreserveSig] int GetParent([MarshalAs(UnmanagedType.Interface)] out IShellItem ppsi);
+    [PreserveSig] int GetDisplayName(uint sigdnName, out IntPtr ppszName);
+    [PreserveSig] int GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+    [PreserveSig] int Compare(IShellItem psi, uint hint, out int piOrder);
+  }
+
   [ComImport, Guid("7e9fb0d3-919f-4307-ab2e-9b1860310c93"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
   interface IShellItem2 {
-    void BindToHandler(); void GetParent(); void GetDisplayName(); void GetAttributes(); void Compare();
+    [PreserveSig] int BindToHandler(IntPtr pbc, [In] ref Guid bhid, [In] ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object ppv);
+    [PreserveSig] int GetParent([MarshalAs(UnmanagedType.Interface)] out IShellItem ppsi);
+    [PreserveSig] int GetDisplayName(uint sigdnName, out IntPtr ppszName);
+    [PreserveSig] int GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+    [PreserveSig] int Compare(IShellItem psi, uint hint, out int piOrder);
     [PreserveSig] int GetPropertyStore(int flags, [In] ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IPropertyStore ppv);
-    void GetPropertyStoreWithCreateObject();
-    void GetPropertyStoreForKeys();
+    [PreserveSig] int GetPropertyStoreWithCreateObject(int flags, [MarshalAs(UnmanagedType.IUnknown)] object punkCreateObject, [In] ref Guid riid, out IntPtr ppv);
+    [PreserveSig] int GetPropertyStoreForKeys(IntPtr rgKeys, uint cKeys, int flags, [In] ref Guid riid, out IntPtr ppv);
     [PreserveSig] int GetPropertyDescriptionList([In] ref PROPERTYKEY keyType, [In] ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IPropertyDescriptionList ppv);
+    [PreserveSig] int Update(IntPtr pbc);
+    [PreserveSig] int GetProperty([In] ref PROPERTYKEY key, out PROPVARIANT ppropvar);
+    [PreserveSig] int GetCLSID([In] ref PROPERTYKEY key, out Guid pclsid);
+    [PreserveSig] int GetFileTime([In] ref PROPERTYKEY key, out System.Runtime.InteropServices.ComTypes.FILETIME pft);
+    [PreserveSig] int GetInt32([In] ref PROPERTYKEY key, out int pi);
+    [PreserveSig] int GetString([In] ref PROPERTYKEY key, out IntPtr ppsz);
+    [PreserveSig] int GetUInt32([In] ref PROPERTYKEY key, out uint pui);
+    [PreserveSig] int GetUInt64([In] ref PROPERTYKEY key, out ulong pull);
+    [PreserveSig] int GetBool([In] ref PROPERTYKEY key, [MarshalAs(UnmanagedType.Bool)] out bool pf);
   }
 
   [ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

@@ -1,6 +1,7 @@
 import type { Entry, ThumbResult } from '@shared/types'
 import { api } from './api'
 import { fileUrl } from './format'
+import { isMtpPath } from '@shared/mtp'
 import { tune } from './tune'
 
 // ---------- shell thumbnails (Windows thumbnail cache, via the helper) ----------
@@ -234,6 +235,7 @@ function pump(): void {
 }
 
 function grab(path: string): Promise<string> {
+  if (isMtpPath(path)) return Promise.resolve('')
   return new Promise((resolve) => {
     const v = document.createElement('video')
     v.muted = true

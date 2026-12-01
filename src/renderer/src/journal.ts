@@ -375,7 +375,7 @@ export function setStepState(e: UndoEntry, state: StepState): void {
  * undo it again only to say it could not (R4). `deleted`: when it went in (the bin's record). All of them in one go,
  * saved once: one at a time, the whole journal was written for each (1,000 items put back: 0.9 s of that — R5).
  */
-export function forgetRestored(items: ReadonlyArray<{ path: string; deleted: number }>): void {
+export function forgetRestored(items: ReadonlyArray<{ path: string; deleted: number }>, finalState: 'undone' | 'gone' = 'undone'): void {
   if (!items.length) return
   let any = false
   for (const r of all()) {
@@ -388,7 +388,24 @@ export function forgetRestored(items: ReadonlyArray<{ path: string; deleted: num
     if (left.length === e.paths.length) continue
     any = true
     if (left.length) r.entry = { ...e, paths: left, labels: e.labels.filter(([x]) => !topAmong(x, gone)) }
-    else r.state = 'undone'
+    else r.state = finalState
+  }
+  if (any) save()
+}
+
+/** Items permanently purged from the recycle bin: remove them from active trash steps (marking empty ones 'gone'). */
+export function forgetPurged(items: ReadonlyArray<{ path: string; deleted: number }>): void {
+  forgetRestored(items, 'gone')
+}
+
+/** The recycle bin was emptied: mark every remaining active trash step as 'gone' so History stays accurate. */
+export function forgetAllTrashed(): void {
+  let any = false
+  for (const r of all()) {
+    if (r.entry.kind === 'trash' && r.state === 'done') {
+      r.state = 'gone'
+      any = true
+    }
   }
   if (any) save()
 }

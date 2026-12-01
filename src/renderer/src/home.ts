@@ -3,7 +3,8 @@ import { t } from '@shared/i18n'
 import { api } from './api'
 import { driveMenu } from './eject'
 import { existsCached } from './exists'
-import { baseName, formatDate, formatSize, isHomePath, parentOf, stubEntry } from './format'
+import { baseName, formatDate, formatSize, hasDragPaths, isHomePath, parentOf, readDragPaths, stubEntry } from './format'
+import { isMtpPath, mtpIsDeviceRoot, noteMtpDevices } from '@shared/mtp'
 import { infoToast } from './dialog'
 import { fold } from '@shared/textmatch'
 import { isHeld } from './held'
@@ -173,7 +174,7 @@ export class HomeView {
     this.host.picked?.(path, c.dataset['dir'] === '1')
   }
 
-  private card(opts: { label: string; sub?: string; path: string; isDir: boolean; icon: Node; menu?: MenuItem[]; fill?: number }): HTMLElement {
+  private card(opts: { label: string; sub?: string; path: string; isDir: boolean; icon: Node; menu?: MenuItem[]; menuFn?: () => MenuItem[] | undefined; fill?: number; pinnable?: boolean }): HTMLElement {
     const c = el('div', 'hcard')
     c.tabIndex = 0
     c.title = opts.path
@@ -216,10 +217,14 @@ export class HomeView {
             { label: t('新しいタブで開く'), action: () => open('tab') },
             // (one pane: the other is out of sight — it opened there unseen)
             ...(this.host.otherVisible?.() ?? true ? [{ label: t('反対側のペインで開く'), action: () => open('other') }] : []),
-            { separator: true },
-            // (the same words as the list's and the navigation pane's: here it said 「お気に入りに追加」 for the same pin)
-            { label: pinLabel(opts.path), action: () => this.host.toggleFavorite(opts.path) },
-            ...(isHomePath(opts.path) ? [] : [{ label: t('パスのコピー'), action: () => copyPath(opts.path) }])
+            ...(opts.pinnable === false
+              ? []
+              : [
+                  { separator: true } as MenuItem,
+                  // (the same words as the list's and the navigation pane's: here it said 「お気に入りに追加」 for the same pin)
+                  { label: pinLabel(opts.path), action: () => this.host.toggleFavorite(opts.path) },
+                  ...(isHomePath(opts.path) || isMtpPath(opts.path) ? [] : [{ label: t('パスのコピー'), action: () => copyPath(opts.path) }])
+                ])
           ]
         : [
             { label: t('開く'), action: () => open('active') },
@@ -227,17 +232,18 @@ export class HomeView {
             { label: t('ファイルの場所を開く'), action: () => (this.host.reveal ? this.host.reveal(opts.path) : this.host.open(parentOf(opts.path) ?? opts.path, 'active')) },
             { label: t('パスのコピー'), action: () => copyPath(opts.path) }
           ]
-      if (opts.menu) items.push({ separator: true }, ...opts.menu)
+      const extraMenu = opts.menuFn ? opts.menuFn() : opts.menu
+      if (extraMenu?.length) items.push({ separator: true }, ...extraMenu)
       items.push({ separator: true }, { label: t('プロパティ'), action: () => void api.shell.properties([opts.path]) })
       showMenu(e.clientX, e.clientY, items)
     })
     // files dropped on a folder's or a drive's card go into it, as onto the same place in the navigation pane (the page
     // refused them)
-    if (opts.isDir && !isHomePath(opts.path) && this.host.drop) {
+    if (opts.isDir && !isHomePath(opts.path) && !mtpIsDeviceRoot(opts.path) && this.host.drop) {
       c.addEventListener('dragover', (e) => {
-        if (!e.dataTransfer?.types.includes('Files')) return
+        if (!hasDragPaths(e.dataTransfer)) return
         e.preventDefault()
-        e.dataTransfer.dropEffect = dropEffectFor(e)
+        e.dataTransfer!.dropEffect = dropEffectFor(e)
         c.classList.add('drop-target')
       })
       c.addEventListener('dragleave', (e) => {
@@ -246,11 +252,11 @@ export class HomeView {
       c.addEventListener('drop', (e) => {
         e.preventDefault()
         c.classList.remove('drop-target')
-        const paths = api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? []))
+        const paths = readDragPaths(e.dataTransfer, api.pathsFromFiles)
         if (paths.length) this.host.drop?.(paths, opts.path, e.ctrlKey ? 'copy' : e.shiftKey ? 'move' : null)
       })
     }
-    void existsCached(opts.path).then((ok) => c.classList.toggle('missing', !ok))
+    if (!isMtpPath(opts.path)) void existsCached(opts.path).then((ok) => c.classList.toggle('missing', !ok))
     return c
   }
 
@@ -335,6 +341,7 @@ export class HomeView {
     // slower sources arrive later; ignore them if the page was rebuilt meanwhile
     const [drives, files] = await Promise.all([api.fs.drives().catch((): DriveInfo[] => []), api.fs.recentFiles(12).catch((): RecentFile[] => [])])
     if (my !== this.seq) return
+    noteMtpDevices(drives)
     slower = { drives, files }
     if (known && JSON.stringify(known) === JSON.stringify(slower)) return
     // the keyboard on one of the cards being replaced stays on that card (or on the page)
@@ -352,24 +359,36 @@ export class HomeView {
     }
   }
 
-  /** The drives and the recently used files, as sections (none for an empty one). */
+  /** The drives and portable devices, plus recently used files, as sections (none for an empty one). */
   private more(drives: DriveInfo[], files: RecentFile[]): HTMLElement[] {
-    const driveCards = drives.map((d) =>
-      this.card({
-        label: `${d.label} (${d.path.slice(0, 2)})`,
-        sub: d.total ? t('空き {free} / {total}', { free: formatSize(d.free), total: formatSize(d.total) }) : undefined,
+    const driveCards = drives.map((d) => {
+      const portable = d.kind === 'portable'
+      const label = portable ? d.label : `${d.label} (${d.path.slice(0, 2)})`
+      const sub = d.total
+        ? t('空き {free} / {total}', { free: formatSize(d.free), total: formatSize(d.total) })
+        : d.locked
+          ? t('BitLocker でロックされています')
+          : portable
+            ? d.desc || t('ポータブル デバイス')
+            : undefined
+      return this.card({
+        label,
+        sub,
         path: d.path,
         isDir: true,
         icon: iconEl(stubEntry(d.path, true, 0, true), 32),
         fill: d.total ? (d.total - d.free) / d.total : undefined,
-        ...(driveMenu(d) ? { menu: driveMenu(d) } : {})
+        // Evaluated dynamically at right-click time so background probeEject() results show up immediately
+        menuFn: () => driveMenu(d),
+        pinnable: !portable
       })
-    )
+    })
     const fileCards = files.map((f) => {
       const icon = iconEl(stubEntry(f.path, f.isDir, f.at), 32)
       return this.card({ label: f.name, sub: `${parentOf(f.path) ?? ''}  ·  ${formatDate(f.at)}`, path: f.path, isDir: f.isDir, icon })
     })
-    const more = [this.section(t('ドライブ'), ICON_DRIVE, driveCards), this.section(t('最近使った項目'), ICON_CLOCK, fileCards, 'hsec-files')]
+    const hasPortable = drives.some((d) => d.kind === 'portable')
+    const more = [this.section(hasPortable ? t('デバイスとドライブ') : t('ドライブ'), ICON_DRIVE, driveCards), this.section(t('最近使った項目'), ICON_CLOCK, fileCards, 'hsec-files')]
     return more.filter((s): s is HTMLElement => !!s)
   }
 }

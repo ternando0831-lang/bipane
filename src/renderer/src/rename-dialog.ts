@@ -4,7 +4,7 @@ import { modal } from './dialog'
 import { validateName } from './format'
 import { settings } from './state'
 import { photoGroups } from './companions'
-import { expandSeqPattern, numberAlike, usesDate, usesNumber } from './renamepattern'
+import { expandSeqPattern, formatSeqNum, numberAlike, usesDate, usesNumber } from './renamepattern'
 import { setPressed } from './aria'
 
 export interface RenameOptions {
@@ -68,8 +68,11 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opt
   f.pattern.value = '{name} {n}'
   f.start.value = '1'
   f.start.type = 'number'
+  f.start.min = '0'
   f.digits.value = '2'
   f.digits.type = 'number'
+  f.digits.min = '1'
+  f.digits.max = '8'
   for (const c of [f.regex, f.caseSensitive, f.withExt]) c.type = 'checkbox'
   // what was used last time (a pattern made with {date:YYYYMMDD} was typed again every time: R4)
   const last = rememberedRename()
@@ -90,8 +93,10 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opt
     const out: RenamePair[] = []
     problems = 0
     preview.replaceChildren()
-    let n = Number(f.start.value) || 0
-    const digits = Math.max(0, Math.min(8, Number(f.digits.value) || 0))
+    const rawStart = f.start.value.trim() === '' ? 0 : Number(f.start.value)
+    let n = Number.isFinite(rawStart) ? Math.trunc(rawStart) : 0
+    const rawDigits = f.digits.value.trim() === '' ? 0 : Number(f.digits.value)
+    const digits = Math.max(0, Math.min(8, Number.isFinite(rawDigits) ? Math.trunc(rawDigits) : 0))
     let re: RegExp | null = null
     // a pattern that is not a regular expression is said as that, at the box (it was "0 件変更 ／ 1 件に問題" with no row
     // marked: nothing told which)
@@ -126,7 +131,7 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opt
           withPicture.set(e, main)
           continue
         }
-        const num = String(n++).padStart(digits, '0')
+        const num = formatSeqNum(n++, digits)
         let date: number | null = null
         if (wantsDate) {
           // (not read yet: OK waits — unless nothing can read it, and the modified time stands in)
@@ -145,9 +150,26 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opt
       // raw file and sidecars take its number with its name
       if (!usesNumber(pattern)) {
         const mains = [...seqBase.keys()]
+        const compsOf = new Map<Entry, Entry[]>()
+        for (const [comp, main] of withPicture) {
+          let list = compsOf.get(main)
+          if (!list) compsOf.set(main, (list = []))
+          list.push(comp)
+        }
         const named = numberAlike(
           mains.map((e) => seqBase.get(e)!),
-          (i) => (mains[i].path.slice(0, mains[i].path.length - mains[i].name.length) + seqBase.get(mains[i])! + splitExt(mains[i]).ext).toLowerCase()
+          (i) => {
+            const m = mains[i]
+            const base = seqBase.get(m)!
+            const mDir = m.path.slice(0, m.path.length - m.name.length)
+            const mSplit = splitExt(m)
+            const keys = [(mDir + base + mSplit.ext).toLowerCase()]
+            for (const c of compsOf.get(m) ?? []) {
+              const cDir = c.path.slice(0, c.path.length - c.name.length)
+              keys.push((cDir + base + c.name.slice(mSplit.base.length)).toLowerCase())
+            }
+            return keys
+          }
         )
         mains.forEach((e, i) => seqBase.set(e, named[i]))
       }
@@ -298,16 +320,21 @@ export async function batchRenameDialog(entries: Entry[], siblings: Entry[], opt
     }
   })
   open = false
-  if (r === 'ok')
+  if (r === 'ok') {
+    const startRaw = f.start.value.trim()
+    const startNum = startRaw !== '' && Number.isFinite(Number(startRaw)) ? Math.max(0, Math.trunc(Number(startRaw))) : 1
+    const digitsRaw = f.digits.value.trim()
+    const digitsNum = digitsRaw !== '' && Number.isFinite(Number(digitsRaw)) ? Math.max(1, Math.min(8, Math.trunc(Number(digitsRaw)))) : 2
     rememberRename({
       mode,
       pattern: f.pattern.value,
-      start: Number(f.start.value) || 1,
-      digits: Number(f.digits.value) || 1,
+      start: startNum,
+      digits: digitsNum,
       regex: f.regex.checked,
       caseSensitive: f.caseSensitive.checked,
       withExt: f.withExt.checked
     })
+  }
   return r === 'ok' ? pairs : null
 }
 

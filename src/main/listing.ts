@@ -8,7 +8,7 @@ import * as host from './shellhost'
 import { cloudState, extsOf, typeKey, type Row } from '@shared/rows'
 import { entriesFromRows, joinPrefix, peekEntries, peekRows } from './rows'
 import { POWERSHELL, system32 } from './winpaths'
-import { NetDownError, netCall } from './netguard'
+import { NetDownError, netCall, noteDrives } from './netguard'
 
 const HIDDEN_NAMES = new Set([
   '$recycle.bin',
@@ -153,6 +153,11 @@ export async function typeNamesForExts(exts: Set<string>): Promise<Record<string
   return out
 }
 
+const errCode = (err: unknown): string | undefined => {
+  const c = (err as { code?: unknown } | null)?.code
+  return typeof c === 'string' && c ? c : undefined
+}
+
 export async function listDir(dir: string): Promise<DirListing> {
   if (host.available()) {
     try {
@@ -160,7 +165,7 @@ export async function listDir(dir: string): Promise<DirListing> {
       const entries = entriesFromRows(dir, r.entries)
       return { path: dir, entries, types: await typeNamesFor(entries) }
     } catch (err) {
-      if (!host.isHostFailure(err)) return { path: dir, entries: [], error: describeError(err), denied: isDenied(err) }
+      if (!host.isHostFailure(err)) return { path: dir, entries: [], error: describeError(err), errorCode: errCode(err), denied: isDenied(err) }
       // the helper is gone: fall through to the Node implementation
     }
   }
@@ -174,7 +179,7 @@ export async function listDirForPage(dir: string): Promise<DirListing> {
       const r = await host.call<{ entries: Row[] }>('list', { path: dir }, 60_000)
       return { path: dir, entries: [], rows: r.entries, prefix: joinPrefix(dir), types: await typeNamesForExts(extsOf(r.entries)) }
     } catch (err) {
-      if (!host.isHostFailure(err)) return { path: dir, entries: [], error: describeError(err), denied: isDenied(err) }
+      if (!host.isHostFailure(err)) return { path: dir, entries: [], error: describeError(err), errorCode: errCode(err), denied: isDenied(err) }
     }
   }
   return listDirNode(dir)
@@ -187,11 +192,11 @@ export async function peekDir(dir: string, max: number, showHidden: boolean): Pr
       const r = await host.call<{ entries: Row[] }>('list', { path: dir }, 60_000)
       return { path: dir, ...peekRows(dir, r.entries, max, showHidden) }
     } catch (err) {
-      if (!host.isHostFailure(err)) return { path: dir, entries: [], total: 0, error: describeError(err), denied: isDenied(err) }
+      if (!host.isHostFailure(err)) return { path: dir, entries: [], total: 0, error: describeError(err), errorCode: errCode(err), denied: isDenied(err) }
     }
   }
   const all = await listDirNode(dir)
-  if (all.error) return { path: dir, entries: [], total: 0, error: all.error, denied: all.denied }
+  if (all.error) return { path: dir, entries: [], total: 0, error: all.error, errorCode: all.errorCode, denied: all.denied }
   return { path: dir, ...peekEntries(all.entries, max, showHidden) }
 }
 
@@ -236,7 +241,7 @@ async function listDirNode(dir: string): Promise<DirListing> {
     }
     return { path: dir, entries }
   } catch (err) {
-    return { path: dir, entries: [], error: describeError(err), denied: isDenied(err) }
+    return { path: dir, entries: [], error: describeError(err), errorCode: errCode(err), denied: isDenied(err) }
   }
 }
 
@@ -322,6 +327,8 @@ function driveTypeLabel(type: number): string {
 }
 
 let driveCache: { at: number; drives: DriveInfo[] } | null = null
+let driveEpoch = 0
+let drivesInFlight: { epoch: number; promise: Promise<DriveInfo[]> } | null = null
 /** drive root ("C:\") → GetDriveType (2 removable, 3 fixed, 4 network…), from the last listing */
 const driveTypes = new Map<string, number>()
 
@@ -345,69 +352,132 @@ export async function isFixedDrive(p: string): Promise<boolean> {
   }
 }
 
-/** A drive came or went (WM_DEVICECHANGE): the next listing asks Windows again. */
+/** A drive or portable device came or went: drop cached list, type map, and reject stale in-flight writes. */
 export function forgetDrives(): void {
+  driveEpoch++
   driveCache = null
+  drivesInFlight = null
+  driveTypes.clear()
 }
 
-export async function listDrives(): Promise<DriveInfo[]> {
-  if (driveCache && Date.now() - driveCache.at < 15_000) return driveCache.drives
+async function fetchPortableDrives(): Promise<DriveInfo[]> {
+  if (!host.available()) return []
+  try {
+    const raw = await host.call<Array<{ path: string; label: string; desc?: string; total: number; free: number; ready?: boolean }>>('mtpDevices', {}, 8_000)
+    if (!Array.isArray(raw)) return []
+    return raw.map((d) => ({
+      path: d.path,
+      label: d.label || t('ポータブル デバイス'),
+      desc: d.desc || '',
+      total: Number(d.total) || 0,
+      free: Number(d.free) || 0,
+      kind: 'portable' as const,
+      ready: d.ready !== false
+    }))
+  } catch {
+    return []
+  }
+}
+
+async function queryDrives(epoch: number): Promise<DriveInfo[]> {
+  let logical: DriveInfo[] | null = null
+  const typesFound = new Map<string, number>()
+  const portableP = fetchPortableDrives()
+
   if (host.available()) {
     try {
-      const r = await host.call<Array<{ path: string; type: number; label: string; total: number; free: number; ready: boolean }>>('drives', {}, 20_000)
-      driveTypes.clear()
-      for (const d of r) driveTypes.set(d.path.toUpperCase(), Number(d.type))
-      // empty card readers / optical drives without media are not worth a row
-      const drives = r
-        .filter((d) => d.ready || d.type === 4)
-        .map((d) => ({ path: d.path, label: d.label || driveTypeLabel(d.type), total: d.total, free: d.free, type: Number(d.type) }))
-      driveCache = { at: Date.now(), drives }
-      return drives
+      const r = await host.call<
+        Array<{ path: string; type: number; label: string; total: number; free: number; ready: boolean; locked?: boolean; show?: boolean }>
+      >('drives', {}, 20_000)
+      for (const d of r) typesFound.set(d.path.toUpperCase(), Number(d.type))
+      // empty card readers / optical drives without media (show === false) are skipped; BitLocker-locked / RAW stay visible
+      logical = r
+        .filter((d) => d.show ?? (d.ready || d.type === 4 || d.locked))
+        .map((d) => ({
+          path: d.path,
+          label: d.label || driveTypeLabel(d.type),
+          total: d.total,
+          free: d.free,
+          type: Number(d.type),
+          kind: 'drive' as const,
+          ...(d.ready === false ? { ready: false } : {}),
+          ...(d.locked ? { locked: true } : {})
+        }))
     } catch (err) {
       if (!host.isHostFailure(err)) throw err
     }
   }
-  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
-  const present = (
-    await Promise.all(
-      letters.map(async (l) => {
-        const p = `${l}:\\`
-        try {
-          await fs.access(p)
-          return p
-        } catch {
-          return null
-        }
-      })
-    )
-  ).filter((p): p is string => !!p)
 
-  const info = new Map<string, { label: string; total: number; free: number; type: number }>()
-  try {
-    const json = await runPowerShell(
-      "Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID,VolumeName,Size,FreeSpace,DriveType | ConvertTo-Json -Compress"
-    )
-    const parsed = JSON.parse(json || '[]')
-    const arr = Array.isArray(parsed) ? parsed : [parsed]
-    for (const d of arr) {
-      info.set(`${d.DeviceID}\\`, {
-        label: d.VolumeName || driveTypeLabel(Number(d.DriveType)),
-        total: Number(d.Size) || 0,
-        free: Number(d.FreeSpace) || 0,
-        type: Number(d.DriveType) || 0
-      })
+  if (logical === null) {
+    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
+    const present = (
+      await Promise.all(
+        letters.map(async (l) => {
+          const p = `${l}:\\`
+          try {
+            await fs.access(p)
+            return p
+          } catch {
+            return null
+          }
+        })
+      )
+    ).filter((p): p is string => !!p)
+
+    const info = new Map<string, { label: string; total: number; free: number; type: number }>()
+    try {
+      const json = await runPowerShell(
+        "Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID,VolumeName,Size,FreeSpace,DriveType | ConvertTo-Json -Compress"
+      )
+      const parsed = JSON.parse(json || '[]')
+      const arr = Array.isArray(parsed) ? parsed : [parsed]
+      for (const d of arr) {
+        info.set(`${d.DeviceID}\\`, {
+          label: d.VolumeName || driveTypeLabel(Number(d.DriveType)),
+          total: Number(d.Size) || 0,
+          free: Number(d.FreeSpace) || 0,
+          type: Number(d.DriveType) || 0
+        })
+      }
+    } catch {
+      // labels are optional
     }
-  } catch {
-    // labels are optional
+    logical = present.map((p) => {
+      const i = info.get(p)
+      return {
+        path: p,
+        label: i?.label || t('ローカル ディスク'),
+        total: i?.total ?? 0,
+        free: i?.free ?? 0,
+        kind: 'drive' as const,
+        ...(i?.type ? { type: i.type } : {})
+      }
+    })
+    for (const d of logical) if (d.type) typesFound.set(d.path.toUpperCase(), d.type)
   }
-  const drives = present.map((p) => {
-    const i = info.get(p)
-    return { path: p, label: i?.label || t('ローカル ディスク'), total: i?.total ?? 0, free: i?.free ?? 0, ...(i?.type ? { type: i.type } : {}) }
-  })
-  driveTypes.clear()
-  for (const d of drives) if (d.type) driveTypes.set(d.path.toUpperCase(), d.type)
-  driveCache = { at: Date.now(), drives }
+
+  const portable = await portableP
+  const drives: DriveInfo[] = [...logical, ...portable]
+
+  // Only commit to caches when no forgetDrives() invalidated this epoch while the probe was in flight
+  if (epoch === driveEpoch) {
+    driveTypes.clear()
+    for (const [k, v] of typesFound) driveTypes.set(k, v)
+    noteDrives(drives)
+    driveCache = { at: Date.now(), drives }
+  }
   return drives
+}
+
+export async function listDrives(): Promise<DriveInfo[]> {
+  if (driveCache && Date.now() - driveCache.at < 15_000) return driveCache.drives
+  if (drivesInFlight && drivesInFlight.epoch === driveEpoch) return drivesInFlight.promise
+  const epoch = driveEpoch
+  const p = queryDrives(epoch).finally(() => {
+    if (drivesInFlight?.promise === p) drivesInFlight = null
+  })
+  drivesInFlight = { epoch, promise: p }
+  return p
 }
 
 /** Run a PowerShell snippet. Any error record (not only a non-zero exit) rejects with its message. */

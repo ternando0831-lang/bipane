@@ -106,8 +106,35 @@ export function failure(r: RunText): string {
   if (has(/^ERROR: (CRC Failed|Data Error|Unexpected end of data|Headers Error)\b/) || has(/^(Unexpected end of archive|There are data after the end of archive|Headers Error)$/))
     return t('書庫が壊れています')
   if (has(/No space left on device|ENOSPC/)) return t('ディスクの空き容量が足りません')
-  const line = lines.find((l) => /^(Open )?ERROR:\s*\S/.test(l) && !namedTwice(l)) ?? r.err.map(clean).find((l) => l && !/^\d+$/.test(l))
-  return line?.replace(/^(Open )?ERROR:\s*/, '') || t('7-Zip がエラーを返しました（{rc}）', { rc: r.rc ?? '?' })
+  const line = lines.find((l) => /^(Open |System )?ERROR:\s*\S/.test(l) && !namedTwice(l)) ?? r.err.map(clean).find((l) => l && !/^\d+$/.test(l))
+  return line?.replace(/^(Open |System )?ERROR:\s*/, '') || t('7-Zip がエラーを返しました（{rc}）', { rc: r.rc ?? '?' })
+}
+
+const isSymlinkErr = (l: string): boolean => /^ERROR: Cannot create symbolic link\b/.test(l)
+const isSummaryNoise = (l: string): boolean => /^(?:Sub items Errors|Archives with Errors|Warnings):\s*\d+$/.test(l)
+
+/** The item a 7-Zip error names as not taken out whole ("CRC Failed : docs/a.txt"), without its "ERROR: "; else null. */
+export function damagedItem(error: string): string | null {
+  const m = /^(?:CRC Failed|Data Error|Unexpected end of data|Wrong password)[^:]* : (.+)$/.exec(error)
+  return m ? m[1] : null
+}
+
+/**
+ * True ONLY when stderr contains at least one refused-symlink error and every other non-empty line is another
+ * refused-symlink error or 7-Zip summary count line. System ERROR, Open ERROR, worker crashes, or empty stderr never
+ * qualify as harmless.
+ */
+export function onlyRefusedSymlinks(err: string[]): boolean {
+  const lines = err.map(clean).filter(Boolean)
+  return lines.some(isSymlinkErr) && lines.every((l) => isSymlinkErr(l) || isSummaryNoise(l))
+}
+
+/** True ONLY when every non-summary stderr line is either a refused-symlink error or a per-item damagedItem error. */
+export function onlyDamagedOrSymlink(err: string[]): boolean {
+  const lines = err.map(clean).filter(Boolean)
+  const allowed = (l: string): boolean =>
+    isSymlinkErr(l) || isSummaryNoise(l) || (/^ERROR:\s*\S/.test(l) && damagedItem(l.replace(/^ERROR:\s*/, '')) !== null)
+  return lines.some((l) => !isSummaryNoise(l)) && lines.every(allowed)
 }
 
 /** "ERROR: name : name": 7-Zip naming an item twice and giving no reason. Compared as strings: the backreference

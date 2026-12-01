@@ -66,6 +66,8 @@ port.on('message', (m: DupeReply) => {
   if (m.type === 'cancel') {
     cancelled = true
     stopRead?.()
+    for (const resolve of waiting.values()) resolve(null)
+    waiting.clear()
   } else if (m.type === 'listed') {
     waiting.get(m.seq)?.(m.items)
     waiting.delete(m.seq)
@@ -75,6 +77,7 @@ port.on('message', (m: DupeReply) => {
 const send = (m: DupeMessage): void => port.postMessage(m)
 
 function list(dir: string): Promise<DupeItem[] | null> {
+  if (cancelled) return Promise.resolve(null)
   const n = ++seq
   return new Promise((resolve) => {
     waiting.set(n, resolve)

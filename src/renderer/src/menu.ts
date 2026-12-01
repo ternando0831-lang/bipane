@@ -156,7 +156,11 @@ function closeLevel(level: number): void {
   clearTimeout(hoverTimer)
   for (const m of stack.splice(level)) m.remove()
   const parent = stack[stack.length - 1]
-  parent?.querySelector('.menu-item.sub-open')?.classList.remove('sub-open')
+  const openItem = parent?.querySelector('.menu-item.sub-open')
+  if (openItem) {
+    openItem.classList.remove('sub-open')
+    openItem.setAttribute('aria-expanded', 'false')
+  }
   typed = ''
   if (parent) said(parent)
 }
@@ -313,6 +317,7 @@ function build(items: MenuItem[], iconRow: MenuIconButton[] | undefined, level: 
     row.append(l)
     if (it.submenu) {
       row.setAttribute('aria-haspopup', 'menu')
+      row.setAttribute('aria-expanded', 'false')
       const s = document.createElement('span')
       s.className = 'menu-chevron'
       s.append(svgIcon(CHEVRON, 12))
@@ -343,8 +348,10 @@ function build(items: MenuItem[], iconRow: MenuIconButton[] | undefined, level: 
             typed = ''
           }
           // (opened by a key: its first item is lit, as in Windows' menus; by the pointer: nothing yet)
-          const first = itemsOf(stack[level + 1])[0]
-          if (byKey && first && !stack[level + 1].querySelector('.hover')) first.classList.add('hover')
+          const subMenu = stack[level + 1]
+          const first = subMenu ? itemsOf(subMenu)[0] : undefined
+          if (byKey && first && !subMenu.querySelector('.hover')) first.classList.add('hover')
+          if (byKey && subMenu) said(subMenu)
         }
         row.addEventListener('click', () => row.openSub?.())
         row.addEventListener('mouseenter', () => {

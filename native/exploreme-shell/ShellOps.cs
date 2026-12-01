@@ -50,7 +50,8 @@ namespace ShellHost {
             if (i == 0) {
               IntPtr last;
               Guid g = IID_IShellFolder;
-              Win.SHBindToParent(pidl, ref g, out parentObj, out last);
+              int hrBind = Win.SHBindToParent(pidl, ref g, out parentObj, out last);
+              if (hrBind != 0 || parentObj == null) throw new HostError("EFAIL", "SHBindToParent 0x" + hrBind.ToString("x"));
             }
             kids[i] = Win.ILFindLastID(pidl);
           }
@@ -106,7 +107,7 @@ namespace ShellHost {
     }
 
     /// <summary>The sheet belongs to this (background) process: pull it in front of the app once it appears.</summary>
-    static void BringOwnWindowForward(HashSet<IntPtr> before) {
+    internal static void BringOwnWindowForward(HashSet<IntPtr> before) {
       var t = new Thread(delegate () {
         for (int i = 0; i < 40; i++) {
           Thread.Sleep(50);
@@ -115,9 +116,11 @@ namespace ShellHost {
           if (found != IntPtr.Zero) {
             // the UI thread has a message queue, which borrowing the foreground thread's input needs
             IntPtr target = found;
-            Program.Ui.BeginInvoke((MethodInvoker)delegate {
-              if (!ShellMenu.ForceForeground(target)) Program.Log("could not bring the property sheet forward");
-            });
+            try {
+              Program.Ui.BeginInvoke((MethodInvoker)delegate {
+                if (!ShellMenu.ForceForeground(target)) Program.Log("could not bring the property sheet forward");
+              });
+            } catch { }
             return;
           }
         }
@@ -216,10 +219,29 @@ namespace ShellHost {
     /// such names (\\?\); main reaches them with Node's calls instead (winpaths.ts shellMisreads).
     /// </summary>
     static void RefuseMisread(string p) {
-      string name = p.Substring(p.LastIndexOfAny(new[] { '\\', '/' }) + 1);
+      if (string.IsNullOrEmpty(p)) return;
+      string s = p.Replace('/', '\\').TrimEnd('\\');
+      if (s.Length == 0) return;
+      // Windows also strips trailing dots on intermediate folders (matches src/main/winpaths.ts misreadFolder)
+      string parent = Listing.ParentDir(s);
+      if (!string.IsNullOrEmpty(parent)) {
+        string[] segs = parent.Split('\\');
+        for (int i = 1; i < segs.Length; i++) {
+          string seg = segs[i];
+          if (seg.Length > 1 && seg != ".." && seg.EndsWith("."))
+            throw new HostError("EBADNAME", "a folder the shell reads as another: " + seg);
+        }
+      }
+      string name = s.Substring(s.LastIndexOf('\\') + 1);
       if (name.Length == 0 || name == "." || name == "..") return;
       if (name.EndsWith(".") || name.EndsWith(" ") || name.IndexOfAny(new[] { '*', '?' }) >= 0)
         throw new HostError("EBADNAME", "a name the shell reads as another: " + name);
+    }
+
+    /// <summary>Legacy pre-Win32 DE_* codes from SHFileOperationW (0x71..0x88 excluding Win32 0x7B ERROR_INVALID_NAME,
+    /// 0x402 DE_UNKNOWN, and >= 0x10000 ERRORONDEST); other non-zero values are Win32 error codes.</summary>
+    static bool IsLegacyDeCode(int rc) {
+      return (rc >= 0x71 && rc <= 0x88 && rc != 0x7B) || rc == 0x402 || rc >= 0x10000;
     }
 
     // ---------- recycle bin ----------
@@ -249,8 +271,8 @@ namespace ShellHost {
         op.fFlags = (ushort)(0x40 | 0x10 | 0x4 | 0x400 | (silent ? 0 : 0x4000));
         int rc = Win.SHFileOperationW(ref op);
         if (op.fAnyOperationsAborted) return "{\"aborted\":true}";
-        // mostly Win32 codes (in use, access denied, …); 0x71+ are the legacy DE_* codes
-        if (rc != 0) throw rc < 0x70 ? Listing.ErrorFor(rc, paths[0]) : new HostError("ETRASH", "0x" + rc.ToString("x"));
+        // mostly Win32 codes (in use, access denied, disk full 0x70, cancelled 0x4c7, …); only DE_* are legacy shell codes
+        if (rc != 0) throw IsLegacyDeCode(rc) ? new HostError("ETRASH", "0x" + rc.ToString("x")) : Listing.ErrorFor(rc, paths[0]);
         return "null";
       } finally {
         Marshal.FreeHGlobal(from);
@@ -282,7 +304,7 @@ namespace ShellHost {
         op.fFlags = (ushort)(0x10 | 0x4 | 0x400 | 0x200);
         int rc = Win.SHFileOperationW(ref op);
         if (op.fAnyOperationsAborted) throw new HostError("ECANCELED", "rename aborted");
-        if (rc != 0) throw rc < 0x70 ? Listing.ErrorFor(rc, from) : new HostError("ERENAME", "0x" + rc.ToString("x"));
+        if (rc != 0) throw IsLegacyDeCode(rc) ? new HostError("ERENAME", "0x" + rc.ToString("x")) : Listing.ErrorFor(rc, from);
         return "null";
       } finally {
         Marshal.FreeHGlobal(pFrom);

@@ -13,6 +13,7 @@ import { isNetworkPath } from './exists'
 import { HomeView } from './home'
 import { TrashView } from './trash'
 import { isRecycleBinName } from '@shared/trash'
+import { isMtpPath, mtpIsDeviceRoot, mtpIsProtectedRoot } from '@shared/mtp'
 import { alert, confirm, infoToast, isDialogOpen, modal, prompt } from './dialog'
 import { noteArchive, readOnlyNotice } from './archives'
 import {
@@ -24,8 +25,10 @@ import {
   formatDuration,
   formatFileSize,
   formatSize,
+  hasDragPaths,
   HOME_PATH,
   IMAGE_EXT,
+  MTP_DRAG_TYPE,
   VIDEO_EXT,
   isHomePath,
   isPagePath,
@@ -38,6 +41,7 @@ import {
   normalizePath,
   parentOf,
   pathKey,
+  readDragPaths,
   rememberTypeNames,
   sortEntries,
   stubEntry,
@@ -46,6 +50,7 @@ import {
   typeLabel,
   uid,
   validateName,
+  volumeOf,
   type PathMap,
   type SortKey
 } from './format'
@@ -1234,32 +1239,45 @@ export class PaneView {
     this.scroller.addEventListener('dragstart', (e) => {
       const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
       if (!row) return
-      e.preventDefault()
-      if (this.editing) return
+      if (this.editing) return void e.preventDefault()
       const ent = this.entryOf(row)
-      if (!ent) return
+      if (!ent) return void e.preventDefault()
       // an item inside an archive has no file for Windows to carry: it is taken out by a copy instead
-      if (ent.virt) return infoToast(t('書庫の中の項目はドラッグできません。右クリックの「書庫と同じフォルダーに取り出す」かコピー（Ctrl+C）で取り出してください'), 3500)
+      if (ent.virt) {
+        e.preventDefault()
+        return infoToast(t('書庫の中の項目はドラッグできません。右クリックの「書庫と同じフォルダーに取り出す」かコピー（Ctrl+C）で取り出してください'), 3500)
+      }
       const paths = this.tab.selected.has(ent.path) ? this.selectedPaths : [ent.path]
+      if (paths.some(isMtpPath)) {
+        if (paths.some(mtpIsProtectedRoot) || !e.dataTransfer) return void e.preventDefault()
+        draggedPaths = new Set(paths.map((p) => p.toLowerCase()))
+        e.dataTransfer.effectAllowed = 'copyMove'
+        e.dataTransfer.setData(MTP_DRAG_TYPE, JSON.stringify(paths))
+        e.dataTransfer.setData('text/plain', paths.map((p) => baseName(p)).join('\n'))
+        return
+      }
+      e.preventDefault()
       draggedPaths = new Set(paths.map((p) => p.toLowerCase()))
       api.shell.startDrag(paths)
     })
+    this.scroller.addEventListener('dragend', () => {
+      draggedPaths = null
+    })
     this.scroller.addEventListener('dragover', (e) => {
-      if (!e.dataTransfer?.types.includes('Files')) return
+      if (!hasDragPaths(e.dataTransfer)) return
       e.preventDefault()
       // (nothing goes into an archive)
-      if (this.inArchive) return void (e.dataTransfer.dropEffect = 'none')
-      e.dataTransfer.dropEffect = dropEffectFor(e)
+      if (this.inArchive) return void (e.dataTransfer!.dropEffect = 'none')
+      e.dataTransfer!.dropEffect = dropEffectFor(e)
       const row = (e.target as HTMLElement).closest<HTMLElement>('.row')
       const ent = row ? this.entryOf(row) : undefined
       // a folder being dragged is no place for itself: held a moment over its own row, it opened, and the drop there
       // did nothing
       const into = ent?.isDir && !draggedPaths?.has(ent.path.toLowerCase()) ? ent : undefined
       this.rows.querySelectorAll('.drop-target').forEach((r) => r.classList.remove('drop-target'))
-      // a list of results has no folder of its own to drop into — only its folders take a drop (the outline offered the
-      // list, and the drop was then refused)
-      if (this.tab.search && !into) {
-        e.dataTransfer.dropEffect = 'none'
+      // a list of results or an MTP device root has no writable folder of its own — only a subfolder / storage row takes drops
+      if ((this.tab.search || mtpIsDeviceRoot(this.tab.path)) && !into) {
+        e.dataTransfer!.dropEffect = 'none'
         this.scroller.classList.remove('drop-here')
         this.springOver(null)
         return
@@ -1279,9 +1297,9 @@ export class PaneView {
     // files dropped on the recycle bin page go into the bin (Shift: for good), as onto Explorer's ごみ箱 — there was no
     // drop there, and the window's own default said a drop would do something (R5)
     this.trash.root.addEventListener('dragover', (e) => {
-      if (!e.dataTransfer?.types.includes('Files') || draggingTab) return
+      if (!hasDragPaths(e.dataTransfer) || draggingTab) return
       e.preventDefault()
-      e.dataTransfer.dropEffect = binDropEffect(e)
+      e.dataTransfer!.dropEffect = binDropEffect(e)
       this.trash.root.classList.add('drop-here')
     })
     this.trash.root.addEventListener('dragleave', (e) => {
@@ -1291,7 +1309,7 @@ export class PaneView {
       e.preventDefault()
       this.trash.root.classList.remove('drop-here')
       draggedPaths = null
-      void this.binDropped(api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? [])), e.shiftKey)
+      void this.binDropped(readDragPaths(e.dataTransfer, api.pathsFromFiles), e.shiftKey)
     })
     this.scroller.addEventListener('drop', (e) => {
       e.preventDefault()
@@ -1300,9 +1318,7 @@ export class PaneView {
       const ent = row ? this.entryOf(row) : undefined
       const dest = ent?.isDir && !draggedPaths?.has(ent.path.toLowerCase()) ? ent.path : this.tab.path
       draggedPaths = null
-      // a FileList does not survive the context bridge (arrives as an empty object); pass real File objects
-      const files = Array.from(e.dataTransfer?.files ?? [])
-      const paths = api.pathsFromFiles(files)
+      const paths = readDragPaths(e.dataTransfer, api.pathsFromFiles)
       this.clearDropHints()
       void this.dropPaths(paths, dest, e.ctrlKey ? 'copy' : e.shiftKey ? 'move' : null)
     })
@@ -1327,14 +1343,14 @@ export class PaneView {
     })
     // files dropped on a part of the path go into that folder (as onto a folder in the list)
     this.crumbs.addEventListener('dragover', (e) => {
-      if (!e.dataTransfer?.types.includes('Files') || draggingTab) return
+      if (!hasDragPaths(e.dataTransfer) || draggingTab) return
       const c = (e.target as HTMLElement).closest<HTMLElement>('.crumb[data-path]')
       this.crumbs.querySelectorAll('.drop-target').forEach((x) => x.classList.remove('drop-target'))
-      if (!c || isPagePath(c.dataset['path']!)) return
+      if (!c || isPagePath(c.dataset['path']!) || mtpIsDeviceRoot(c.dataset['path']!)) return
       // the archive and the folders in it take nothing
       if (this.tab.archive && isInsideOf(c.dataset['path']!, this.tab.archive.file)) return
       e.preventDefault()
-      e.dataTransfer.dropEffect = dropEffectFor(e)
+      e.dataTransfer!.dropEffect = dropEffectFor(e)
       c.classList.add('drop-target')
       // held there: that folder opens (a way up while dragging)
       const to = c.dataset['path']!
@@ -1349,9 +1365,9 @@ export class PaneView {
       this.springOver(null)
       const c = (e.target as HTMLElement).closest<HTMLElement>('.crumb[data-path]')
       this.crumbs.querySelectorAll('.drop-target').forEach((x) => x.classList.remove('drop-target'))
-      if (!c || isPagePath(c.dataset['path']!)) return
+      if (!c || isPagePath(c.dataset['path']!) || mtpIsDeviceRoot(c.dataset['path']!)) return
       e.preventDefault()
-      const paths = api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? []))
+      const paths = readDragPaths(e.dataTransfer, api.pathsFromFiles)
       void this.dropPaths(paths, c.dataset['path']!, e.ctrlKey ? 'copy' : e.shiftKey ? 'move' : null)
     })
     this.crumbs.addEventListener('contextmenu', (e) => {
@@ -1486,7 +1502,7 @@ export class PaneView {
         e.stopPropagation()
         this.scroller.focus()
         this.onListKey(e)
-      } else if (e.key === 'f' && e.ctrlKey && e.shiftKey) {
+      } else if (e.key.toLowerCase() === 'f' && e.ctrlKey && e.shiftKey) {
         e.preventDefault()
         e.stopPropagation()
         this.toggleSearchMode()
@@ -1516,14 +1532,14 @@ export class PaneView {
         this.markTabDrop(this.tabInsertIndex(e.clientX))
         return
       }
-      if (!e.dataTransfer.types.includes('Files')) return
+      if (!hasDragPaths(e.dataTransfer)) return
       const tabEl = (e.target as HTMLElement).closest<HTMLElement>('.tab')
       const i = tabEl ? Number(tabEl.dataset['i']) : -1
       const tab = this.tabs[i]
       // (only the marks: the hover timer runs on while the files stay over the same tab — dragover comes every 50 ms)
       this.clearTabDropMarks(tab?.id)
-      // (nothing goes into an archive, nor onto the home page; onto the recycle bin's tab: into the bin)
-      if (!tabEl || !tab || (isPagePath(tab.path) && !isTrashPath(tab.path)) || tab.archive) return
+      // (nothing goes into an archive, MTP device root, nor onto the home page; onto the recycle bin's tab: into the bin)
+      if (!tabEl || !tab || (isPagePath(tab.path) && !isTrashPath(tab.path)) || tab.archive || mtpIsDeviceRoot(tab.path)) return
       e.preventDefault()
       e.dataTransfer.dropEffect = isTrashPath(tab.path) ? binDropEffect(e) : dropEffectFor(e)
       tabEl.classList.add('drop-target')
@@ -1557,10 +1573,10 @@ export class PaneView {
       this.clearTabDropMarks()
       if (tab && isTrashPath(tab.path)) {
         draggedPaths = null
-        return void this.binDropped(api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? [])), e.shiftKey)
+        return void this.binDropped(readDragPaths(e.dataTransfer, api.pathsFromFiles), e.shiftKey)
       }
-      if (!tab || isPagePath(tab.path) || tab.archive) return
-      const paths = api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? []))
+      if (!tab || isPagePath(tab.path) || tab.archive || mtpIsDeviceRoot(tab.path)) return
+      const paths = readDragPaths(e.dataTransfer, api.pathsFromFiles)
       void this.dropPaths(paths, tab.path, e.ctrlKey ? 'copy' : e.shiftKey ? 'move' : null)
     })
     this.tabBar.addEventListener('contextmenu', (e) => {
@@ -1616,7 +1632,14 @@ export class PaneView {
     onSizeUpdate((p, s) => {
       const row = this.rowEls.get(p)
       const cell = row?.querySelector<HTMLElement>('.col-size')
-      if (cell) paintFolderSize(cell, s)
+      if (cell) {
+        if (s) paintFolderSize(cell, s)
+        else {
+          cell.textContent = ''
+          cell.classList.remove('dim', 'stale')
+          cell.removeAttribute('title')
+        }
+      }
       // the status line sums the selection: only a selected folder matters, and one redraw per frame is plenty
       // (several totals report every 200 ms, and summing walks the whole selection)
       if (this.tab.selected.has(p)) this.scheduleStatus()
@@ -1681,6 +1704,7 @@ export class PaneView {
     at ??= settings.newTabAtEnd ? this.tabs.length : !activate && run !== null ? run : this.active + 1
     this.bgRun = !activate && cur ? { from: cur.id, at } : null
     this.tabs.splice(at, 0, t)
+    if (!activate && at <= this.active) this.active++
     this.newTabId = t.id // its first drawing slides it in (the tab strip is redrawn on every render)
     // (the tab that was showing, as switchTab asks after a splice: a duplicate of a tab to the left of it took its
     // number, and its scroll position — R5)
@@ -1712,6 +1736,7 @@ export class PaneView {
    */
   switchTab(i: number, prev: Tab | null = this.tabs[this.active] ?? null): void {
     if (i < 0 || i >= this.tabs.length) return
+    if (i === this.active && prev === this.tabs[i]) return
     if (prev) prev.scrollTop = this.scroller.scrollTop
     closeMenu()
     this.active = i
@@ -1764,8 +1789,15 @@ export class PaneView {
     if (tb.search?.running) void api.search.cancel(tb.search.id)
     this.noteClosed(tb, i)
     this.trimClosed()
+    this.bgRun = null
     this.tabs.splice(i, 1)
-    this.switchTab(Math.min(this.active > i ? this.active - 1 : this.active, this.tabs.length - 1), prev === tb ? null : prev)
+    if (prev !== tb) {
+      if (this.active > i) this.active--
+      this.renderTabs()
+      this.host.persist()
+      return
+    }
+    this.switchTab(Math.min(i, this.tabs.length - 1), null)
   }
   /** Folders were renamed / moved (format.ts `pathMapper`): tabs showing them (or something inside them) follow,
    *  like Explorer's windows do. */
@@ -1833,14 +1865,22 @@ export class PaneView {
       this.noteClosed(x, k)
     })
     this.trimClosed()
+    this.bgRun = null
     this.tabs = this.tabs.filter((t) => t === keep || t.pinned)
     const at = this.tabs.indexOf(prev)
-    this.switchTab(at >= 0 ? at : this.tabs.indexOf(keep), at >= 0 ? prev : null)
+    if (at >= 0) {
+      this.active = at
+      this.renderTabs()
+      this.host.persist()
+      return
+    }
+    this.switchTab(this.tabs.indexOf(keep), null)
   }
   /** タブを固定 / タブの固定を外す (F7): a pinned tab goes to the left, after the others pinned before it */
   togglePinTab(i: number): void {
     const tab = this.tabs[i]
     if (!tab) return
+    this.bgRun = null
     tab.pinned = !tab.pinned
     this.orderPinned()
     this.renderTabs()
@@ -1865,9 +1905,16 @@ export class PaneView {
       this.noteClosed(x, k)
     })
     this.trimClosed()
+    this.bgRun = null
     this.tabs = this.tabs.filter((x, k) => k <= i || x.pinned)
     const stays = this.tabs.indexOf(prev)
-    this.switchTab(stays >= 0 ? stays : i, stays >= 0 ? prev : null)
+    if (stays >= 0) {
+      this.active = stays
+      this.renderTabs()
+      this.host.persist()
+      return
+    }
+    this.switchTab(i, null)
   }
   nextTab(delta: number): void {
     this.switchTab((this.active + delta + this.tabs.length) % this.tabs.length)
@@ -1993,11 +2040,14 @@ export class PaneView {
   private noteSearchState(): void {
     const t = this.tab
     if (!t.search) return
+    const savedSearch = { ...t.search, hits: [...t.search.hits], running: false }
+    const kept = forgottenHits.get(t.search)
+    if (kept?.size) forgottenHits.set(savedSearch, new Map(kept))
     ;(t.historyView ??= [])[t.historyIndex] = {
       scrollTop: this.scroller.scrollTop,
       cursor: this.view[t.cursor]?.path,
       selected: [...t.selected],
-      search: { ...t.search, hits: [...t.search.hits], running: false },
+      search: savedSearch,
       searchMode: !!t.searchMode
     }
   }
@@ -2005,7 +2055,10 @@ export class PaneView {
   private restoreSearch(v: HistoryView): void {
     const t = this.tab
     if (!v.search) return
-    t.search = { ...v.search, hits: [...v.search.hits] }
+    const nextSearch = { ...v.search, hits: [...v.search.hits] }
+    const kept = forgottenHits.get(v.search)
+    if (kept?.size) forgottenHits.set(nextSearch, new Map(kept))
+    t.search = nextSearch
     t.searchMode = !!v.searchMode
     this.invalidate()
     this.applySearchMode(true)
@@ -2017,6 +2070,7 @@ export class PaneView {
     this.render()
     this.scroller.scrollTop = v.scrollTop
     this.markFilter()
+    this.host.listChanged(this)
     this.host.cursorChanged(this)
   }
   /** Remember where the list stands at this step of the history (scroll, cursor, selection). Not for the home page, a
@@ -2068,29 +2122,38 @@ export class PaneView {
     }
     // a folder being opened is about to be listed anyway; re-listing now would supersede that load and skip what
     // navigate() does once it lands (recent folders, 同期ナビ, the cursor)
-    if (opening.has(this.tab)) return Promise.resolve()
-    if (this.refreshRun) {
-      this.refreshAgain ??= this.refreshRun.then(() => {
-        this.refreshAgain = null
-        return this.refresh(true)
+    const t = this.tab
+    if (opening.has(t)) return Promise.resolve()
+    const cur = this.tabRefresh.get(t)
+    if (cur) {
+      cur.keepSelection = cur.keepSelection && keepSelection
+      cur.again ??= cur.run.then(() => {
+        const ks = cur.keepSelection
+        cur.again = null
+        cur.keepSelection = true
+        return t === this.tab ? this.refresh(ks) : Promise.resolve()
       })
-      return this.refreshAgain
+      return cur.again
     }
-    const run = this.relist(keepSelection).finally(() => {
-      if (this.refreshRun === run) this.refreshRun = null
+    const state: { run: Promise<void>; again: Promise<void> | null; keepSelection: boolean } = {
+      run: Promise.resolve(),
+      again: null,
+      keepSelection: true
+    }
+    const run = this.relist(t, keepSelection).finally(() => {
+      if (this.tabRefresh.get(t) === state) this.tabRefresh.delete(t)
     })
-    this.refreshRun = run
+    state.run = run
+    this.tabRefresh.set(t, state)
     return run
   }
-  private refreshRun: Promise<void> | null = null
-  private refreshAgain: Promise<void> | null = null
+  private readonly tabRefresh = new WeakMap<Tab, { run: Promise<void>; again: Promise<void> | null; keepSelection: boolean }>()
   /**
    * Re-list the folder. Whatever the user does while the listing is on its way (a click, an arrow key, scrolling)
    * stands: the selection, cursor and scroll position are read when the new listing lands, not before it was asked
    * for — restoring a snapshot from before would put back the old selection, and the next Delete would hit it.
    */
-  private async relist(keepSelection: boolean): Promise<void> {
-    const t = this.tab
+  private async relist(t: Tab, keepSelection: boolean): Promise<void> {
     const selectedBefore = new Set(t.selected)
     const ok = await this.load(t, true)
     if (!ok || t !== this.tab) return // superseded, or the user switched tabs meanwhile
@@ -2188,20 +2251,58 @@ export class PaneView {
     return true
   }
 
-  /** `t`'s folder is gone (load): open the nearest folder above it that exists. Not on a network path (a server not
-   *  answering is no folder gone), not when it is there after all (a listing that failed for another reason). */
+  /** Active and background tabs whose drive or portable device is gone: move them back to the home page. */
+  evictGoneDrives(isGone: (path: string) => boolean): void {
+    let bgChanged = false
+    for (const tab of [...this.tabs]) {
+      if (isPagePath(tab.path) || !isGone(tab.path)) continue
+      if (tab === this.tab) {
+        void this.navigate(HOME_PATH)
+      } else {
+        if (tab.search?.running) void api.search.cancel(tab.search.id)
+        tab.path = HOME_PATH
+        tab.entries = []
+        tab.error = null
+        tab.archive = undefined
+        tab.selected.clear()
+        tab.search = null
+        tab.history = [HOME_PATH]
+        tab.historyIndex = 0
+        tab.historyView = []
+        bgChanged = true
+      }
+    }
+    if (bgChanged) {
+      this.renderTabs()
+      this.host.persist()
+    }
+  }
+
+  /** `t`'s folder is gone (load): open the nearest folder above it that exists, or Home if its drive/device went away. */
   private async leaveGoneFolder(tab: Tab): Promise<void> {
     const gone = tab.path
     if (isPagePath(gone) || tab.archive || isNetworkPath(gone) || (await api.fs.exists(gone))) return
     let up = parentOf(gone)
     while (up && !(await api.fs.exists(up))) up = parentOf(up)
     // (meanwhile the tab moved on, or another took its place)
-    if (!up || tab.path !== gone || !this.tabs.includes(tab)) return
-    infoToast(t('表示していたフォルダーがなくなったため、{name} を開きました', { name: baseName(up) || up }), 3000)
-    if (tab === this.tab) await this.navigate(up)
+    if (tab.path !== gone || !this.tabs.includes(tab)) return
+    const dest = up ?? HOME_PATH
+    infoToast(
+      up
+        ? t('表示していたフォルダーがなくなったため、{name} を開きました', { name: baseName(up) || up })
+        : t('ドライブまたはデバイスが見つからなくなったため、ホームを開きました'),
+      3000
+    )
+    if (tab === this.tab) await this.navigate(dest)
     else {
-      tab.path = up
-      void this.load(tab, true)
+      tab.path = dest
+      if (isHomePath(dest)) {
+        tab.entries = []
+        tab.error = null
+      } else {
+        void this.load(tab, true)
+      }
+      this.renderTabs()
     }
   }
   /** A listing of `t` (the tab this pane shows) came in: draw it. */
@@ -2546,6 +2647,7 @@ export class PaneView {
     this.invalidate()
     this.render()
     this.markFilter()
+    this.host.listChanged(this)
     await api.search.start({
       id: tab.search.id,
       root: tab.path,
@@ -2580,6 +2682,7 @@ export class PaneView {
     this.applySearchMode(true)
     this.invalidate()
     this.render()
+    this.host.listChanged(this)
     await api.search.start({ id, root: tab.path, query: '', maxResults: 50000, includeHidden: settings.showHidden, mode: 'flat' })
   }
 
@@ -2644,6 +2747,7 @@ export class PaneView {
     t.anchor = -1
     if (rerender) this.render()
     this.markFilter()
+    this.host.listChanged(this)
     // the folder was not watched while the results were up: show what changed meanwhile
     if (relist) void this.refresh()
   }
@@ -2709,16 +2813,30 @@ export class PaneView {
     }
   }
   /** Items that left a list of results (deleted from it) and are back where they were — Ctrl+Z, 元の場所に戻す on the
-   *  recycle bin page: on the list again (the toast said 元に戻しました, and the item was nowhere to be seen). */
+   *  recycle bin page: on the list again (the toast said 元に戻しました, and the item was nowhere to be seen). Restoring
+   *  a deleted folder brings back its forgotten descendant hits too. */
   bringBackHits(paths: string[]): void {
     if (!paths.length) return
+    const restored = new Set(paths.map((p) => p.toLowerCase().replace(/\\+$/, '')))
+    const under = (p: string): boolean => {
+      const l = p.toLowerCase().replace(/\\+$/, '')
+      for (let at = l.length; at > 0; at = l.lastIndexOf('\\', at - 1)) if (restored.has(l.slice(0, at))) return true
+      return false
+    }
     for (const t of this.tabs) {
       const kept = t.search ? forgottenHits.get(t.search) : undefined
       if (!t.search || !kept?.size) continue
       const have = new Set(t.search.hits.map((e) => e.path.toLowerCase()))
-      const back = paths.map((p) => kept.get(p.toLowerCase())).filter((e): e is Entry => !!e && !have.has(e.path.toLowerCase()))
+      const back: Entry[] = []
+      for (const [k, e] of kept) {
+        if (!under(e.path)) continue
+        kept.delete(k)
+        if (!have.has(k)) {
+          have.add(k)
+          back.push(e)
+        }
+      }
       if (!back.length) continue
-      for (const e of back) kept.delete(e.path.toLowerCase())
       t.search.hits = [...t.search.hits, ...back]
       if (t === this.tab) {
         this.invalidateView()
@@ -2850,6 +2968,7 @@ export class PaneView {
    *  (or previous) group, and onto the last item when that row is shorter. */
   private vertical(i: number, dir: 1 | -1): number {
     const g = this.geometry()
+    if (!this.view.length || !g.bands.length) return -1
     if (i < 0) return 0
     const bi = this.bandOf(g, i)
     const b = g.bands[bi]
@@ -3112,7 +3231,8 @@ export class PaneView {
       return
     }
     // an archive (zip, 7z, rar, tar…) opens as a folder, as Explorer opens a zip; 「プログラムから開く」 gives it to an app
-    if (isArchiveExt(e.ext)) {
+    // (on portable MTP devices, open extracts to temp instead of treating it as a local archive folder)
+    if (!isMtpPath(e.path) && isArchiveExt(e.ext)) {
       void this.navigate(e.path)
       return
     }
@@ -3161,8 +3281,8 @@ export class PaneView {
     const sel = this.selectedEntries
     const cur = this.view[this.tab.cursor]
     if (sel.length <= 1) return this.openEntry(sel[0] ?? cur)
-    // (an archive opens as a folder: like one, it gets a tab)
-    const folderLike = (e: Entry): boolean => e.isDir || (!e.virt && isArchiveExt(e.ext))
+    // (an archive opens as a folder: like one, it gets a tab; on MTP it opens as a file)
+    const folderLike = (e: Entry): boolean => e.isDir || (!e.virt && !isMtpPath(e.path) && isArchiveExt(e.ext))
     const files = sel.filter((e) => !folderLike(e))
     const dirs = sel.filter(folderLike)
     const go = async (): Promise<void> => {
@@ -3663,17 +3783,88 @@ export class PaneView {
    * here: the caller does, and puts its cursor where it wants it.
    */
   async removeItems(paths: string[], permanent: boolean, ask = true, noBin?: boolean): Promise<boolean> {
-    // a drive with no recycle bin (a USB stick, an SD card, a network share): it goes for good either way — asked as such
-    // (Windows asked a second time on its own), and no 元に戻す offered that could not undo (R4). `noBin` known already:
-    // クイックルック asked about it itself
-    if (!permanent && (noBin ?? !(await api.fs.hasRecycleBin(paths[0]).catch(() => true)))) {
-      if (ask && !(await askRemovePermanent(paths, t('このドライブにはごみ箱がないため、ごみ箱には入りません。')))) return false
-      const ok = await removePermanent(paths, false)
+    if (!paths.length) return false
+    // Partition paths by whether their volume supports a recycle bin (color-label lists or mixed drops can span both
+    // fixed drives and USB/SMB/MTP). Check once per unique volume so single-folder deletes make 1 IPC call.
+    let binnable: string[] = paths
+    let permOnly: string[] = []
+    if (!permanent) {
+      if (noBin === true) {
+        binnable = []
+        permOnly = paths
+      } else if (noBin !== false) {
+        const byVol = new Map<string, string>()
+        for (const p of paths) {
+          const v = volumeOf(p) || p.toLowerCase()
+          if (!byVol.has(v)) byVol.set(v, p)
+        }
+        const volHasBin = new Map<string, boolean>()
+        await Promise.all(
+          [...byVol.entries()].map(async ([v, sample]) => {
+            volHasBin.set(v, await api.fs.hasRecycleBin(sample).catch(() => true))
+          })
+        )
+        binnable = []
+        permOnly = []
+        for (const p of paths) {
+          const v = volumeOf(p) || p.toLowerCase()
+          if (volHasBin.get(v) === false) permOnly.push(p)
+          else binnable.push(p)
+        }
+      }
+    }
+    if (!permanent && permOnly.length === paths.length) {
+      if (ask && !(await askRemovePermanent(permOnly, t('このドライブにはごみ箱がないため、ごみ箱には入りません。')))) return false
+      const ok = await removePermanent(permOnly, false)
       if (!ok) return false
-      infoToast(paths.length === 1 ? t('「{name}」を完全に削除しました', { name: baseName(paths[0]) }) : t('{n} 個の項目を完全に削除しました', { n: paths.length }), 2500)
-      this.forgetHits(paths)
-      this.host.other(this).forgetHits(paths)
-      forgetLabels(paths)
+      infoToast(permOnly.length === 1 ? t('「{name}」を完全に削除しました', { name: baseName(permOnly[0]) }) : t('{n} 個の項目を完全に削除しました', { n: permOnly.length }), 2500)
+      this.forgetHits(permOnly)
+      this.host.other(this).forgetHits(permOnly)
+      forgetLabels(permOnly)
+      return true
+    }
+    // Mixed selection (fixed drive + no-bin drive): confirm permanent deletion for the no-bin subset, send only the
+    // fixed-drive items to the recycle bin (and undo journal), and permanently remove the no-bin items.
+    if (!permanent && permOnly.length && binnable.length) {
+      if (ask && !(await askRemovePermanent(permOnly, t('一部の項目はごみ箱のないドライブ上にあるため、完全に削除されます。残りの項目はごみ箱に移動します。')))) return false
+      const since = Date.now()
+      const labelled = labelsUnder(binnable)
+      const okBin = await trash(binnable, false)
+      const until = Date.now()
+      let goneBin = binnable
+      if (!okBin) {
+        const still = await Promise.all(binnable.map((p) => api.fs.exists(p)))
+        goneBin = binnable.filter((_, k) => !still[k])
+      }
+      const okPerm = await removePermanent(permOnly, false)
+      let gonePerm = permOnly
+      if (!okPerm) {
+        const still = await Promise.all(permOnly.map((p) => api.fs.exists(p)))
+        gonePerm = permOnly.filter((_, k) => !still[k])
+      }
+      const goneAll = [...goneBin, ...gonePerm]
+      if (!goneAll.length) return false
+      if (goneBin.length) {
+        const goneKeys = new Set(goneBin.map((g) => g.toLowerCase().replace(/\\+$/, '')))
+        const wentWith = (p: string): boolean => {
+          const l = p.toLowerCase()
+          for (let at = l.length; at > 0; at = l.lastIndexOf('\\', at - 1)) if (goneKeys.has(l.slice(0, at))) return true
+          return false
+        }
+        pushUndo({
+          kind: 'trash',
+          paths: goneBin,
+          since,
+          until,
+          labels: okBin ? labelled : labelled.filter(([p]) => wentWith(p)),
+          label: goneBin.length === 1 ? t('削除: {name}', { name: baseName(goneBin[0]) }) : t('削除 {n} 件', { n: goneBin.length })
+        })
+      } else if (gonePerm.length) {
+        infoToast(gonePerm.length === 1 ? t('「{name}」を完全に削除しました', { name: baseName(gonePerm[0]) }) : t('{n} 個の項目を完全に削除しました', { n: gonePerm.length }), 2500)
+      }
+      this.forgetHits(goneAll)
+      this.host.other(this).forgetHits(goneAll)
+      forgetLabels(goneAll)
       return true
     }
     // what went to the recycle bin can come back (Ctrl+Z): when it went (from – to: the bin's record of this delete
@@ -3995,6 +4186,7 @@ export class PaneView {
     // a page is as many rows as the pane shows, less one; moved row by row (across group headers)
     const pageRows = Math.max(1, Math.floor(this.scroller.clientHeight / cellH) - 1)
     const rowsAway = (dir: 1 | -1, rows: number): number => {
+      if (!n) return -1
       let i = t.cursor
       for (let r = 0; r < rows; r++) i = this.vertical(i, dir)
       return i
@@ -4992,7 +5184,8 @@ export class PaneView {
         })
         // (the keyboard goes to the list shown: a click left it on the page, and ↑↓ Enter Delete did nothing)
         el.addEventListener('click', () => {
-          this.switchTab(Number(el.dataset['i']))
+          const i = Number(el.dataset['i'])
+          if (i !== this.active) this.switchTab(i)
           this.focus()
         })
         // a tab can be dragged: along the strip to reorder it, or onto the other pane's strip to move it there
@@ -5103,6 +5296,7 @@ export class PaneView {
   }
   /** A tab dropped at position `at` of this strip: reordered here, or taken over from the other pane. */
   private receiveTab(from: PaneView, id: string, at: number): void {
+    this.bgRun = null
     if (from === this) {
       const i = this.tabs.findIndex((x) => x.id === id)
       if (i < 0) return
@@ -5127,6 +5321,7 @@ export class PaneView {
   detachTab(id: string): Tab | null {
     const i = this.tabs.findIndex((x) => x.id === id)
     if (i < 0) return null
+    this.bgRun = null
     const wasCurrent = i === this.active
     if (wasCurrent) this.saveScroll()
     const [tab] = this.tabs.splice(i, 1)
@@ -5390,7 +5585,7 @@ export class PaneView {
   /** Without the helper: images load themselves and videos get a frame grabbed in the page — never for
    *  online-only cloud files, which would be downloaded just to draw a preview. */
   private pageThumb(e: Entry, show: (url: string) => void): void {
-    if (e.cloud === 1) return
+    if (e.cloud === 1 || isMtpPath(e.path)) return
     if (IMAGE_EXT.has(e.ext)) show(fileUrl(e.path))
     else if (VIDEO_EXT.has(e.ext)) {
       const cached = videoThumb(e.path, e.mtime, e.size, show)
@@ -5436,7 +5631,7 @@ export class PaneView {
           else put(url)
         }
         // Windows makes no thumbnail for SVG: the page draws it (as an image it runs no script and loads nothing)
-        if (e.ext === '.svg' && e.cloud !== 1) put(fileUrl(e.path), false)
+        if (e.ext === '.svg' && e.cloud !== 1 && !isMtpPath(e.path)) put(fileUrl(e.path), false)
         else {
           // a folder's picture at the icon's size, as Explorer draws it: it lines up with the folders that have none
           const px = e.isDir ? size.icon : size.thumb
@@ -5622,12 +5817,15 @@ export class PaneView {
     if (tab.search?.running) void api.search.cancel(tab.search.id)
     const id = uid()
     tab.search = { id, query: t('ラベル: {name}', { name: LABEL_NAME[color] }), running: true, hits: [], scanned: 0, truncated: false, kind: 'list' }
+    tab.searchMode = false
     tab.filter = ''
     tab.selected.clear()
     tab.cursor = -1
     tab.anchor = -1
     this.invalidate()
+    this.applySearchMode(true)
     this.render()
+    this.host.listChanged(this)
     const paths = labeledPaths(color)
     // a few hundred at a time: thousands of labels must not become thousands of calls in flight at once
     const statAll = async (list: string[]): Promise<Array<StatInfo | null>> => {

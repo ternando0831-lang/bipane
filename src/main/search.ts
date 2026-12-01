@@ -2,7 +2,9 @@ import { promises as fs } from 'node:fs'
 import { WebContents } from 'electron'
 import type { Entry, EverythingStatus, SearchRequest } from '@shared/types'
 import { nameMatcher } from '@shared/textmatch'
+import { isMtpPath } from '@shared/mtp'
 import { describeError, entryFromRow, listDir, typeNamesFor } from './listing'
+import { listMtpDir } from './mtpfs'
 import * as host from './shellhost'
 import { listDeadline, netCall } from './netguard'
 import { DEFAULT_SKIP_DIRS, FORCED_SKIP_DIRS } from '@shared/tuning'
@@ -42,14 +44,18 @@ export async function startSearch(req: SearchRequest, wc: WebContents): Promise<
   active.set(req.id, state)
   try {
     if (req.mode !== 'flat') {
-      if (!req.content && req.useEverything !== false && (await fromEverything(req, wc, state))) return
-      if (req.useIndex !== false && (await fromIndex(req, wc, state))) return
+      if (!isMtpPath(req.root)) {
+        if (!req.content && req.useEverything !== false && (await fromEverything(req, wc, state))) return
+        if (req.useIndex !== false && (await fromIndex(req, wc, state))) return
+      }
+      if (state.cancelled) return
       // 入力しながら検索: a walk at every key would read the disk over and over — the box says Enter does it
       if (req.live) {
         if (!wc.isDestroyed()) wc.send('search:done', { id: req.id, scanned: 0, truncated: false, needWalk: true })
         return
       }
     }
+    if (state.cancelled) return
     await walk(req, wc, state)
   } finally {
     active.delete(req.id)
@@ -59,10 +65,19 @@ export async function startSearch(req: SearchRequest, wc: WebContents): Promise<
 type Row = [string, number, number, number, number]
 
 /** Rows from Everything / the index ([path, attributes, size, mtime, ctime]) as one batch and the end. */
-async function sendRows(req: SearchRequest, wc: WebContents, rows: Row[], how: { indexed?: boolean; everything?: boolean }, truncated = rows.length >= req.maxResults): Promise<void> {
+async function sendRows(
+  req: SearchRequest,
+  wc: WebContents,
+  state: { cancelled: boolean },
+  rows: Row[],
+  how: { indexed?: boolean; everything?: boolean },
+  truncated = rows.length >= req.maxResults
+): Promise<void> {
   const hits = rows.map(([p, attr, size, mtime, ctime]) => entryFromRow(p, attr, size, mtime, ctime)).filter((e) => !e.system && (req.includeHidden || !e.hidden))
-  if (wc.isDestroyed()) return
-  wc.send('search:batch', { id: req.id, hits, types: await typeNamesFor(hits) })
+  if (wc.isDestroyed() || state.cancelled) return
+  const types = await typeNamesFor(hits)
+  if (wc.isDestroyed() || state.cancelled) return
+  wc.send('search:batch', { id: req.id, hits, types })
   wc.send('search:done', { id: req.id, scanned: hits.length, truncated, ...how })
 }
 
@@ -90,7 +105,7 @@ async function fromEverything(req: SearchRequest, wc: WebContents, state: { canc
     )
     if (state.cancelled) return true
     if (r.status !== 'ready' || !r.rows?.length) return false
-    await sendRows(req, wc, r.rows, { everything: true }, !!r.truncated)
+    await sendRows(req, wc, state, r.rows, { everything: true }, !!r.truncated)
     return true
   } catch (err) {
     console.error('[search] Everything did not answer:', describeError(err))
@@ -103,7 +118,8 @@ async function fromIndex(req: SearchRequest, wc: WebContents, state: { cancelled
   if (!host.available()) return false
   try {
     const cov = await host.call<{ covered: boolean }>('indexCovered', { path: req.root }, 10_000)
-    if (!cov.covered || state.cancelled) return false
+    if (state.cancelled) return true
+    if (!cov.covered) return false
     // (what the walk leaves out, left out here too — as from Everything)
     const r = await host.call<{ rows: Row[] }>(
       'indexSearch',
@@ -124,7 +140,8 @@ async function fromIndex(req: SearchRequest, wc: WebContents, state: { cancelled
           }
         })
     )
-    await sendRows(req, wc, r.rows, { indexed: true })
+    if (state.cancelled) return true
+    await sendRows(req, wc, state, r.rows, { indexed: true })
     return true
   } catch (err) {
     console.error('[search] index unavailable, walking instead:', describeError(err))
@@ -164,7 +181,9 @@ async function walk(req: SearchRequest, wc: WebContents, state: { cancelled: boo
       // sizes and dates in one pass, and Windows' type names for the 種類 column
       // (on a server through netCall: one that stops answering half-way is left alone at once — each folder still to go
       // waited its own 60 seconds, and the search went on for half an hour: R5)
-      const res = await netCall(dir, () => listDir(dir), listDeadline(), (r) => !!r.error).catch(() => null)
+      const res = isMtpPath(dir)
+        ? await listMtpDir(dir).catch(() => null)
+        : await netCall(dir, () => listDir(dir), listDeadline(), (r) => (r.error && !r.denied ? r.errorCode || true : false)).catch(() => null)
       if (!res || res.error) continue
       if (res.types) Object.assign(types, res.types)
       for (const e of res.entries) {

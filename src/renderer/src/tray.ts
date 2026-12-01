@@ -1,6 +1,6 @@
 import { t } from '@shared/i18n'
 import { api } from './api'
-import { baseName, parentOf, stubEntry } from './format'
+import { baseName, hasDragPaths, parentOf, readDragPaths, stubEntry } from './format'
 import { iconEl } from './icons'
 import { undoToast } from './dialog'
 import { showMenu } from './menu'
@@ -62,9 +62,9 @@ export class TrayPanel {
     // files dropped onto the section are parked
     for (const zone of [this.head, this.list]) {
       zone.addEventListener('dragover', (e) => {
-        if (!e.dataTransfer?.types.includes('Files')) return
+        if (!hasDragPaths(e.dataTransfer)) return
         e.preventDefault()
-        e.dataTransfer.dropEffect = 'link'
+        e.dataTransfer!.dropEffect = 'link'
         this.root.classList.add('drop-target')
       })
       zone.addEventListener('dragleave', (e) => {
@@ -73,7 +73,7 @@ export class TrayPanel {
       zone.addEventListener('drop', (e) => {
         e.preventDefault()
         this.root.classList.remove('drop-target')
-        const paths = api.pathsFromFiles(Array.from(e.dataTransfer?.files ?? []))
+        const paths = readDragPaths(e.dataTransfer, api.pathsFromFiles)
         if (paths.length) this.add(paths)
       })
     }

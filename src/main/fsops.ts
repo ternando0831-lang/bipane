@@ -5,6 +5,7 @@ import { app, shell, WebContents } from 'electron'
 import type { ConflictInfo, ConflictPolicy, OpFailure, OpProgress, OpRequest, OpResultItem } from '@shared/types'
 import { t } from '@shared/i18n'
 import { timeOrder } from '@shared/compare'
+import { isMtpPath, mtpIsProtectedRoot } from '@shared/mtp'
 import { removeEmptyFolders, sameBytes } from './filetools'
 import { describeError, isFixedDrive } from './listing'
 import * as host from './shellhost'
@@ -48,9 +49,9 @@ export async function cancelWritingJobs(timeoutMs: number): Promise<void> {
   while (writingJobs() && Date.now() < until) await new Promise((r) => setTimeout(r, 100))
 }
 
-/** Drive roots and UNC share roots: never a valid target for delete. */
+/** Drive roots, UNC share roots and portable device / storage roots: never a valid target for delete. */
 export function isRootPath(p: string): boolean {
-  return /^[A-Za-z]:\\?$/.test(p) || /^\\\\[^\\]+\\[^\\]+\\?$/.test(p)
+  return /^[A-Za-z]:\\?$/.test(p) || /^\\\\[^\\]+\\[^\\]+\\?$/.test(p) || mtpIsProtectedRoot(p)
 }
 
 function samePath(a: string, b: string): boolean {
@@ -73,7 +74,16 @@ export async function sameItem(a: string, b: string): Promise<boolean> {
  *  silently replaced that other file (R4). */
 export async function renameBlocked(from: string, to: string): Promise<boolean> {
   if (from.toLowerCase() !== to.toLowerCase()) return pathExists(to)
-  return from !== to && (await pathExists(to)) && !(await sameItem(from, to))
+  if (from === to) return false
+  const [x, y] = await Promise.all([fs.lstat(from, { bigint: true }).catch(() => null), fs.lstat(to, { bigint: true }).catch(() => null)])
+  if (!y) return false
+  if (x && x.ino !== 0n && y.ino !== 0n) return !(x.ino === y.ino && x.dev === y.dev)
+  // File systems that report ino === 0n (e.g. some SMB/FAT/virtual shares): inspect actual directory entries so
+  // case-only renames still succeed on case-insensitive FS while distinct siblings on case-sensitive FS stay blocked
+  const want = path.basename(to)
+  if (path.basename(from) === want) return false
+  const names = await fs.readdir(path.dirname(to)).catch(() => null)
+  return !!names && names.includes(want)
 }
 
 async function pathExists(p: string): Promise<boolean> {
@@ -402,20 +412,29 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
     // there each goes in as a move — a rename — would, with the same questions answered. The archive stays as it was
     const sources = [...req.sources]
     const fromArchive = stager ? await stager.which(req.sources) : new Set<number>()
+    const archiveSkipped = new Set<number>()
     if (fromArchive.size && stager) {
       const first = [...fromArchive][0]
       staging = await stagingFolder(req.targets?.[first] ? path.dirname(req.targets[first]) : whereTo)
       send({ current: t('書庫から取り出しています…') })
+      const notesBefore = errors.length
       const staged = await stager.stage(req.sources, fromArchive, staging, stageCtl, errors, (done, total, current) => send({ done, total, current }), maxFile)
       if (!staged) {
         await dropStaging()
         send({ finished: true, cancelled: true, ...outcome() })
         return
       }
-      for (const [i, p] of staged) sources[i] = p
+      for (const i of fromArchive) {
+        const p = staged.get(i)
+        if (p) sources[i] = p
+        else {
+          archiveSkipped.add(i)
+          if (errors.length === notesBefore) errors.push(`${path.basename(req.sources[i])}: ${t('書庫から取り出せませんでした')}`)
+        }
+      }
     }
     const counts: Tally[] = []
-    for (const s of sources) counts.push(await countFiles(s, state))
+    for (let i = 0; i < sources.length; i++) counts.push(archiveSkipped.has(i) ? { n: 0, bytes: 0 } : await countFiles(sources[i], state))
     const total = counts.reduce((a, b) => a + b.n, 0)
     const bytesTotal = counts.reduce((a, b) => a + b.bytes, 0)
     // room at the destination, asked before anything is written: a copy that cannot fit used to fail at its end, on a
@@ -464,6 +483,7 @@ export async function runOp(req: OpRequest, wc: WebContents): Promise<void> {
 
     for (let i = 0; i < req.sources.length; i++) {
       if (state.cancelled) break
+      if (archiveSkipped.has(i)) continue
       const src = sources[i]
       /** what the result names: the item inside the archive, not where it was taken out to */
       const asked = req.sources[i]
@@ -1135,7 +1155,15 @@ export function setWatchHidden(on: boolean): void {
   poller ??= setInterval(poll, pollMs)
 }
 
+/** Active root lists suspended by releaseWatches so watchers opened mid-operation stay closed until release ends. */
+const suspendedRoots: string[][] = []
+function underRoots(dir: string, roots: string[]): boolean {
+  const d = path.resolve(dir).toLowerCase()
+  return roots.some((r) => d === r || d.startsWith(r.endsWith(path.sep) ? r : r + path.sep))
+}
+
 export function watchDir(dir: string, wc: WebContents): void {
+  if (isMtpPath(dir)) return
   const key = dir.toLowerCase()
   const cur = watchers.get(key)
   if (cur) {
@@ -1143,13 +1171,18 @@ export function watchDir(dir: string, wc: WebContents): void {
     cur.wc = wc // a reloaded renderer must keep receiving events
     return
   }
-  const rec: WatchRec = { dir, w: null, refs: 1, timer: null, wc, mtime: -1, suspended: 0, opening: false, polling: false }
+  let susp = 0
+  for (const roots of suspendedRoots) if (underRoots(dir, roots)) susp++
+  const rec: WatchRec = { dir, w: null, refs: 1, timer: null, wc, mtime: -1, suspended: susp, opening: false, polling: false }
   watchers.set(key, rec)
-  open(rec)
-  if (!foreground) refreshMtime(rec, false)
+  if (!susp) {
+    open(rec)
+    if (!foreground) refreshMtime(rec, false)
+  }
 }
 
 export function unwatchDir(dir: string, force = false): void {
+  if (isMtpPath(dir)) return
   const key = dir.toLowerCase()
   const cur = watchers.get(key)
   if (!cur) return
@@ -1176,22 +1209,31 @@ export function closeAllWatchers(): void {
  */
 export async function releaseWatches<T>(paths: string[], fn: () => Promise<T>): Promise<T> {
   const roots = paths.map((p) => path.resolve(p).toLowerCase())
-  const hit = [...watchers.values()].filter((rec) => {
-    const d = path.resolve(rec.dir).toLowerCase()
-    return roots.some((r) => d === r || d.startsWith(r.endsWith(path.sep) ? r : r + path.sep))
-  })
-  for (const rec of hit) {
-    rec.suspended++
-    close(rec)
+  suspendedRoots.push(roots)
+  const hit = new Set<WatchRec>()
+  for (const rec of watchers.values()) {
+    if (underRoots(rec.dir, roots)) {
+      hit.add(rec)
+      rec.suspended++
+      close(rec)
+    }
   }
   try {
     return await fn()
   } finally {
+    const idx = suspendedRoots.indexOf(roots)
+    if (idx >= 0) suspendedRoots.splice(idx, 1)
+    // Include watchers registered while suspended under these roots
+    for (const rec of watchers.values()) {
+      if (underRoots(rec.dir, roots)) hit.add(rec)
+    }
     for (const rec of hit) {
-      rec.suspended--
+      rec.suspended = Math.max(0, rec.suspended - 1)
       if (watchers.get(rec.dir.toLowerCase()) !== rec) continue // unwatched meanwhile
-      open(rec)
-      changed(rec)
+      if (rec.suspended === 0) {
+        open(rec)
+        changed(rec)
+      }
     }
   }
 }

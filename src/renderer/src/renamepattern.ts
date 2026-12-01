@@ -27,22 +27,51 @@ export const usesDate = (pattern: string): boolean => /\{date(?::[^}]*)?\}/.test
 /** The pattern numbers its items ({n}): its names differ already. */
 export const usesNumber = (pattern: string): boolean => /\{n\}/.test(pattern)
 
+/** Format a sequential counter with zero-padding, keeping any minus sign in front ("-01", never "0-1"). */
+export function formatSeqNum(v: number, digits: number): string {
+  const n = Number.isFinite(v) ? Math.trunc(v) : 0
+  const w = Math.max(0, Math.min(8, Number.isFinite(digits) ? Math.trunc(digits) : 0))
+  return n < 0 ? '-' + String(-n).padStart(w, '0') : String(n).padStart(w, '0')
+}
+
 /**
  * Names that came out the same — a name typed over the whole pattern, as Explorer's rename of several items is used,
  * or the {date} of two pictures taken in the same second — told apart as Explorer does: 「旅行 (1)」「旅行 (2)」…, in
  * the order given (every item of the same name gets one; the others stay as they are). `same(i)`: what makes item i's
- * name one with another's (its folder, the case folded). Typed so, every name was 「同じ名前が重複します」 and 変更 could
- * not be pressed (found 2026-10-23).
+ * name one with another's (its folder, the case folded — or an array of all output keys it owns, including companions).
  */
-export function numberAlike(names: readonly string[], same: (i: number) => string): string[] {
-  const count = new Map<string, number>()
-  for (let i = 0; i < names.length; i++) count.set(same(i), (count.get(same(i)) ?? 0) + 1)
-  const next = new Map<string, number>()
-  return names.map((name, i) => {
+export function numberAlike(names: readonly string[], same: (i: number) => string | readonly string[]): string[] {
+  const keyLists = names.map((_, i) => {
     const k = same(i)
-    if ((count.get(k) ?? 0) < 2) return name
-    const n = (next.get(k) ?? 0) + 1
-    next.set(k, n)
+    return typeof k === 'string' ? [k] : k
+  })
+  const owners = new Map<string, number[]>()
+  keyLists.forEach((ks, i) => {
+    for (const k of ks) {
+      let list = owners.get(k)
+      if (!list) owners.set(k, (list = []))
+      list.push(i)
+    }
+  })
+  const parent = names.map((_, i) => i)
+  const find = (x: number): number => (parent[x] === x ? x : (parent[x] = find(parent[x])))
+  const union = (a: number, b: number): void => {
+    const ra = find(a)
+    const rb = find(b)
+    if (ra !== rb) parent[rb] = ra
+  }
+  const colliding = new Set<number>()
+  for (const list of owners.values()) {
+    if (list.length < 2) continue
+    for (const idx of list) colliding.add(idx)
+    for (let j = 1; j < list.length; j++) union(list[0], list[j])
+  }
+  const next = new Map<number, number>()
+  return names.map((name, i) => {
+    if (!colliding.has(i)) return name
+    const root = find(i)
+    const n = (next.get(root) ?? 0) + 1
+    next.set(root, n)
     return `${name} (${n})`
   })
 }

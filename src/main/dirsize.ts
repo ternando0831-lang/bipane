@@ -60,7 +60,7 @@ export async function dirSize(req: { id: string; path: string; fresh?: boolean }
       busy++
       try {
         // (a server that stops answering: left alone at once, not 60 seconds per folder still to count — R5)
-        const res = await netCall(dir, () => listDir(dir), listDeadline(), (r) => !!r.error).catch(() => ({ entries: [] as Entry[] }))
+        const res = await netCall(dir, () => listDir(dir), listDeadline(), (r) => (r.error && !r.denied ? r.errorCode || true : false)).catch(() => ({ entries: [] as Entry[] }))
         for (const e of res.entries) {
           if (e.isLink) continue
           if (e.isDir) {

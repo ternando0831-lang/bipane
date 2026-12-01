@@ -20,14 +20,14 @@ const TTL = 60_000
 const sizes = new Map<string, FolderSize>()
 /** running walks: id → who wants them */
 const jobs = new Map<string, Waiting>()
-const listeners = new Set<(path: string, s: FolderSize) => void>()
+const listeners = new Set<(path: string, s: FolderSize | undefined) => void>()
 
 const key = (p: string): string => p.toLowerCase()
 
 export function folderSize(path: string): FolderSize | undefined {
   return sizes.get(key(path))
 }
-export function onSizeUpdate(cb: (path: string, s: FolderSize) => void): () => void {
+export function onSizeUpdate(cb: (path: string, s: FolderSize | undefined) => void): () => void {
   listeners.add(cb)
   return () => listeners.delete(cb)
 }
@@ -103,8 +103,14 @@ export function dropWaiting(paths: string[], owner: object): void {
       list.splice(i, 1)
       const cur = sizes.get(k)
       if (cur && !cur.done) {
-        if (cur.at) sizes.set(k, { ...cur, done: true })
-        else sizes.delete(k)
+        if (cur.at) {
+          const next: FolderSize = { ...cur, done: true }
+          sizes.set(k, next)
+          for (const cb of listeners) cb(w.path, next)
+        } else {
+          sizes.delete(k)
+          for (const cb of listeners) cb(w.path, undefined)
+        }
       }
     }
   }
@@ -136,7 +142,16 @@ export function cancelSize(path: string): void {
     stopped = true
   }
   const cur = sizes.get(k)
-  if (stopped && cur && !cur.done) sizes.delete(k)
+  if (stopped && cur && !cur.done) {
+    if (cur.at) {
+      const next: FolderSize = { ...cur, done: true }
+      sizes.set(k, next)
+      for (const cb of listeners) cb(path, next)
+    } else {
+      sizes.delete(k)
+      for (const cb of listeners) cb(path, undefined)
+    }
+  }
   pump()
 }
 
@@ -181,6 +196,7 @@ api.fs.onDirSize((p) => {
   if (p.error === 'cancelled') {
     sizes.delete(k)
     jobs.delete(p.id)
+    for (const cb of listeners) cb(p.path, undefined)
     pump()
     return
   }

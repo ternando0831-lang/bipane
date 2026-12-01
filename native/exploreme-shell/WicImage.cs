@@ -166,12 +166,16 @@ namespace ShellHost {
       public static bool Take(long bytes) {
         if (bytes > total) return false;
         var me = Thread.CurrentThread;
+        if (Thumbs.IsAbandoned(me)) return false;
         lock (gate) {
           while (inUse > 0 && inUse + bytes > total) {
+            if (Thumbs.IsAbandoned(me)) return false;
             Monitor.Wait(gate, 5000);
+            if (Thumbs.IsAbandoned(me)) return false;
             // waiting for room is not hanging: the watchdog replaced workers that only waited behind big RAWs
             Thumbs.StillWorking();
           }
+          if (Thumbs.IsAbandoned(me)) return false;
           inUse += bytes;
           long h;
           held.TryGetValue(me, out h);
@@ -232,11 +236,20 @@ namespace ShellHost {
       return g;
     }
 
-    /// <summary>Whether any pixel is not fully opaque (decoders hand out BGRA even for opaque photos).</summary>
+    /// <summary>Whether any pixel is not fully opaque (decoders hand out BGRA even for opaque photos; indexed GIF/PNG-8 carry alpha in their palette).</summary>
     internal static bool HasAlpha(ref BitmapSource src) {
       var f = src.Format;
-      if (f != PixelFormats.Bgra32 && f != PixelFormats.Pbgra32 && f != PixelFormats.Rgba64 && f != PixelFormats.Prgba64 &&
-          f != PixelFormats.Rgba128Float && f != PixelFormats.Prgba128Float) return false;
+      bool indexed = f == PixelFormats.Indexed1 || f == PixelFormats.Indexed2 || f == PixelFormats.Indexed4 || f == PixelFormats.Indexed8;
+      if (indexed) {
+        var pal = src.Palette;
+        if (pal == null || pal.Colors == null) return false;
+        bool palAlpha = false;
+        foreach (var c in pal.Colors) if (c.A < 255) { palAlpha = true; break; }
+        if (!palAlpha) return false;
+      } else if (f != PixelFormats.Bgra32 && f != PixelFormats.Pbgra32 && f != PixelFormats.Rgba64 && f != PixelFormats.Prgba64 &&
+          f != PixelFormats.Rgba128Float && f != PixelFormats.Prgba128Float) {
+        return false;
+      }
       if (f != PixelFormats.Bgra32) src = new FormatConvertedBitmap(src, PixelFormats.Bgra32, null, 0);
       int stride = src.PixelWidth * 4;
       var row = new byte[stride];

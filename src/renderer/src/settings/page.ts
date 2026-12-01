@@ -11,6 +11,7 @@ import './settings.css'
 import { api } from '../api'
 import { commandList, type Command, type CommandContext } from '../commands'
 import { confirm, isDialogOpen, modal } from '../dialog'
+import { prepareLeave } from '../motion'
 import { showNotes } from '../whatsnew'
 import { fileUrl } from '../format'
 import licenseJa from '../../../../build/license_ja.txt?raw'
@@ -22,6 +23,7 @@ import { DEFAULT_PREFS, FEATURE_KEYS, sanitizePatch, sanitizePrefs, type Feature
 import { clampTuning, sanitizeSkipDirs, TUNING, TUNING_KEYS, type TuningGroup, type TuningKey, type TuningSpec, type TuningUnit } from '@shared/tuning'
 
 applyStaticText()
+prepareLeave()
 document.title = `${t('設定')} — Bipane`
 
 // ---------------------------------------------------------------- window: theme, accent, Mica
@@ -1218,17 +1220,28 @@ function loginItemCard(): HTMLElement {
           ? t('Windows の設定（アプリ → スタートアップ）でオフになっているため、サインイン時には起動しません')
           : ''
   }
-  const read = (): void => void api.app.loginItem().then(show)
-  read()
+  let readSeq = 0
+  const read = (): Promise<void> => {
+    const seq = ++readSeq
+    return api.app
+      .loginItem()
+      .then((s) => {
+        if (seq === readSeq) show(s)
+      })
+      .catch(() => {
+        if (seq === readSeq) input.disabled = !resident || (last ? !last.allowed : false)
+      })
+  }
+  void read()
   // (read again when the window comes back: switched off in Windows' 設定 → スタートアップ meanwhile, it still said on)
   let changing = false
-  window.addEventListener('focus', () => changing || read())
+  window.addEventListener('focus', () => changing || void read())
   // (turning 常駐 off takes this off too, in the main process)
   syncers.push((p) => {
     const was = resident
     resident = p.resident
-    if (was !== null && was !== p.resident) setTimeout(read, 300)
-    else if (last) show(last)
+    if (last) show(last)
+    if (was !== null && was !== p.resident) setTimeout(() => void read(), 300)
   })
   input.addEventListener('change', () => {
     const on = input.checked
@@ -1237,10 +1250,10 @@ function loginItemCard(): HTMLElement {
     changing = true
     void api.app
       .setLoginItem(on)
-      .then(read)
-      .catch((err: Error) => {
-        read()
-        setTimeout(() => (note.textContent = `${t('サインイン時の起動を変更できませんでした')}: ${err.message}`), 100)
+      .then(() => read())
+      .catch(async (err: Error) => {
+        await read()
+        note.textContent = `${t('サインイン時の起動を変更できませんでした')}: ${err.message}`
       })
       .finally(() => (changing = false))
   })
@@ -1492,7 +1505,12 @@ function buildShortcuts(into: HTMLElement): void {
       clear.hidden = !key
       row.classList.toggle('off', !!cmd.feature && p.features[cmd.feature] === false)
     })
-    clear.addEventListener('click', () => update({ keymap: { ...prefs!.keymap, [cmd.id]: '' } }))
+    clear.addEventListener('click', () => {
+      const next = { ...prefs!.keymap }
+      if (cmd.shortcut) next[cmd.id] = ''
+      else delete next[cmd.id]
+      update({ keymap: next })
+    })
     // back to the default key: through assign(), so a command that took that key meanwhile gives it up (after asking)
     reset.addEventListener('click', () => {
       if (cmd.shortcut) return void assign(cmd, cmd.shortcut)
@@ -1554,7 +1572,8 @@ function buildShortcuts(into: HTMLElement): void {
         t('付け替える')
       )
       if (!ok) return
-      next[other.id] = ''
+      if (other.shortcut) next[other.id] = ''
+      else delete next[other.id]
     } else {
       // a key the app handles itself (not a command above): the assignment runs first and the key stops doing that —
       // Ctrl+K and Ctrl+Shift+P both taken left no way back to the palette

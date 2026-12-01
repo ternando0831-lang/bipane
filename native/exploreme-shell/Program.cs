@@ -136,6 +136,10 @@ namespace ShellHost {
     public static void Event(long id, string json) {
       Write("{\"id\":" + id + ",\"ev\":" + (json ?? "null") + "}");
     }
+    /// <summary>Unsolicited push notification to main (e.g. WPD / This PC device arrival or removal).</summary>
+    public static void Notify(string name) {
+      Write("{\"notify\":" + J.Q(name) + "}");
+    }
     static bool outBroken;
     static void Write(string line) {
       lock (outLock) {
@@ -174,6 +178,7 @@ namespace ShellHost {
       Ui.CreateControl();
       UiHandle = Ui.Handle; // force the handle on this thread
       MenuWindow = new MenuHost();
+      Mtp.StartWatcher();
       Thumbs.Start();
 
       var reader = new Thread(ReadLoop);
@@ -213,6 +218,7 @@ namespace ShellHost {
       // leave a finished `.part` behind); what a shell menu put on the clipboard is handed over (it lives in this process)
       CopyOp.CancelAll();
       VerifyOp.CancelAll();
+      Mtp.CancelAll();
       FlushClipboardNow();
       // then let what the user started here finish: a property sheet, the recycle bin, Open with, a verb
       var until = DateTime.UtcNow.AddHours(1);
@@ -328,6 +334,17 @@ namespace ShellHost {
         case "qaPin": OnOwnSta(id, delegate { return QuickAccess.Pin(a.Str("path")); }); break;
         case "qaUnpin": OnOwnSta(id, delegate { return QuickAccess.Unpin(a.Str("path")); }); break;
         case "shellRename": OnOwnSta(id, delegate { return ShellOps.Rename(a.Str("from"), a.Str("to")); }); break;
+        case "mtpDevices": OnOwnSta(id, delegate { return Mtp.Devices(); }); break;
+        case "mtpList": OnOwnSta(id, delegate { return Mtp.List(a.Str("path"), a.Bool("dirsOnly")); }); break;
+        case "mtpStat": OnOwnSta(id, delegate { return Mtp.Stat(a.Str("path")); }); break;
+        case "mtpParsingName": OnOwnSta(id, delegate { return Mtp.ParsingName(a.Str("path")); }); break;
+        case "mtpReadFile": Mtp.StartReadFile(id, a.Str("path"), a.Str("dest"), a.Has("maxBytes") ? a.Long("maxBytes") : 0L); break;
+        case "mtpTransfer": Mtp.StartTransfer(id, a.Str("src"), a.Str("dstDir"), a.StrOr("newName", ""), a.Bool("move"), a.Bool("overwrite"), Hwnd(a)); break;
+        case "mtpCancel": Mtp.Cancel(a.Long("target")); Reply(id, "null"); break;
+        case "mtpDelete": OnOwnSta(id, delegate { return Mtp.Delete(a.Strs("paths"), Hwnd(a)); }); break;
+        case "mtpRename": OnOwnSta(id, delegate { return Mtp.Rename(a.Str("from"), a.Str("name"), Hwnd(a)); }); break;
+        case "mtpMkdir": OnOwnSta(id, delegate { return Mtp.Mkdir(a.Str("parent"), a.Str("name"), Hwnd(a)); }); break;
+        case "mtpProps": OnUi(id, delegate { return Mtp.Properties(a.Strs("paths")); }); break;
         default: Fail(id, new HostError("EINVAL", "unknown op " + op)); break;
       }
     }

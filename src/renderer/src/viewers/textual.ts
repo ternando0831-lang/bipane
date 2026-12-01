@@ -157,26 +157,39 @@ export async function json(ctx: ViewCtx): Promise<boolean> {
 // ---------- Jupyter ----------
 
 interface NbCell {
-  cell_type?: string
-  source?: string | string[]
-  execution_count?: number | null
-  outputs?: Array<{ output_type?: string; text?: string | string[]; data?: Record<string, string | string[]> }>
+  cell_type?: unknown
+  source?: unknown
+  execution_count?: unknown
+  outputs?: unknown
 }
-const joined = (s: string | string[] | undefined): string => (Array.isArray(s) ? s.join('') : (s ?? ''))
+const joined = (s: unknown): string =>
+  Array.isArray(s) ? s.filter((x): x is string => typeof x === 'string').join('') : typeof s === 'string' ? s : ''
+
+export function parseNotebookJson(text: string): { cells: NbCell[]; kernel?: string } | null {
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const nb = raw as { cells?: unknown; metadata?: unknown }
+  if (!Array.isArray(nb.cells)) return null
+  const meta = nb.metadata && typeof nb.metadata === 'object' ? (nb.metadata as { kernelspec?: unknown }) : null
+  const ks = meta?.kernelspec && typeof meta.kernelspec === 'object' ? (meta.kernelspec as { display_name?: unknown }) : null
+  const kernel = typeof ks?.display_name === 'string' && ks.display_name ? ks.display_name : undefined
+  return { cells: nb.cells.filter((c): c is NbCell => !!c && typeof c === 'object' && !Array.isArray(c)), kernel }
+}
 
 export async function notebook(ctx: ViewCtx): Promise<boolean> {
   const r = await readText(ctx, 1024 * 1024, false)
   if (!r) return true
-  let nb: { cells?: NbCell[]; metadata?: { kernelspec?: { display_name?: string } } }
-  try {
-    if (r.truncated) throw new Error('partial')
-    nb = JSON.parse(r.text)
-  } catch {
-    return false
-  }
+  if (r.truncated) return false
+  const parsed = parseNotebookJson(r.text)
+  if (!parsed) return false
   encodingRow(ctx, r)
-  const cells = Array.isArray(nb.cells) ? nb.cells : []
-  if (nb.metadata?.kernelspec?.display_name) ctx.row(t('カーネル'), nb.metadata.kernelspec.display_name)
+  const { cells, kernel } = parsed
+  if (kernel) ctx.row(t('カーネル'), kernel)
   ctx.row(t('セル'), String(cells.length))
   const page = el('div', 'pv-doc pv-page pv-nb')
   for (const c of cells.slice(0, 300)) {
@@ -187,18 +200,23 @@ export async function notebook(ctx: ViewCtx): Promise<boolean> {
       continue
     }
     const box = el('div', 'pv-nb-cell')
-    box.append(el('div', 'pv-nb-in', c.execution_count ? `[${c.execution_count}]` : '[ ]'), el('pre', 'pv-nb-code', src))
+    const execCount = typeof c.execution_count === 'number' && Number.isFinite(c.execution_count) ? `[${c.execution_count}]` : '[ ]'
+    box.append(el('div', 'pv-nb-in', execCount), el('pre', 'pv-nb-code', src))
     page.append(box)
-    for (const o of c.outputs ?? []) {
-      const png = o.data?.['image/png']
+    const outputs = Array.isArray(c.outputs) ? c.outputs : []
+    for (const rawOut of outputs) {
+      if (!rawOut || typeof rawOut !== 'object' || Array.isArray(rawOut)) continue
+      const o = rawOut as { text?: unknown; data?: unknown }
+      const data = o.data && typeof o.data === 'object' && !Array.isArray(o.data) ? (o.data as Record<string, unknown>) : null
+      const png = joined(data?.['image/png']).replace(/\s+/g, '')
       if (png) {
         const img = el('img', 'pv-nb-img')
-        img.src = 'data:image/png;base64,' + joined(png).replace(/\s+/g, '')
+        img.src = 'data:image/png;base64,' + png
         img.alt = ''
         page.append(img)
         continue
       }
-      const text = joined(o.text) || joined(o.data?.['text/plain'])
+      const text = joined(o.text) || joined(data?.['text/plain'])
       if (text) page.append(el('pre', 'pv-nb-out', text.length > 20_000 ? text.slice(0, 20_000) + '\n…' : text))
     }
   }

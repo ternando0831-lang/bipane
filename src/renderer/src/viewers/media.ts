@@ -113,7 +113,7 @@ const DECODED_MAX = 24
 const decodeKey = (e: Entry, px: number): string => `${e.path.toLowerCase()}|${e.mtime}|${e.size}|${px}`
 
 /** `urgent`: the picture on show (before the list's thumbnails in the helper), not one decoded ahead */
-function decode(e: Entry, px: number, key: string, urgent: boolean): Promise<DecodedImage> {
+function decode(e: Entry, px: number, key: string, urgent: boolean, alive?: () => boolean): Promise<DecodedImage> {
   const k = decodeKey(e, px)
   const hit = decoded.get(k)
   if (hit) {
@@ -121,17 +121,21 @@ function decode(e: Entry, px: number, key: string, urgent: boolean): Promise<Dec
     decoded.set(k, hit)
     return Promise.resolve(hit)
   }
-  // already on its way (decoded ahead): wait for that one; if it was dropped before it started, ask again
+  // already on its way (decoded ahead): wait for that one; if it was dropped before it started, ask again only if caller is still alive
   const running = decoding.get(k)
-  if (running) return running.then((r) => (r.cancelled ? decode(e, px, key, urgent) : r))
-  const p = api.inspect.image({ key, path: e.path, px, urgent }).then((r) => {
-    decoding.delete(k)
-    if (r.url) {
-      decoded.set(k, r)
-      while (decoded.size > DECODED_MAX) decoded.delete(decoded.keys().next().value!)
-    }
-    return r
-  })
+  if (running) return running.then((r) => (r.cancelled && alive?.() !== false ? decode(e, px, key, urgent, alive) : r))
+  const p = api.inspect
+    .image({ key, path: e.path, px, urgent })
+    .then((r) => {
+      if (r.url) {
+        decoded.set(k, r)
+        while (decoded.size > DECODED_MAX) decoded.delete(decoded.keys().next().value!)
+      }
+      return r
+    })
+    .finally(() => {
+      if (decoding.get(k) === p) decoding.delete(k)
+    })
   decoding.set(k, p)
   return p
 }
@@ -144,7 +148,11 @@ export async function wicImage(ctx: ViewCtx): Promise<void> {
   const px = Math.ceil(ctx.px() / 256) * 256
   const img = el('img', 'pv-image')
   img.alt = e.name
-  img.addEventListener('dblclick', () => void api.shell.open(e.path))
+  img.dataset['path'] = e.path
+  img.addEventListener('dblclick', () => {
+    const p = img.dataset['path']
+    if (p) void api.shell.open(p)
+  })
   // (stepping from a picture: it takes that one's place without fading in)
   if (ctx.stage.querySelector(':scope > .pv-prev')) img.classList.add('instant')
   if (!decoded.has(decodeKey(e, px))) {
@@ -161,7 +169,7 @@ export async function wicImage(ctx: ViewCtx): Promise<void> {
         if (ctx.alive() && th.url && !img.src) soft(th.url)
       })
   }
-  const r = await decode(e, px, ctx.key('img'), true)
+  const r = await decode(e, px, ctx.key('img'), true, ctx.alive)
   if (!ctx.alive() || r.cancelled) return
   if (!r.url) {
     img.remove()
@@ -193,7 +201,9 @@ export async function wicImage(ctx: ViewCtx): Promise<void> {
     if (decoded.has(k) || decoding.has(k)) continue
     const key = 'pv|ahead|' + k
     ahead.set(k, key)
-    void decode(n, px, key, false).finally(() => ahead.get(k) === key && ahead.delete(k))
+    void decode(n, px, key, false, () => ahead.get(k) === key)
+      .catch(() => undefined)
+      .finally(() => ahead.get(k) === key && ahead.delete(k))
   }
 }
 /** the neighbours being decoded ahead (decodeKey → the helper's key), not under the keys of the picture on show: the

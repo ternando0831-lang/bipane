@@ -56,6 +56,7 @@ namespace ShellHost {
     /// <summary>Parse paths into PIDLs; all items must live in the same folder (they come from one listing).</summary>
     // (the folders are let go once the menu is had: left to the finalizer, they stayed on the UI thread — R5)
     static IContextMenu ItemsMenu(IntPtr owner, List<string> paths, List<IntPtr> toFree) {
+      if (paths == null || paths.Count == 0) throw new HostError("EINVAL", "no paths");
       var kids = new IntPtr[paths.Count];
       object parentObj = null;
       try {

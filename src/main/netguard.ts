@@ -36,7 +36,7 @@ export function setNetLimits(l: { listMs: number; itemMs: number; downMs: number
 export const listDeadline = (): number => limits.list
 
 /** Error codes that say the server cannot be reached at all. */
-const UNREACHABLE = new Set(['ENETUNREACH', 'EHOSTUNREACH', 'EHOSTDOWN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'])
+const UNREACHABLE = new Set(['ENETUNREACH', 'EHOSTUNREACH', 'EHOSTDOWN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENETPATH'])
 
 export class NetDownError extends Error {
   readonly code = 'EHOSTDOWN'
@@ -57,6 +57,11 @@ export function mappedDrives(): string[] {
 export function noteDrives(drives: Array<{ path: string; type?: number }>): void {
   networkDrives.clear()
   for (const d of drives) if (d.type === 4 && /^[A-Za-z]:/.test(d.path)) networkDrives.add(d.path.slice(0, 2).toUpperCase())
+}
+
+/** A mapped network drive was just disconnected: stop treating its letter as a network share right away. */
+export function forgetNetworkDrive(root: string): void {
+  if (/^[A-Za-z]:/.test(root)) networkDrives.delete(root.slice(0, 2).toUpperCase())
 }
 
 /**
@@ -170,7 +175,7 @@ function gateFor(server: string): Gate {
  * NetDownError at once while the server is left alone, and when `deadlineMs` passes without an answer. `failed`: for
  * calls that report a failure in their result instead of throwing (a listing's `error`).
  */
-export async function netCall<T>(p: string, fn: () => Promise<T>, deadlineMs = limits.item, failed?: (r: T) => boolean): Promise<T> {
+export async function netCall<T>(p: string, fn: () => Promise<T>, deadlineMs = limits.item, failed?: (r: T) => boolean | string): Promise<T> {
   const server = serverOf(p)
   if (!server) return fn()
   const b = breakerFor(server)
@@ -203,13 +208,30 @@ export async function netCall<T>(p: string, fn: () => Promise<T>, deadlineMs = l
   // server that did not answer, failing further calls at once for a while (they hold no thread then)
   const slowFailure = (code?: unknown): boolean =>
     UNREACHABLE.has(String(code)) || (Date.now() - started >= HUNG_MS && code !== 'EACCES' && code !== 'EPERM')
+  const failedResult = (r: T): boolean => {
+    const f = failed?.(r)
+    if (!f) return false
+    return slowFailure(typeof f === 'string' ? f : undefined)
+  }
   const run = fn()
+  let timedOut = false
+  let settled = false
   // the call keeps its place until it really ends, even after the caller was told "no answer": the threads it holds
-  // are held until then
+  // are held until then — but once the deadline tripped the breaker, late settlement must not overwrite breaker state
   void run
     .then(
-      (r) => (failed?.(r) && slowFailure() ? b.noAnswer(Date.now()) : b.answered()),
-      (err: NodeJS.ErrnoException) => (slowFailure(err?.code) ? b.noAnswer(Date.now()) : b.answered())
+      (r) => {
+        settled = true
+        if (timedOut) return
+        if (failedResult(r)) b.noAnswer(Date.now())
+        else b.answered()
+      },
+      (err: NodeJS.ErrnoException) => {
+        settled = true
+        if (timedOut) return
+        if (slowFailure(err?.code)) b.noAnswer(Date.now())
+        else b.answered()
+      }
     )
     .finally(() => {
       allServers.leave()
@@ -219,6 +241,8 @@ export async function netCall<T>(p: string, fn: () => Promise<T>, deadlineMs = l
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(
       () => {
+        if (settled) return
+        timedOut = true
         b.noAnswer(Date.now())
         reject(new NetDownError(server))
       },

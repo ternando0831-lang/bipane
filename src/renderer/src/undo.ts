@@ -1,4 +1,5 @@
 import { t } from '@shared/i18n'
+import { isMtpPath } from '@shared/mtp'
 import type { StatInfo } from '@shared/types'
 import { api } from './api'
 import { alert, confirm } from './dialog'
@@ -6,7 +7,7 @@ import { baseName, parentOf, pathKey, topAmong, uid } from './format'
 import type { StepState } from './journal'
 import { batchLabelChanges, forgetLabels, LABEL_NAME, labelOf, labelsUnder, setLabel, type LabelColor } from './labels'
 import { listFolder } from './listfolder'
-import { compressPaths, onOpCompleted, renameAll, runRequest, trashSilently, unzipInto } from './ops'
+import { compressPaths, onOpCompleted, removePermanent, renameAll, runRequest, trashSilently, unzipInto } from './ops'
 import { askNewPassword, PACK_EXT, type PackFormat, type PackLevel } from './pack-dialog'
 import { settings } from './state'
 import { tune } from './tune'
@@ -301,15 +302,23 @@ async function binCreated(path: string, isDir: boolean, mustAsk: boolean, made?:
     await alert(t('元に戻せませんでした'), t('作成した項目が見つかりません'))
     return 'gone'
   }
+  const mtp = isMtpPath(path)
   if (isDir && mustAsk) {
     const listing = await listFolder(path)
-    if (listing.entries.length && !(await confirm(t('フォルダーは空ではありません'), t('{name} の中身ごとごみ箱に移動しますか？', { name: baseName(path) }), t('ごみ箱へ'), true)))
-      return 'cancelled'
+    if (listing.entries.length) {
+      const msg = mtp
+        ? t('{name} の中身ごと完全に削除しますか？この操作は元に戻せません。', { name: baseName(path) })
+        : t('{name} の中身ごとごみ箱に移動しますか？', { name: baseName(path) })
+      if (!(await confirm(t('フォルダーは空ではありません'), msg, mtp ? t('完全に削除') : t('ごみ箱へ'), true))) return 'cancelled'
+    }
   }
   if (!isDir && made !== undefined && (st.size !== size || st.mtime > made + 2000)) {
-    if (!(await confirm(t('ファイルは作成後に変更されています'), t('{name} をごみ箱に移動しますか？', { name: baseName(path) }), t('ごみ箱へ'), true))) return 'cancelled'
+    const msg = mtp
+      ? t('{name} を完全に削除しますか？この操作は元に戻せません。', { name: baseName(path) })
+      : t('{name} をごみ箱に移動しますか？', { name: baseName(path) })
+    if (!(await confirm(t('ファイルは作成後に変更されています'), msg, mtp ? t('完全に削除') : t('ごみ箱へ'), true))) return 'cancelled'
   }
-  return (await trashSilently([path])) ? 'done' : 'cancelled'
+  return (mtp ? await removePermanent([path], false) : await trashSilently([path])) ? 'done' : 'cancelled'
 }
 
 /** Undo of a delete: out of the recycle bin, back where they were; their labels come back with them. */
@@ -433,20 +442,29 @@ async function reverse(e: UndoEntry): Promise<Outcome> {
       }
       // changed since it arrived (edited, saved over, things put in it): asked first — undoing yesterday's copy must not
       // take the work done in it since along to the bin
+      const targets = [...live, ...liveBack].map((x) => x.i.to)
+      const mtpTargets = targets.filter(isMtpPath)
+      const localTargets = targets.filter((p) => !isMtpPath(p))
       const changed = found.filter((x) => x.i.after && changedSince(x.st, x.i.after))
-      if (
-        changed.length &&
-        !(await confirm(
-          t('コピーの後に変更されています'),
-          changed.length === 1
+      if (changed.length) {
+        const anyMtp = changed.some((x) => isMtpPath(x.i.to))
+        const body = anyMtp
+          ? changed.length === 1
+            ? t('{name} はコピーした後に変更されています。完全に削除しますか？この操作は元に戻せません。', { name: baseName(changed[0].i.to) })
+            : t('{n} 個の項目はコピーした後に変更されています。完全に削除しますか？この操作は元に戻せません。', { n: changed.length })
+          : changed.length === 1
             ? t('{name} はコピーした後に変更されています。ごみ箱に移動しますか？', { name: baseName(changed[0].i.to) })
-            : t('{n} 個の項目はコピーした後に変更されています。ごみ箱に移動しますか？', { n: changed.length }),
-          t('ごみ箱へ'),
-          true
-        ))
-      )
-        return 'cancelled'
-      if (!(await trashSilently([...live, ...liveBack].map((x) => x.i.to)))) return 'cancelled'
+            : t('{n} 個の項目はコピーした後に変更されています。ごみ箱に移動しますか？', { n: changed.length })
+        if (!(await confirm(t('コピーの後に変更されています'), body, anyMtp ? t('完全に削除') : t('ごみ箱へ'), true))) return 'cancelled'
+      } else if (mtpTargets.length) {
+        const body =
+          mtpTargets.length === 1
+            ? t('{name} をデバイスから完全に削除しますか？この操作は元に戻せません。', { name: baseName(mtpTargets[0]) })
+            : t('{n} 個の項目をデバイスから完全に削除しますか？この操作は元に戻せません。', { n: mtpTargets.length })
+        if (!(await confirm(t('完全に削除しますか？'), body, t('完全に削除'), true))) return 'cancelled'
+      }
+      if (localTargets.length && !(await trashSilently(localTargets))) return 'cancelled'
+      if (mtpTargets.length && !(await removePermanent(mtpTargets, false))) return 'cancelled'
       const notes: string[] = []
       const lost = await restoreReplaced(liveBack.map((x) => x.i))
       if (lost) notes.push(lost)

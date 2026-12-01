@@ -209,7 +209,7 @@ namespace ShellHost {
       var records = new List<Record>();
       var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
       foreach (var rp in byPath.Keys) {
-        string dir = Path.GetDirectoryName(rp);
+        string dir = Listing.ParentDir(rp);
         if (!string.IsNullOrEmpty(dir)) dirs.Add(dir);
       }
       foreach (var dir in dirs) {
@@ -321,7 +321,10 @@ namespace ShellHost {
             if (w.Match == null) continue;
             string r = w.Match.RPath;
             if (DeleteTree(r)) {
-              DeleteTree(Path.Combine(Path.GetDirectoryName(r), "$I" + Path.GetFileName(r).Substring(2)));
+              string rDir = Listing.ParentDir(r);
+              string rName = r.Substring(r.LastIndexOfAny(new[] { '\\', '/' }) + 1);
+              if (!string.IsNullOrEmpty(rDir) && rName.Length >= 2)
+                DeleteTree((rDir.EndsWith("\\") ? rDir : rDir + "\\") + "$I" + rName.Substring(2));
               deleted.Add(w.Path);
               w.Status = "deleted";
             } else failed.Add(w.Path);

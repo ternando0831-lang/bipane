@@ -1,16 +1,17 @@
-import { shell, clipboard } from 'electron'
+import { shell, clipboard, ClipboardItem } from 'electron'
 import { spawn, ChildProcess } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { ClipboardFiles } from '@shared/types'
+import { isMtpPath } from '@shared/mtp'
 import { t } from '@shared/i18n'
 import { describeError, forgetDrives, runPowerShell } from './listing'
 import { releaseWatches } from './fsops'
 import * as host from './shellhost'
 import { exe as inspectExe } from './inspect'
 import { CMD, EXPLORER, isWinPath, misreadName, POWERSHELL, system32, WT } from './winpaths'
-import { netCall } from './netguard'
+import { forgetNetworkDrive, netCall } from './netguard'
 
 /** PowerShell single-quoted literal. PowerShell also treats the typographic quotes ‘ ’ ‚ ‛ as single quotes, so
  *  they are doubled too (a name like a’;calc;’ would otherwise break out of the string). */
@@ -73,11 +74,13 @@ export async function share(paths: string[]): Promise<void> {
 
 /** 取り出す: whether the drive offers Windows' eject verb (asked of its shell menu, nothing is run). */
 export async function canEject(root: string): Promise<boolean> {
-  if (typeof root !== 'string' || !/^[A-Za-z]:\\?$/.test(root) || !host.available()) return false
+  if (typeof root !== 'string' || !/^[A-Za-z]:\\?$/.test(root)) return false
+  if (!host.available()) throw new Error('shell helper unavailable')
   try {
     const r = await host.call<{ eject?: boolean }>('driveEject', { path: root, probe: true }, 15_000)
     return !!r?.eject
-  } catch {
+  } catch (err) {
+    if (host.isHostFailure(err) || (err as { code?: string })?.code === 'ETIMEDOUT') throw err
     return false
   }
 }
@@ -116,6 +119,7 @@ export async function networkDrive(req: { action: 'map' | 'disconnectDialog' | '
       if (!/^[A-Za-z]:\\?$/.test(d)) throw Object.assign(new Error('not a drive'), { code: 'EINVAL' })
       const drive = d.slice(0, 2).toUpperCase()
       await releaseWatches([drive + '\\'], () => host.call('netDisconnect', { drive }, 30_000))
+      forgetNetworkDrive(drive)
       return true
     }
     const op = req.action === 'map' ? 'netMap' : 'netDisconnectDialog'
@@ -299,9 +303,29 @@ async function withPathFile<T>(paths: string[], fn: (file: string) => Promise<T>
   }
 }
 
-/** Put real file objects on the clipboard so Explorer / other apps can paste them. */
+const MTP_CLIP_FMT = 'electron application/osclipboard;format="BipaneMtp"'
+let mtpClip: ClipboardFiles | null = null
+
+/** Put real file objects on the clipboard so Explorer / other apps can paste them. MTP virtual paths cannot live in
+ *  CF_HDROP, so they are kept in memory tied to a custom clipboard format that clears as soon as another app copies. */
+let mtpClipMarked = false
+
 export async function copyFilesToClipboard(paths: string[], cut: boolean): Promise<void> {
   if (!paths.length) return
+  if (paths.some(isMtpPath)) {
+    mtpClip = { paths: [...paths], cut }
+    mtpClipMarked = false
+    clipboard.clear()
+    try {
+      await clipboard.write([new ClipboardItem({ [MTP_CLIP_FMT]: new Blob(['1']) })])
+      mtpClipMarked = true
+    } catch {
+      /* fallback: mtpClip still holds the selection while OS clipboard remains empty */
+    }
+    return
+  }
+  mtpClip = null
+  mtpClipMarked = false
   if (host.available()) {
     try {
       await host.call('clipWrite', { paths, cut }, 10_000)
@@ -321,6 +345,22 @@ export async function copyFilesToClipboard(paths: string[], cut: boolean): Promi
 }
 
 export async function readFilesFromClipboard(): Promise<ClipboardFiles> {
+  if (mtpClip) {
+    if (mtpClipMarked) {
+      if (await clipboard.has(MTP_CLIP_FMT).catch(() => false)) return { paths: [...mtpClip.paths], cut: mtpClip.cut }
+      mtpClip = null
+      mtpClipMarked = false
+    } else {
+      const hasText = await clipboard
+        .readText()
+        .then((s) => s.length > 0)
+        .catch(() => false)
+      const osFiles = host.available() ? await host.call<ClipboardFiles>('clipRead', {}, 10_000).catch(() => ({ paths: [], cut: false })) : { paths: [], cut: false }
+      if (!hasText && !osFiles.paths.length) return { paths: [...mtpClip.paths], cut: mtpClip.cut }
+      mtpClip = null
+      if (osFiles.paths.length) return osFiles
+    }
+  }
   if (host.available()) {
     try {
       return await host.call<ClipboardFiles>('clipRead', {}, 10_000)
@@ -340,6 +380,7 @@ export async function readFilesFromClipboard(): Promise<ClipboardFiles> {
 }
 
 export function clearClipboard(): void {
+  mtpClip = null
   clipboard.clear()
 }
 
