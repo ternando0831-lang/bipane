@@ -59,5 +59,15 @@ export const v020: Record<string, Phrase> = {
   '（中止）': ' (stopped)',
   '今見つかっている結果を残して検索を中止します（Esc）': 'Stop searching and keep the results found so far (Esc)',
   '検索を中止': 'Stop search',
-  'フィードバックの内容': 'Feedback details'
+  'フィードバックの内容': 'Feedback details',
+
+  // ---- what's new (0.20.0) ----
+  '書庫を選んだとき・開いているときにコマンドバーへ［ここに展開］が出るようになり、複数の書庫をまとめて順番に展開できるようになりました。パスワード付きの書庫は初回に自動で入力欄を開きます':
+    'Selecting or browsing an archive now shows "Extract here" on the command bar, multiple selected archives can be extracted in sequence, and password-protected archives prompt automatically on first open',
+  'サブフォルダー検索を途中で止めても、それまでに見つかった結果を一覧に残せるようになりました（Esc 1 回目またはステータスバーの［検索を中止］）':
+    'Stopping a subfolder search now keeps the matches found so far in the list (first Esc or "Stop search" on the status bar)',
+  '起動・大きなフォルダーの表示・日付や名前でのグループ化・選択移動の反応を速くし、ライトモードの文字の見やすさ、キーボード フォーカス、ハイコントラスト、狭いウィンドウでのダイアログ・設定画面・表プレビューの崩れを改善しました':
+    'Faster startup, large-folder opening, grouping and selection navigation, plus improved light-mode contrast, keyboard focus, high contrast, and narrow-window layouts for dialogs, Settings and spreadsheet previews',
+  'ポータブル デバイス（MTP）での上書き転送に一時退避とロールバックを追加し、大きな書庫の上限超過時の早期停止や配布版の Electron Fuses 有効化など、データ保護と安全性を強化しました':
+    'Stronger data safety and security: temporary backup and rollback on portable-device (MTP) overwrites, early stop on oversized archives, and Electron Fuses enabled in packaged builds'
 }
