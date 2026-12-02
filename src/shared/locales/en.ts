@@ -14,5 +14,6 @@ import { v016 } from './en/v016'
 import { v017 } from './en/v017'
 import { v018 } from './en/v018'
 import { v019 } from './en/v019'
+import { v020 } from './en/v020'
 
-export const en: Record<string, Phrase> = { ...common, ...pane, ...renderer, ...page, ...main, ...features, ...settings, ...v014, ...v015, ...v016, ...v017, ...v018, ...v019 }
+export const en: Record<string, Phrase> = { ...common, ...pane, ...renderer, ...page, ...main, ...features, ...settings, ...v014, ...v015, ...v016, ...v017, ...v018, ...v019, ...v020 }

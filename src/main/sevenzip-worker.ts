@@ -37,6 +37,8 @@ interface Job {
   /** list: keep the full lines of the first this many items only, and count the rest (an ISO's install.wim or a big
    *  source tarball holds a million items: every line of them would go to the main process to be parsed there) */
   maxItems?: number
+  /** list: stop immediately with `overflow: true` once item count exceeds `maxItems` instead of scanning the rest */
+  abortOnOverflow?: boolean
   /** the archive's password (what the user is shown of 7-Zip's lines is masked in sevenzip.ts: hidePassword) */
   password?: string
   /** extract: names put together as they go on the disk (a Mac's decomposed names, 設定 → Mac の付属ファイルを除く) */
@@ -88,6 +90,7 @@ interface SevenZip {
 type Factory = (opts: Record<string, unknown>) => Promise<SevenZip>
 
 class Cancelled extends Error {}
+class Overflow extends Error {}
 
 // emscripten's errno numbers
 const EPERM = 63
@@ -230,15 +233,29 @@ async function main(): Promise<void> {
   const summary = { count: 0, size: 0, tops: new Set<string>() }
   let listing = false // past the "----------" line: item blocks from here on
   let block = { path: '', dir: false, size: 0 }
+  let listLines = 0
+  // Emscripten's TTY.stream_ops.write catches JS exceptions thrown from `print` and turns them into FS.ErrnoError(29),
+  // which `_fd_write` swallows back to C++ as EIO. Stash the abort error here and rethrow it from `FS.write` (which
+  // wraps TTY.write inside `_fd_write`, where non-ErrnoError throws unwind `sz.callMain` immediately).
+  let abortError: Cancelled | Overflow | null = null
+  const triggerAbort = (errObj: Cancelled | Overflow): never => {
+    abortError = errObj
+    throw errObj
+  }
   const endBlock = (): void => {
     if (!block.path) return
     summary.count++
+    if (job.abortOnOverflow && max >= 0 && summary.count > max) {
+      block = { path: '', dir: false, size: 0 }
+      triggerAbort(new Overflow())
+    }
     if (!block.dir) summary.size += block.size
     const top = block.path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '').replace(/^\/+/, '').split('/')[0]
     if (top && summary.tops.size < 2000) summary.tops.add(top)
     block = { path: '', dir: false, size: 0 }
   }
   const listLine = (s: string): void => {
+    if ((++listLines & 255) === 0 && cancelled()) triggerAbort(new Cancelled())
     if (!listing) {
       out.push(s)
       if (s === '----------') listing = true
@@ -268,7 +285,7 @@ async function main(): Promise<void> {
       if (job.op === 'extract' && s.startsWith('- ')) {
         done++
         extracted.push(s.slice(2))
-        if (cancelled()) throw new Cancelled()
+        if (cancelled()) triggerAbort(new Cancelled())
         if (done - lastSent >= 8) {
           lastSent = done
           post({ type: 'progress', done, current: s.slice(2) })
@@ -276,10 +293,11 @@ async function main(): Promise<void> {
       } else if (job.op === 'add' && s.startsWith('+ ')) {
         done++
         current = s.slice(2)
-        if (cancelled()) throw new Cancelled()
+        if (cancelled()) triggerAbort(new Cancelled())
         progress()
       } else if (max >= 0) listLine(s)
       else {
+        if (job.op === 'list' && (++listLines & 255) === 0 && cancelled()) triggerAbort(new Cancelled())
         out.push(s)
         // "Add new data to archive: 2 folders, 3 files, 16006 bytes (16 KiB)": what there is to do
         const m = job.op === 'add' ? /^Add new data to archive:.*?(\d+) files?, (\d+) bytes/.exec(s) : null
@@ -299,17 +317,24 @@ async function main(): Promise<void> {
   const FS = sz.FS
   guardNodefs(sz)
   if (job.op === 'add') guardInputs(sz, job.outDir!, hidden)
-  // cancel inside a big file too: every read and write checks the flag
+  // cancel inside a big file too: every read and write checks the flag (and propagates aborts thrown inside `print`)
   for (const k of ['write', 'read'] as const) {
     const orig = FS[k]
     FS[k] = (...args: unknown[]): number => {
+      if (abortError) throw abortError
       if (cancelled()) throw new Cancelled()
-      const n = orig.apply(FS, args)
-      if (k === 'read' && job.op === 'add' && (args[0] as FSStream).path?.startsWith('/i/')) {
-        bytes += n
-        progress()
+      try {
+        const n = orig.apply(FS, args)
+        if (abortError) throw abortError
+        if (k === 'read' && job.op === 'add' && (args[0] as FSStream).path?.startsWith('/i/')) {
+          bytes += n
+          progress()
+        }
+        return n
+      } catch (e) {
+        if (abortError) throw abortError
+        throw e
       }
-      return n
     }
   }
   // every file it opens for writing under the destination, by its real path (as NODEFS resolved it — names made
@@ -406,6 +431,7 @@ async function main(): Promise<void> {
   try {
     if (job.op === 'list') {
       const rc = sz.callMain(['l', '-slt', '-sccUTF-8', '-bsp0', ...pw, arc])
+      if (abortError) throw abortError
       endBlock()
       cleanup()
       post({
@@ -459,7 +485,16 @@ async function main(): Promise<void> {
     const partial = cleanup()
     const errs2 = err.map(unmounted)
     // what it wrote before stopping is on the disk all the same: the caller still marks it (Mark of the Web)
-    if (e instanceof Cancelled) post({ type: 'done', cancelled: true, out, err: errs2, done, partial, extracted, written: [...written] })
+    if (e instanceof Overflow) {
+      post({
+        type: 'done',
+        rc: 0,
+        out,
+        err: errs2,
+        overflow: true,
+        ...(max >= 0 ? { summary: { count: summary.count, size: summary.size, tops: [...summary.tops] } } : {})
+      })
+    } else if (e instanceof Cancelled) post({ type: 'done', cancelled: true, out, err: errs2, done, partial, extracted, written: [...written] })
     else post({ type: 'done', rc: 2, out, err: [...errs2, e instanceof Error ? e.message : String(e)], done, partial, extracted, written: [...written] })
   }
 }

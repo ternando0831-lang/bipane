@@ -2,10 +2,25 @@
 // (view names, column titles) already come out in the right language. Switching languages reloads the page.
 import { getLang, resolveLang, setLang, t, type LangSetting } from '@shared/i18n'
 
+/** Cached first parse of `explore-me:state` so state.ts avoids redundant JSON.parse during boot. */
+let initialParsed: { raw: string; parsed: Record<string, unknown> } | null = null
+
+export function takeInitialState(raw: string): Record<string, unknown> | null {
+  if (initialParsed && initialParsed.raw === raw) {
+    const out = initialParsed.parsed
+    initialParsed = null
+    return out
+  }
+  return null
+}
+
 /** the saved choice, read straight from the persisted state (state.ts is not loaded yet) */
 function savedSetting(): LangSetting {
   try {
-    const s = JSON.parse(localStorage.getItem('explore-me:state') ?? 'null') as { lang?: unknown } | null
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('explore-me:state') : null
+    if (!raw) return 'auto'
+    const s = JSON.parse(raw) as Record<string, unknown> | null
+    if (s && typeof s === 'object') initialParsed = { raw, parsed: s }
     return s?.lang === 'ja' || s?.lang === 'en' ? s.lang : 'auto'
   } catch {
     return 'auto'
@@ -13,8 +28,8 @@ function savedSetting(): LangSetting {
 }
 
 export const langSetting: LangSetting = savedSetting()
-setLang(resolveLang(langSetting, navigator.language))
-document.documentElement.lang = getLang()
+setLang(resolveLang(langSetting, typeof navigator !== 'undefined' ? navigator.language : 'ja'))
+if (typeof document !== 'undefined' && document.documentElement) document.documentElement.lang = getLang()
 
 /**
  * The fixed text in index.html. An element marked `data-i18n` has its own text as the key (and gets it replaced);

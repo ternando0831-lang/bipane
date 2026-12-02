@@ -30,6 +30,8 @@ interface Done {
   out: string[]
   err: string[]
   cancelled?: boolean
+  overflow?: boolean
+  summary?: { count: number; size: number; tops: string[] }
 }
 
 function run(data: Record<string, unknown>): Promise<Done> {
@@ -121,6 +123,64 @@ test('7-Zip worker: extracting an NFD-named archive with nfc=true opens the inpu
     const { readdirSync } = await import('node:fs')
     assert.ok(readdirSync(dest1).includes(`${nfc}.txt`), `expected NFC output in dest1, got ${JSON.stringify(readdirSync(dest1))}`)
     assert.ok(readdirSync(arcDir).includes(`${nfc}.txt`), `expected NFC output in arcDir, got ${JSON.stringify(readdirSync(arcDir))}`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('7-Zip worker: list honors SharedArrayBuffer cancel and abortOnOverflow separately', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'bipane-7z-limits-'))
+  const wFile = path.join(dir, 'worker.cjs')
+  try {
+    await build({
+      entryPoints: [path.join(root, 'src', 'main', 'sevenzip-worker.ts')],
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      outfile: wFile,
+      alias: { '@shared': path.join(root, 'src', 'shared') },
+      logLevel: 'warning'
+    })
+    const runHere = (data: Record<string, unknown>, sab = new SharedArrayBuffer(4)): Promise<Done> =>
+      new Promise((resolve, reject) => {
+        const w = new Worker(wFile, { workerData: { moduleDir: path.join(root, 'node_modules', '7z-wasm'), cancel: sab, ...data } })
+        w.on('message', (m: { type: string }) => {
+          if (m.type !== 'done') return
+          resolve(m as Done)
+          void w.terminate()
+        })
+        w.on('error', reject)
+      })
+    // Build a real 7z archive with 60 files (produces >700 lines of `7z l -slt`, well past the 256-line check stride)
+    const inDir = path.join(dir, 'in')
+    mkdirSync(inDir)
+    for (let i = 0; i < 60; i++) writeFileSync(path.join(inDir, `f-${String(i).padStart(3, '0')}.txt`), `item-${i}`)
+    const arcDir = path.join(dir, 'arc')
+    mkdirSync(arcDir)
+    const made = await runHere({
+      op: 'add',
+      archive: '',
+      inputs: [{ real: inDir, top: 'many' }],
+      outDir: arcDir,
+      outName: 'many.7z',
+      level: 1
+    })
+    assert.equal(made.rc, 0, JSON.stringify(made.err))
+    const arcPath = path.join(arcDir, 'many.7z')
+
+    // 1) abortOnOverflow: stops early with overflow=true, rc=0, and cancelled falsy
+    const over = await runHere({ op: 'list', archive: arcPath, maxItems: 5, abortOnOverflow: true })
+    assert.equal(over.rc, 0)
+    assert.equal(over.overflow, true)
+    assert.ok(!over.cancelled, 'overflow must not be reported as cancelled')
+    assert.ok((over.summary?.count ?? 0) > 5 && (over.summary?.count ?? 0) < 60, `expected early abort, got count=${over.summary?.count}`)
+
+    // 2) SharedArrayBuffer cancellation during list: returns cancelled=true and overflow falsy
+    const sab = new SharedArrayBuffer(4)
+    Atomics.store(new Int32Array(sab), 0, 1)
+    const cancelled = await runHere({ op: 'list', archive: arcPath, maxItems: 1000, abortOnOverflow: true }, sab)
+    assert.equal(cancelled.cancelled, true)
+    assert.ok(!cancelled.overflow, 'cancelled list must not be reported as overflow')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

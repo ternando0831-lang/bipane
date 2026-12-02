@@ -1,7 +1,7 @@
 // The helper's listing rows — [name, attributes, size, mtime, ctime, reparseTag] — made into entries, in the main
 // process and in the page (a listing goes to the page as rows: copying 100,000 entry objects across took 0.15 s, the
 // rows a fifth of that — measured 2026-10-07). Pure: no Node, no DOM.
-import type { CloudState, Entry, ListingRow } from './types'
+import type { CloudState, Entry, ListingRow, SearchBatch } from './types'
 
 export type Row = ListingRow
 
@@ -14,8 +14,8 @@ const A_OFFLINE = 0x1000
 const A_PINNED = 0x80000
 const A_RECALL_ON_OPEN = 0x40000
 const A_RECALL_ON_DATA_ACCESS = 0x400000
-const TAG_MOUNT_POINT = 0xa0000003
-const TAG_SYMLINK = 0xa000000c
+export const TAG_MOUNT_POINT = 0xa0000003
+export const TAG_SYMLINK = 0xa000000c
 
 /** OneDrive-style placeholder state from the attributes and the reparse tag (IO_REPARSE_TAG_CLOUD_*). */
 export function cloudState(attr: number, tag: number): CloudState {
@@ -62,6 +62,16 @@ export function entryOf(prefix: string, r: Row): Entry {
 export function entriesOf(prefix: string, rows: Row[]): Entry[] {
   const out: Entry[] = new Array(rows.length)
   for (let i = 0; i < rows.length; i++) out[i] = entryOf(prefix, rows[i])
+  return out
+}
+
+/** Decode all entries carried in a `search:batch` message (supporting both legacy `hits` and grouped raw `rows`). */
+export function entriesFromBatch(batch: SearchBatch): Entry[] {
+  if (!batch.groups?.length) return batch.hits
+  const out: Entry[] = batch.hits.length ? [...batch.hits] : []
+  for (const g of batch.groups) {
+    for (let i = 0; i < g.rows.length; i++) out.push(entryOf(g.prefix, g.rows[i]))
+  }
   return out
 }
 

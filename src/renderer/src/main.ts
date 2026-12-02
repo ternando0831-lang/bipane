@@ -51,6 +51,7 @@ import {
   rememberFolderView,
   savePersisted,
   setDownloadsFolder,
+  setTray,
   settings,
   shownRecent,
   system,
@@ -475,7 +476,9 @@ function commandContext(): CommandContext {
     toggleCompare,
     compareOnlyDiff,
     setCompareOnlyDiff,
-    sendTo: (kind) => void sendTo(active(), kind)
+    sendTo: (kind) => void sendTo(active(), kind),
+    hasLastSession: () => !!lastSession,
+    reopenLastSession: () => void reopenLastSession()
   }
 }
 function showPalette(): void {
@@ -642,6 +645,10 @@ function undoOfferBase(e: UndoEntry): string | null {
         return e.items.length === 1
           ? t('{name} を移動しました（検証済み）', { name: one(e.items[0].from) })
           : t('{n} 個の項目を移動しました（検証済み）', { n: e.items.length.toLocaleString() })
+      if (e.verifySkipped)
+        return e.items.length === 1
+          ? t('{name} を移動しました（ポータブル デバイスのため検証を省略）', { name: one(e.items[0].from) })
+          : t('{n} 個の項目を移動しました（ポータブル デバイスのため検証を省略）', { n: e.items.length.toLocaleString() })
       return e.items.length === 1 ? t('{name} を移動しました', { name: one(e.items[0].from) }) : t('{n} 個の項目を移動しました', { n: e.items.length.toLocaleString() })
     case 'copy': {
       // out of an archive: taken out, and to where — it said コピーしました, with nothing to tell where they went (書庫と
@@ -655,6 +662,10 @@ function undoOfferBase(e: UndoEntry): string | null {
         return e.items.length === 1
           ? t('{name} をコピーしました（検証済み）', { name: one(e.items[0].from) })
           : t('{n} 個の項目をコピーしました（検証済み）', { n: e.items.length.toLocaleString() })
+      if (e.verifySkipped)
+        return e.items.length === 1
+          ? t('{name} をコピーしました（ポータブル デバイスのため検証を省略）', { name: one(e.items[0].from) })
+          : t('{n} 個の項目をコピーしました（ポータブル デバイスのため検証を省略）', { n: e.items.length.toLocaleString() })
       return e.items.length === 1 ? t('{name} をコピーしました', { name: one(e.items[0].from) }) : t('{n} 個の項目をコピーしました', { n: e.items.length.toLocaleString() })
     }
     case 'rename':
@@ -740,13 +751,13 @@ function applyPrefs(patch: Partial<Prefs>): void {
   if (changed('lang') && resolveLang(settings.lang, navigator.language) !== getLang()) {
     // every label is built in the language chosen at load: reload, keeping this session's tabs — once the running
     // copies / moves are through (a reload would drop their progress and cancel button)
-    persist()
+    flushPersist()
     if (!langReloadQueued) {
       langReloadQueued = true
       // and once no dialog is open: a job that just ended may be listing what it could not do
       const reload = (): void => {
         if (isDialogOpen()) return void setTimeout(reload, 500)
-        persist()
+        flushPersist()
         sessionStorage.setItem(RELOAD_KEY, '1')
         location.reload()
       }
@@ -775,7 +786,7 @@ function applyPrefs(patch: Partial<Prefs>): void {
     }
     if (preview.visible) void preview.show(active().previewEntry, true)
   }
-  persist()
+  flushPersist()
 }
 api.prefs.onApply((patch) => applyPrefs(sanitizePatch(patch)))
 
@@ -792,7 +803,10 @@ function labelTitleButtons(): void {
   ]
   for (const [el, label, id, key] of tips) {
     const b = document.getElementById(el)
-    if (b) b.title = withKey(label, keyLabel(id, key))
+    if (b) {
+      b.title = withKey(label, keyLabel(id, key))
+      b.setAttribute('aria-label', label)
+    }
   }
 }
 
@@ -898,7 +912,7 @@ function applyFeatures(): void {
   for (const k of FEATURE_KEYS) document.documentElement.classList.toggle('feat-off-' + k, !feature(k))
   if (!feature('syncNav') && settings.syncNav) {
     settings.syncNav = false
-    document.getElementById('btn-sync')!.classList.remove('on')
+    setPressed(document.getElementById('btn-sync')!, false)
   }
   if (!feature('compare') && compareOn()) setCompare(false)
   sidebar.renderLabels()
@@ -929,6 +943,7 @@ setFileHolder({ release: () => preview.releaseMedia(), resume: () => preview.res
 // 常駐's ×: what plays stops and lets go of its file (it played on out of sight, the file 使用中 for Explorer); the
 // player comes back when its item is shown again
 api.win.onHiding(() => {
+  flushPersist()
   quickLook?.close()
   preview.releaseMedia()
 })
@@ -1142,10 +1157,22 @@ commandBar = new CommandBar(document.getElementById('cmdbar')!, {
 })
 
 let storageFullWarned = false
+let persistTimer: ReturnType<typeof setTimeout> | null = null
+
+/** Debounced state save (300 ms): keeps publishPrefs instant while coalescing rapid tab/nav writes. */
 function persist(): void {
-  // not while starting: the panes have no tabs yet, and a save then (the recent folders checked, the pins read again)
-  // wrote two empty panes over the last session's — closed or shut down in those seconds, 前回のタブ was gone (R5).
-  // The start saves once it is up
+  if (!booted) return
+  publishPrefs()
+  if (persistTimer) clearTimeout(persistTimer)
+  persistTimer = setTimeout(flushPersist, 300)
+}
+
+/** Flush any pending state write synchronously (boot end, applyPrefs, hide/unload/close). */
+function flushPersist(): void {
+  if (persistTimer) {
+    clearTimeout(persistTimer)
+    persistTimer = null
+  }
   if (!booted) return
   const prefs = prefsSnapshot()
   const state = {
@@ -1199,6 +1226,9 @@ function persist(): void {
   publishPrefs(prefs)
   sendJumpList()
 }
+window.addEventListener('beforeunload', flushPersist)
+window.addEventListener('pagehide', flushPersist)
+window.addEventListener('exploreme:before-close', flushPersist)
 
 /** The taskbar button's jump list (E3): the pins and the recent folders, sent when they changed */
 let sentJump = ''
@@ -1268,7 +1298,7 @@ async function boot(): Promise<void> {
     settings.qaAsked = true
   } else settings.qaAsked = true
   settings.recent = saved?.recent ?? []
-  settings.tray = saved?.tray ?? []
+  setTray(saved?.tray ?? [])
   settings.syncNav = (saved?.syncNav ?? false) && feature('syncNav')
   settings.folderViews = saved?.folderViews ?? {}
   settings.folderSorts = saved?.folderSorts ?? {}
@@ -1336,7 +1366,8 @@ async function boot(): Promise<void> {
   api.app.setResident(settings.resident)
   void pruneRecent()
   void tray.validate()
-  systemDark = await api.win.systemDark()
+  const [dark, places, launch] = await Promise.all([api.win.systemDark(), api.fs.places(), api.app.launchPaths()])
+  systemDark = dark
   applyTheme()
   splitRatio = Math.min(0.8, Math.max(0.2, saved?.splitRatio ?? 0.5))
   sideWidth = Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, saved?.sideWidth ?? 216)))
@@ -1344,7 +1375,7 @@ async function boot(): Promise<void> {
   applyPreviewWidth()
   applySideWidth()
   applySplit()
-  const places = await api.fs.places()
+  sidebar.setPlaces(places)
   const home = places.find((p) => p.kind === 'home')?.path ?? 'C:\\'
   homePath = home
   setDownloadsFolder(places.find((p) => p.kind === 'downloads')?.path)
@@ -1357,7 +1388,6 @@ async function boot(): Promise<void> {
     ])
   // a folder handed in at the start (opened from Windows with Bipane as the file manager, the jump list): the left pane
   // starts on it — a home tab stayed beside it (and showed first). The rest, and a file, as when it is running
-  const launch = await api.app.launchPaths()
   let launchDir: string | null = null
   // (the recycle bin handed in — `Bipane.exe shell:RecycleBinFolder` — opens below, in place of the lone home tab)
   if (launch.length && !isPagePath(launch[0])) {
@@ -1408,11 +1438,9 @@ async function boot(): Promise<void> {
       valid = [...pinned, ...valid]
       activeTab += pinned.length
     }
-    panes[i].tabs = valid.map((t) => Object.assign(newTab(t.path, t.view ?? 'details'), t.pinned ? { pinned: true } : {}))
+    // Background tabs load lazily on first activation (`deferred: true`); switchTab triggers the active tab's initial load.
+    panes[i].tabs = valid.map((t) => Object.assign(newTab(t.path, t.view ?? 'details'), { deferred: true }, t.pinned ? { pinned: true } : {}))
     panes[i].switchTab(activeTab, null)
-    // the tab on show first: tabs on one server wait their turn there (two at a time), and it came after the others
-    const current = panes[i].tab
-    for (const t of [current, ...panes[i].tabs.filter((x) => x !== current)]) void panes[i].load(t, t !== current)
   }
   // (a folder handed in: the left pane, where it opened)
   activeIndex = launchDir ? 0 : saved?.activePane === 1 ? 1 : 0
@@ -1424,7 +1452,7 @@ async function boot(): Promise<void> {
   host.activate(panes[activeIndex])
   updateTitle()
   booted = true
-  persist() // (what was put off while starting: persist waits for this)
+  flushPersist() // (what was put off while starting: synchronous flush right after boot)
   // (a file handed in at the start: its folder replaces the lone home tab, as a folder does)
   for (const p of launch) await openExternalPath(p, true)
   while (launchLater?.length) await openExternalPath(launchLater.shift()!)
@@ -1585,8 +1613,20 @@ const sidebar = new Sidebar(sideEl, {
   overwriteWorkspace: (id) => {
     const w = findWorkspace(id)
     if (!w) return
+    const prevName = w.name
+    const prevSnap = {
+      panes: w.panes.map((x) => ({ active: x.active, tabs: [...x.tabs] })),
+      activePane: w.activePane,
+      single: w.single,
+      splitRatio: w.splitRatio
+    }
     saveWorkspace(w.name, snapshot(), w.id) // this one, whatever else is called the same
-    infoToast(t('ワークスペースを上書きしました: {name}', { name: w.name }))
+    undoToast(t('ワークスペースを上書きしました: {name}', { name: prevName }), () => {
+      const cur = findWorkspace(id)
+      const name = cur?.name ?? prevName
+      saveWorkspace(name, prevSnap, id)
+      infoToast(t('ワークスペースを元に戻しました: {name}', { name }))
+    })
   },
   showLabel: (c) => {
     const p = active()
@@ -1600,7 +1640,7 @@ const sidebar = new Sidebar(sideEl, {
       for (const p of panes) p.refreshHome()
     }
   }
-})
+}, { deferPlaces: true })
 // moved to a monitor of another scale (125 % → 100 %): the icons and thumbnails asked again at its size
 function watchScale(): void {
   matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener(
@@ -1661,9 +1701,8 @@ function restoreLayout(l: ReturnType<typeof layoutNow>): void {
     for (const tab of p.tabs) if (tab.search?.running) void api.search.cancel(tab.search.id)
     const tabs = l.panes[i]?.tabs.length ? l.panes[i].tabs : [{ path: HOME_PATH, view: 'details' as ViewMode }]
     p.saveScroll()
-    p.tabs = tabs.map((x) => Object.assign(newTab(x.path, x.view), 'pinned' in x && x.pinned ? { pinned: true } : {}))
+    p.tabs = tabs.map((x) => Object.assign(newTab(x.path, x.view), { deferred: true }, 'pinned' in x && x.pinned ? { pinned: true } : {}))
     p.switchTab(Math.min(Math.max(0, l.panes[i]?.active ?? 0), p.tabs.length - 1), null)
-    for (const tab of p.tabs) void p.load(tab, tab !== p.tab)
   }
   splitRatio = l.split
   applySplit()
@@ -1684,15 +1723,14 @@ function openWorkspace(id: string): void {
     p.saveScroll()
     // pinned tabs stay, first (a workspace is the other tabs): they were gone, and 元のタブに戻す did not pin them again
     const pinned = p.tabs.filter((x) => x.pinned)
-    const fresh = paths.filter((x) => !pinned.some((q) => isSamePath(q.path, x))).map((x) => newTab(x))
+    const fresh = paths.filter((x) => !pinned.some((q) => isSamePath(q.path, x))).map((x) => Object.assign(newTab(x), { deferred: true }))
     p.tabs = [...pinned, ...fresh]
-    if (!p.tabs.length) p.tabs = [newTab(HOME_PATH)]
+    if (!p.tabs.length) p.tabs = [Object.assign(newTab(HOME_PATH), { deferred: true })]
     // the tab that was current when it was saved, found by its folder (a pinned one too): its number counted the pinned
     // tabs that are saved with it, and they were added again on top — one tab off per pinned one (R5)
     const want = paths[Math.max(0, w.panes[i]?.active ?? 0)]
     const at = want ? p.tabs.findIndex((x) => isSamePath(x.path, want)) : -1
     p.switchTab(at >= 0 ? at : Math.min(pinned.length, p.tabs.length - 1), null)
-    for (const tab of fresh) void p.load(tab, tab !== p.tab)
   }
   splitRatio = w.splitRatio
   applySplit()
@@ -1771,12 +1809,28 @@ onRenamed((pairs) => host.pathsRenamed(pairs))
 splitter.addEventListener('mousedown', (e) => {
   e.preventDefault()
   const rect = panesEl.getBoundingClientRect()
-  const move = (ev: MouseEvent): void => {
-    splitRatio = Math.min(0.8, Math.max(0.2, (ev.clientX - rect.left) / rect.width))
+  let raf = 0
+  let lastX = e.clientX
+  const apply = (): void => {
+    splitRatio = Math.min(0.8, Math.max(0.2, (lastX - rect.left) / rect.width))
     applySplit()
     for (const p of panes) p.relayout()
   }
+  const move = (ev: MouseEvent): void => {
+    lastX = ev.clientX
+    if (!raf) {
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        apply()
+      })
+    }
+  }
   const upH = (): void => {
+    if (raf) {
+      cancelAnimationFrame(raf)
+      raf = 0
+      apply()
+    }
     window.removeEventListener('mousemove', move)
     window.removeEventListener('mouseup', upH)
     document.body.classList.remove('resizing')
@@ -1807,12 +1861,28 @@ sideEl.after(sideGrip)
 sideGrip.addEventListener('mousedown', (e) => {
   e.preventDefault()
   const left = sideEl.getBoundingClientRect().left
-  const move = (ev: MouseEvent): void => {
-    sideWidth = Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, ev.clientX - left)))
+  let raf = 0
+  let lastX = e.clientX
+  const apply = (): void => {
+    sideWidth = Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, lastX - left)))
     applySideWidth()
     for (const p of panes) p.relayout()
   }
+  const move = (ev: MouseEvent): void => {
+    lastX = ev.clientX
+    if (!raf) {
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        apply()
+      })
+    }
+  }
   const upH = (): void => {
+    if (raf) {
+      cancelAnimationFrame(raf)
+      raf = 0
+      apply()
+    }
     window.removeEventListener('mousemove', move)
     window.removeEventListener('mouseup', upH)
     document.body.classList.remove('resizing')
@@ -1849,12 +1919,28 @@ previewEl.before(pvGrip)
 pvGrip.addEventListener('mousedown', (e) => {
   e.preventDefault()
   const right = previewEl.getBoundingClientRect().right
-  const move = (ev: MouseEvent): void => {
-    previewWidth = Math.round(Math.min(PV_MAX, Math.max(PV_MIN, right - ev.clientX)))
+  let raf = 0
+  let lastX = e.clientX
+  const apply = (): void => {
+    previewWidth = Math.round(Math.min(PV_MAX, Math.max(PV_MIN, right - lastX)))
     applyPreviewWidth()
     for (const p of panes) p.relayout()
   }
+  const move = (ev: MouseEvent): void => {
+    lastX = ev.clientX
+    if (!raf) {
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        apply()
+      })
+    }
+  }
   const upH = (): void => {
+    if (raf) {
+      cancelAnimationFrame(raf)
+      raf = 0
+      apply()
+    }
     window.removeEventListener('mousemove', move)
     window.removeEventListener('mouseup', upH)
     document.body.classList.remove('resizing')
@@ -1870,7 +1956,6 @@ pvGrip.addEventListener('dblclick', () => {
   for (const p of panes) p.relayout()
   persist()
 })
-window.addEventListener('resize', () => applyPreviewWidth())
 
 // ---- global keys ----
 /** F1's list of keys: open (the keyboard on it) or closed (the keyboard back where it was). */
@@ -2126,6 +2211,7 @@ window.addEventListener('keydown', (e) => {
       else if (e.key === 'ArrowRight') p.forward()
       else if (e.key === 'ArrowUp') p.up()
       else void p.navigate(homePath)
+      p.focus()
     } else if (e.key === 'F5' && !e.shiftKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault()
       void p.refreshOrSearch()
@@ -2165,8 +2251,15 @@ window.addEventListener('keydown', (e) => {
   }
 })
 
+let resizeRaf = 0
 window.addEventListener('resize', () => {
-  for (const p of panes) p.relayout()
+  if (!resizeRaf) {
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0
+      applyPreviewWidth()
+      for (const p of panes) p.relayout()
+    })
+  }
   // a blurred picture scaled to the window is blurred for its size: made again once the size settles (started small
   // and maximized, it was blurred more than set)
   if (settings.bgImage && settings.bgBlur && (settings.bgFit === 'cover' || settings.bgFit === 'contain')) {

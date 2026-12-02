@@ -2,6 +2,8 @@
 // unblocked, hashed — apart from the list (pane.ts), which they need only for its selection and for reading itself
 // again after the operation. (Out of pane.ts in R5's tidying, 2026-10-21: nothing changed in what they do.)
 import type { Entry } from '@shared/types'
+import { isMtpPath } from '@shared/mtp'
+import { entriesFromBatch } from '@shared/rows'
 import { t } from '@shared/i18n'
 import { isPictureOrVideo, MEDIA_VIDEO_EXTS } from '@shared/formats'
 import { api } from './api'
@@ -24,6 +26,8 @@ export interface ToolPane {
   restatHits(tab: Tab, paths: string[]): Promise<void>
   /** inside an archive: `message` said, true */
   notInArchive(message: string): boolean
+  /** on a portable MTP device: `message` said, true */
+  notInMtp(message?: string): boolean
 }
 
 /**
@@ -51,7 +55,7 @@ function filesUnder(root: string, max: number): Promise<{ paths: string[]; trunc
       resolve({ paths, truncated })
     }
     const offBatch = api.search.onBatch((b) => {
-      if (b.id === id) for (const e of b.hits) if (!e.isDir) paths.push(e.path)
+      if (b.id === id) for (const e of entriesFromBatch(b)) if (!e.isDir) paths.push(e.path)
     })
     const offDone = api.search.onDone((d) => d.id === id && end(d.truncated))
     api.search.start({ id, root, query: '', maxResults: Math.max(1, max), includeHidden: settings.showHidden, mode: 'flat', useEverything: false }).catch(() => end(false))
@@ -61,7 +65,8 @@ function filesUnder(root: string, max: number): Promise<{ paths: string[]; trunc
 /** F4 (0.14): the selected pictures a quarter turn (a JPEG's orientation tag where it has one: nothing lost); Ctrl+Z
  *  turns them back */
 export async function rotateSelected(p: ToolPane, cw: boolean): Promise<void> {
-  if (p.readOnly()) return
+  if (p.readOnly() || p.notInMtp()) return
+  if (p.selectedEntries.some((e) => isMtpPath(e.path))) return void infoToast(t('ポータブル デバイス上ではこの操作は使えません'), 3500)
   const files = p.selectedEntries.filter((e) => !e.isDir)
   const pics = files.filter((e) => ROTATABLE.has(e.ext.toLowerCase()))
   if (!pics.length) return void infoToast(t('回転できる画像（JPEG・PNG・BMP・GIF・TIFF）を選んでください'), 3000)
@@ -98,7 +103,8 @@ export async function rotateSelected(p: ToolPane, cw: boolean): Promise<void> {
 /** F5 (0.14): ブロックの解除 — the internet's mark taken off the selected files (asked first: it is what makes Windows
  *  warn before a downloaded program runs) */
 export async function unblockSelected(p: ToolPane): Promise<void> {
-  if (p.readOnly()) return
+  if (p.readOnly() || p.notInMtp()) return
+  if (p.selectedEntries.some((e) => isMtpPath(e.path))) return void infoToast(t('ポータブル デバイス上ではこの操作は使えません'), 3500)
   const sel = p.selectedEntries
   const files = sel.filter((e) => !e.isDir).map((e) => e.path)
   // a folder: the files in it, all the way down (an extracted download is a folder of marked files — a folder did
@@ -137,7 +143,8 @@ export async function unblockSelected(p: ToolPane): Promise<void> {
 
 /** F4 (0.14): 画像を変換 — new JPEG / PNG copies, upright, smaller if asked, beside the originals */
 export async function convertSelected(p: ToolPane): Promise<void> {
-  if (p.readOnly()) return
+  if (p.readOnly() || p.notInMtp()) return
+  if (p.selectedEntries.some((e) => isMtpPath(e.path))) return void infoToast(t('ポータブル デバイス上ではこの操作は使えません'), 3500)
   const pics = p.selectedEntries.filter((e) => !e.isDir && e.cloud !== 1 && isPicture(e.ext))
   if (!pics.length) return void infoToast(t('変換する画像を選んでください'), 2500)
   const choice = await convertDialog(pics.length)
@@ -202,6 +209,10 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, attrs: R
  */
 export async function computeHash(p: ToolPane, e: Entry | null): Promise<void> {
   if (!e || e.isDir || p.notInArchive(t('書庫の中の項目のハッシュは計算できません。取り出してから計算してください'))) return
+  if (isMtpPath(e.path)) {
+    infoToast(t('ポータブル デバイス上ではハッシュを計算できません'), 3500)
+    return
+  }
   if (e.cloud === 1 && !(await confirm(t('クラウドにのみあるファイルです'), t('ハッシュを計算するにはダウンロードが必要です。続けますか？'), t('続ける')))) return
   const id = uid()
   const toast = new ProgressToast(t('SHA-256 を計算: {name}', { name: e.name }), () => void api.fs.cancel(id))

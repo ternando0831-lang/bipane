@@ -59,13 +59,13 @@ let cancelled = false
 let seq = 0
 const waiting = new Map<number, (items: DupeItem[] | null) => void>()
 
-/** stops the read under way (a cancel) */
-let stopRead: (() => void) | null = null
+/** stops all reads currently under way (a cancel) */
+const stopReads = new Set<() => void>()
 
 port.on('message', (m: DupeReply) => {
   if (m.type === 'cancel') {
     cancelled = true
-    stopRead?.()
+    for (const stop of [...stopReads]) stop()
     for (const resolve of waiting.values()) resolve(null)
     waiting.clear()
   } else if (m.type === 'listed') {
@@ -116,14 +116,20 @@ function hashOf(p: string, max: number): Promise<string | null> {
     let ok = false
     let settled = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    const stop = (): void => {
+      s.destroy()
+      clearTimeout(timer)
+      timer = setTimeout(() => finish(null), 2000)
+    }
     const finish = (v: string | null): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      stopRead = null
+      stopReads.delete(stop)
       if (v === null && !cancelled) unread++
       resolve(v)
     }
+    // Fresh stream + internal buffer per call so a stalled/aborted read never shares memory with another worker slot.
     const s = createReadStream(p, max === Infinity ? {} : { start: 0, end: max - 1 })
     const arm = (): void => {
       clearTimeout(timer)
@@ -133,10 +139,10 @@ function hashOf(p: string, max: number): Promise<string | null> {
         finish(null)
       }, job.stallMs)
     }
-    stopRead = () => {
-      s.destroy()
-      clearTimeout(timer)
-      timer = setTimeout(() => finish(null), 2000)
+    stopReads.add(stop)
+    if (cancelled) {
+      stop()
+      return
     }
     s.on('data', (chunk) => {
       h.update(chunk)
@@ -181,32 +187,32 @@ async function run(): Promise<DupeResult> {
     }
     progress({ phase: 'walk', done: files.length, total: 0 })
   }
-  // ---- sieves ----
+  // ---- sieves (4-way parallel hashing) ----
+  const HASH_CONCURRENCY = 4
+  const runPool = async (items: DupeItem[], max: number, phase: 'head' | 'full', target: Map<DupeItem, string>): Promise<void> => {
+    let idx = 0
+    const bytesTotal = items.reduce((s, e) => s + (max === Infinity ? e.size : Math.min(e.size, max)), 0)
+    let bytesDone = 0
+    const worker = async (): Promise<void> => {
+      while (!cancelled && idx < items.length) {
+        const e = items[idx++]
+        const h = await hashOf(e.path, max)
+        bytesDone += max === Infinity ? e.size : Math.min(e.size, max)
+        if (h) target.set(e, h)
+        progress({ phase, done: bytesDone, total: bytesTotal })
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(HASH_CONCURRENCY, items.length) }, worker))
+  }
   const bySize = groupsOf(files, (e) => String(e.size))
   const candidates = bySize.flat()
-  let bytesTotal = candidates.reduce((s, e) => s + Math.min(e.size, HEAD), 0)
-  let bytesDone = 0
   const heads = new Map<DupeItem, string>()
-  for (const e of candidates) {
-    if (cancelled) break
-    const h = await hashOf(e.path, HEAD)
-    bytesDone += Math.min(e.size, HEAD)
-    if (h) heads.set(e, h)
-    progress({ phase: 'head', done: bytesDone, total: bytesTotal })
-  }
+  await runPool(candidates, HEAD, 'head', heads)
   const byHead = bySize.flatMap((g) => groupsOf(g.filter((e) => heads.has(e)), (e) => heads.get(e)!))
   // a file of 64 KB or less was read whole already
   const needFull = byHead.flat().filter((e) => e.size > HEAD)
-  bytesTotal = needFull.reduce((s, e) => s + e.size, 0)
-  bytesDone = 0
   const fulls = new Map<DupeItem, string>()
-  for (const e of needFull) {
-    if (cancelled) break
-    const h = await hashOf(e.path, Infinity)
-    bytesDone += e.size
-    if (h) fulls.set(e, h)
-    progress({ phase: 'full', done: bytesDone, total: bytesTotal })
-  }
+  await runPool(needFull, Infinity, 'full', fulls)
   if (cancelled) return { groups: [], cancelled: true, scanned: files.length, cloudSkipped, truncated }
   const groups: DupeGroup[] = []
   for (const g of byHead) {

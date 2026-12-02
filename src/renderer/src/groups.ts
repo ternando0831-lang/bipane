@@ -22,27 +22,58 @@ interface Slot {
 const collator = new Intl.Collator(['ja', 'en'], { numeric: true, sensitivity: 'base' })
 
 /**
+ * Pre-computed Explorer date slotter for a fixed `now` timestamp: computes the 7 calendar boundaries and static
+ * labels once so grouping 100k entries allocates zero `Date` objects per recent entry.
+ */
+export function makeDateSlotter(now: number): (ms: number) => Slot {
+  const today = new Date(now)
+  const y0 = today.getFullYear()
+  const m0 = today.getMonth()
+  const day0 = today.getDate()
+  const dow = today.getDay()
+  const d0 = new Date(y0, m0, day0).getTime()
+  const d1 = new Date(y0, m0, day0 - 1).getTime()
+  const dWeek = new Date(y0, m0, day0 - dow).getTime()
+  const dLastWeek = new Date(y0, m0, day0 - dow - 7).getTime()
+  const monthStart = new Date(y0, m0, 1).getTime()
+  const lastMonthStart = new Date(y0, m0 - 1, 1).getTime()
+  const yearStart = new Date(y0, 0, 1).getTime()
+
+  const sNone: Slot = { rank: 1e9, label: t('日付なし') }
+  const sToday: Slot = { rank: 0, label: t('今日') }
+  const sYesterday: Slot = { rank: 1, label: t('昨日') }
+  const sWeek: Slot = { rank: 2, label: t('今週の前半') }
+  const sLastWeek: Slot = { rank: 3, label: t('先週') }
+  const sMonth: Slot = { rank: 4, label: t('今月の前半') }
+  const sLastMonth: Slot = { rank: 5, label: t('先月') }
+  const sYear: Slot = { rank: 6, label: t('今年の前半') }
+  const byYear = new Map<number, Slot>()
+
+  return (ms: number): Slot => {
+    if (!ms || ms <= 0) return sNone
+    if (ms >= d0) return sToday // (a date in the future too)
+    if (ms >= d1) return sYesterday
+    if (ms >= dWeek) return sWeek
+    if (ms >= dLastWeek) return sLastWeek
+    if (ms >= monthStart) return sMonth
+    if (ms >= lastMonthStart) return sLastMonth
+    if (ms >= yearStart) return sYear
+    const y = new Date(ms).getFullYear()
+    let slot = byYear.get(y)
+    if (!slot) {
+      slot = { rank: 100 + (y0 - y), label: t('{y} 年', { y }) }
+      byYear.set(y, slot)
+    }
+    return slot
+  }
+}
+
+/**
  * Explorer's date groups, from the start of today (local time); the week starts on Sunday, as Japanese Windows'.
  * Days are counted on the calendar: 24-hour steps put every boundary an hour off after the clocks change.
  */
 export function dateSlot(ms: number, now: number): Slot {
-  if (!ms || ms <= 0) return { rank: 1e9, label: t('日付なし') }
-  const today = new Date(now)
-  const day = (offset: number): number => new Date(today.getFullYear(), today.getMonth(), today.getDate() + offset).getTime()
-  const d0 = day(0)
-  if (ms >= d0) return { rank: 0, label: t('今日') } // (a date in the future too)
-  if (ms >= day(-1)) return { rank: 1, label: t('昨日') }
-  const dow = today.getDay()
-  if (ms >= day(-dow)) return { rank: 2, label: t('今週の前半') }
-  if (ms >= day(-dow - 7)) return { rank: 3, label: t('先週') }
-  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1).getTime()
-  if (ms >= monthStart) return { rank: 4, label: t('今月の前半') }
-  const lastMonthStart = new Date(today.getFullYear(), today.getMonth() - 1, 1).getTime()
-  if (ms >= lastMonthStart) return { rank: 5, label: t('先月') }
-  const yearStart = new Date(today.getFullYear(), 0, 1).getTime()
-  if (ms >= yearStart) return { rank: 6, label: t('今年の前半') }
-  const y = new Date(ms).getFullYear()
-  return { rank: 100 + (today.getFullYear() - y), label: t('{y} 年', { y }) }
+  return makeDateSlotter(now)(ms)
 }
 
 /** Explorer's size groups. */
@@ -71,14 +102,20 @@ const KANA_ROWS: Array<[string, string]> = [
   ['ら', 'らりるれろ'],
   ['わ', 'ゎわゐゑをん']
 ]
+const KANA_MAP = new Map<number, string>()
+for (const [row, members] of KANA_ROWS) {
+  for (let i = 0; i < members.length; i++) KANA_MAP.set(members.charCodeAt(i), row)
+}
+
+const SLOT_DIGITS: Slot = { rank: 0, label: '0 - 9' }
+const ASCII_LETTERS: Slot[] = Array.from({ length: 26 }, (_, i) => ({ rank: 1, label: String.fromCharCode(65 + i) }))
 
 /** The row (あ, か, さ…) of a kana: hiragana or katakana, full or half width, voiced or small; null for anything else. */
 function kanaRow(c: string): string | null {
   // NFKC: half-width katakana → full width; NFD: が → か + the voicing mark
   let code = c.normalize('NFKC').normalize('NFD').charCodeAt(0)
   if (code >= 0x30a1 && code <= 0x30f6) code -= 0x60 // katakana → hiragana
-  const h = String.fromCharCode(code)
-  return KANA_ROWS.find(([, members]) => members.includes(h))?.[0] ?? null
+  return KANA_MAP.get(code) ?? null
 }
 
 /**
@@ -86,34 +123,43 @@ function kanaRow(c: string): string | null {
  * are one group, が goes with か), kanji together (their reading is not known here), anything else together.
  */
 export function nameSlot(e: Entry): Slot {
-  const c = ([...e.name][0] ?? '').normalize('NFKC')
-  if (/^\d/.test(c)) return { rank: 0, label: '0 - 9' }
-  if (/^[a-z]/i.test(c)) return { rank: 1, label: c[0].toUpperCase() }
+  const cp = e.name.codePointAt(0)
+  if (cp === undefined) return { rank: 4, label: t('その他の文字') }
+  // ASCII fast path avoids NFKC/NFD allocations for the vast majority of filenames
+  if (cp >= 0x30 && cp <= 0x39) return SLOT_DIGITS
+  if (cp >= 0x41 && cp <= 0x5a) return ASCII_LETTERS[cp - 0x41]
+  if (cp >= 0x61 && cp <= 0x7a) return ASCII_LETTERS[cp - 0x61]
+  const c = String.fromCodePoint(cp).normalize('NFKC')
+  const n0 = c.charCodeAt(0)
+  if (n0 >= 0x30 && n0 <= 0x39) return SLOT_DIGITS
+  if (n0 >= 0x41 && n0 <= 0x5a) return ASCII_LETTERS[n0 - 0x41]
+  if (n0 >= 0x61 && n0 <= 0x7a) return ASCII_LETTERS[n0 - 0x61]
   const row = kanaRow(c)
   if (row) return { rank: 2, label: row }
   if (/^\p{Script=Han}/u.test(c)) return { rank: 3, label: t('漢字') }
   return { rank: 4, label: t('その他の文字') } // (not 「その他」: that one is the command bar's …, "More")
 }
 
-function slotOf(e: Entry, by: GroupBy, now: number): Slot {
-  switch (by) {
-    case 'name':
-      return nameSlot(e)
-    case 'size':
-      return sizeSlot(e)
-    case 'ext':
-      return { rank: e.isDir ? -1 : 0, label: typeLabel(e) }
-    case 'mtime':
-      return dateSlot(e.mtime, now)
-    case 'taken':
-      // not known yet (still being read) waits with the ones that have none
-      return e.isDir || !e.taken ? { rank: 1e9, label: t('撮影日時なし') } : dateSlot(e.taken, now)
-  }
-}
-
 /** `sorted` put in group order (stable: the sort stays within each group), and the groups. */
 export function groupEntries(sorted: Entry[], by: GroupBy, now = Date.now()): { list: Entry[]; groups: Group[] } {
-  const keyed = sorted.map((e, i) => ({ e, i, s: slotOf(e, by, now) }))
+  const dateOf = by === 'mtime' || by === 'taken' ? makeDateSlotter(now) : null
+  const noTaken: Slot = by === 'taken' ? { rank: 1e9, label: t('撮影日時なし') } : SLOT_DIGITS
+  const slotOf = (e: Entry): Slot => {
+    switch (by) {
+      case 'name':
+        return nameSlot(e)
+      case 'size':
+        return sizeSlot(e)
+      case 'ext':
+        return { rank: e.isDir ? -1 : 0, label: typeLabel(e) }
+      case 'mtime':
+        return dateOf!(e.mtime)
+      case 'taken':
+        // not known yet (still being read) waits with the ones that have none
+        return e.isDir || !e.taken ? noTaken : dateOf!(e.taken)
+    }
+  }
+  const keyed = sorted.map((e, i) => ({ e, i, s: slotOf(e) }))
   // labels the collator calls equal but that differ (two type names that differ only in width or case) still keep
   // their groups whole: falling back to the list order there interleaved them and split each group into several
   const byCode = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)

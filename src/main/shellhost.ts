@@ -222,27 +222,36 @@ function start(): Promise<boolean> {
 }
 
 let quitting = false
-let waitedForHelper = false
-app.on('will-quit', (e) => {
+
+/** Whether the shell helper process is still alive and worth draining briefly on quit. */
+export function needsHelperShutdown(): boolean {
+  const c = child
+  return !!c && c.exitCode === null && c.signalCode === null
+}
+
+/**
+ * Mark quitting (suppressing exit crash accounting), close stdin so the helper exits cleanly, and wait briefly
+ * (up to `timeoutMs`, default 300 ms) so it releases its exe lock (auto-update) while still letting user-opened
+ * property sheets outlive the app past the timeout.
+ */
+export function shutdownHelper(timeoutMs = 300): Promise<void> {
   quitting = true
   const c = child
   c?.stdin?.end()
-  // Wait briefly (up to 300 ms) for the helper to exit before main exits, so it releases its exe lock (auto-update)
-  // and any inherited handles cleanly, while still letting user-opened property sheets outlive the app past 300 ms.
-  if (waitedForHelper || !c || c.exitCode !== null || c.signalCode !== null) return
-  waitedForHelper = true
-  e.preventDefault()
-  let done = false
-  const finish = (): void => {
-    if (done) return
-    done = true
-    clearTimeout(tm)
-    c.off('exit', finish)
-    app.quit()
-  }
-  const tm = setTimeout(finish, 300)
-  c.once('exit', finish)
-})
+  if (!c || c.exitCode !== null || c.signalCode !== null || timeoutMs <= 0) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    let done = false
+    const finish = (): void => {
+      if (done) return
+      done = true
+      clearTimeout(tm)
+      c.off('exit', finish)
+      resolve()
+    }
+    const tm = setTimeout(finish, timeoutMs)
+    c.once('exit', finish)
+  })
+}
 
 /** The app window's handle (decimal), passed as the owner of dialogs the helper shows so they come up in front. */
 let owner = '0'

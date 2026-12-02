@@ -299,6 +299,8 @@ export interface OpProgress {
   verified?: number
   /** …read through Windows' cache (the helper was not running): what the disk holds was not read itself */
   verifyCached?: boolean
+  /** コピーの検証 was requested, but skipped because a portable device (MTP/WPD) cannot be read back unbuffered */
+  verifySkipped?: boolean
   /** extracting: the archive has password-protected items and no password is kept for it — nothing was written */
   needPassword?: string
   /** extracting: files a Mac left (__MACOSX, .DS_Store, ._name) that were left out */
@@ -336,6 +338,8 @@ export interface EverythingStatus {
 export interface SearchBatch {
   id: string
   hits: Entry[]
+  /** Raw helper rows grouped by parent folder prefix (decoded in renderer via entriesFromBatch) */
+  groups?: Array<{ prefix: string; rows: ListingRow[] }>
   /** Windows' type names for extensions first seen in this batch */
   types?: Record<string, string>
 }

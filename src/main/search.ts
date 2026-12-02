@@ -1,9 +1,11 @@
 import { promises as fs } from 'node:fs'
 import { WebContents } from 'electron'
-import type { Entry, EverythingStatus, SearchRequest } from '@shared/types'
+import type { Entry, EverythingStatus, ListingRow, SearchRequest } from '@shared/types'
 import { nameMatcher } from '@shared/textmatch'
 import { isMtpPath } from '@shared/mtp'
-import { describeError, entryFromRow, listDir, typeNamesFor } from './listing'
+import { A_DIRECTORY, A_HIDDEN, A_SYSTEM, TAG_MOUNT_POINT, TAG_SYMLINK, typeKey } from '@shared/rows'
+import { describeError, entryFromRow, listRaw, typeNamesFor, typeNamesForExts } from './listing'
+import { joinPrefix } from './rows'
 import { listMtpDir } from './mtpfs'
 import * as host from './shellhost'
 import { listDeadline, netCall } from './netguard'
@@ -152,62 +154,129 @@ async function fromIndex(req: SearchRequest, wc: WebContents, state: { cancelled
 async function walk(req: SearchRequest, wc: WebContents, state: { cancelled: boolean }): Promise<void> {
   const flat = req.mode === 'flat'
   const match = flat ? (): boolean => true : makeMatcher(req)
-  let batch: Entry[] = []
+  let batchHits: Entry[] = []
+  let batchGroups: Array<{ prefix: string; rows: ListingRow[] }> = []
+  let batchCount = 0
   let scanned = 0
   let found = 0
   let truncated = false
   let lastFlush = Date.now()
+  const seenExts = new Set<string>()
+  let pendingExts = new Set<string>()
+  let flushChain = Promise.resolve()
 
-  let types: Record<string, string> = {}
-  const flush = (): void => {
-    if (batch.length && !wc.isDestroyed()) wc.send('search:batch', { id: req.id, hits: batch, types })
-    batch = []
-    types = {}
+  const queueFlush = (force = false): void => {
+    if (!batchCount) return
+    if (!force && batchCount < 200 && Date.now() - lastFlush <= 150) return
+    const hits = batchHits
+    const groups = batchGroups
+    const exts = pendingExts
+    batchHits = []
+    batchGroups = []
+    batchCount = 0
+    pendingExts = new Set<string>()
     lastFlush = Date.now()
+    flushChain = flushChain.then(async () => {
+      if (state.cancelled || wc.isDestroyed()) return
+      const types = exts.size ? await typeNamesForExts(exts).catch((): Record<string, string> => ({})) : {}
+      if (state.cancelled || wc.isDestroyed()) return
+      wc.send('search:batch', { id: req.id, hits, ...(groups.length ? { groups } : {}), types })
+    })
   }
 
   // breadth-first so shallow hits arrive first (index pointer: shift() on a huge array is O(n))
   const queue: string[] = [req.root]
   let head = 0
+  let busy = 0
   let dirsDone = 0
-  try {
-    while (head < queue.length && !state.cancelled && !truncated) {
+  const concurrency = isMtpPath(req.root) ? 1 : 4
+
+  const worker = async (): Promise<void> => {
+    while (!state.cancelled && !truncated) {
+      if (head >= queue.length) {
+        if (busy === 0) return
+        await new Promise((r) => setTimeout(r, 5))
+        continue
+      }
       const dir = queue[head++]
       if (head > 4096) {
         queue.splice(0, head)
         head = 0
       }
-      // the same listing the panes use: real hidden / system attributes (a dot name is not hidden, AppData is),
-      // sizes and dates in one pass, and Windows' type names for the 種類 column
-      // (on a server through netCall: one that stops answering half-way is left alone at once — each folder still to go
-      // waited its own 60 seconds, and the search went on for half an hour: R5)
-      const res = isMtpPath(dir)
-        ? await listMtpDir(dir).catch(() => null)
-        : await netCall(dir, () => listDir(dir), listDeadline(), (r) => (r.error && !r.denied ? r.errorCode || true : false)).catch(() => null)
-      if (!res || res.error) continue
-      if (res.types) Object.assign(types, res.types)
-      for (const e of res.entries) {
-        if (state.cancelled || truncated) break
-        scanned++
-        // フラット表示 lists the files; a search matches folders too
-        if ((!flat || !e.isDir) && !e.system && (req.includeHidden || !e.hidden) && match(e.name)) {
-          batch.push(e)
-          found++
-          if (found >= req.maxResults) truncated = true
+      busy++
+      try {
+        // Lightweight raw listing (no typeNamesFor per folder, no intermediate Entry objects when helper is up);
+        // on a server through netCall: one that stops answering half-way is left alone at once (R5).
+        const res = isMtpPath(dir)
+          ? await listMtpDir(dir).catch(() => null)
+          : await netCall(dir, () => listRaw(dir), listDeadline(), (r) => (r.error && !r.denied ? r.errorCode || true : false)).catch(() => null)
+        if (!res || res.error) continue
+        if (res.rows) {
+          const prefix = res.prefix ?? joinPrefix(dir)
+          const matchedRows: ListingRow[] = []
+          for (const r of res.rows) {
+            if (state.cancelled || truncated) break
+            scanned++
+            const [name, attr, , , , tag] = r
+            const isDir = (attr & A_DIRECTORY) !== 0
+            const hidden = (attr & A_HIDDEN) !== 0
+            const system = hidden && (attr & A_SYSTEM) !== 0
+            const isLink = tag === TAG_MOUNT_POINT || tag === TAG_SYMLINK
+            if ((!flat || !isDir) && !system && (req.includeHidden || !hidden) && match(name)) {
+              matchedRows.push(r)
+              const tk = typeKey(isDir, name)
+              if (!seenExts.has(tk)) {
+                seenExts.add(tk)
+                pendingExts.add(tk)
+              }
+              found++
+              if (found >= req.maxResults) truncated = true
+            }
+            if (isDir && !isLink && !system && !SKIP_DIRS.has(name.toLowerCase()) && (req.includeHidden || !hidden)) {
+              queue.push(prefix + name)
+            }
+          }
+          if (matchedRows.length) {
+            batchGroups.push({ prefix, rows: matchedRows })
+            batchCount += matchedRows.length
+            queueFlush()
+          }
+        } else {
+          for (const e of res.entries) {
+            if (state.cancelled || truncated) break
+            scanned++
+            if ((!flat || !e.isDir) && !e.system && (req.includeHidden || !e.hidden) && match(e.name)) {
+              batchHits.push(e)
+              batchCount++
+              const tk = typeKey(e.isDir, e.name)
+              if (!seenExts.has(tk)) {
+                seenExts.add(tk)
+                pendingExts.add(tk)
+              }
+              found++
+              if (found >= req.maxResults) truncated = true
+            }
+            if (e.isDir && !e.isLink && !e.system && !SKIP_DIRS.has(e.name.toLowerCase()) && (req.includeHidden || !e.hidden)) {
+              queue.push(e.path)
+            }
+            queueFlush()
+          }
         }
-        // never into protected OS folders, and into hidden ones only while hidden items are shown
-        if (e.isDir && !e.isLink && !e.system && !SKIP_DIRS.has(e.name.toLowerCase()) && (req.includeHidden || !e.hidden)) {
-          queue.push(e.path)
-        }
-        if (batch.length >= 200 || Date.now() - lastFlush > 150) flush()
+        if (++dirsDone % 50 === 0) await new Promise((r) => setImmediate(r))
+      } finally {
+        busy--
       }
-      // let IPC / other handlers breathe now and then
-      if (++dirsDone % 50 === 0) await new Promise((r) => setImmediate(r))
     }
-    flush()
+  }
+
+  try {
+    await Promise.all(Array.from({ length: concurrency }, worker))
+    queueFlush(true)
+    await flushChain
     if (!wc.isDestroyed()) wc.send('search:done', { id: req.id, scanned, truncated })
   } catch (err) {
-    flush()
+    queueFlush(true)
+    await flushChain
     if (!wc.isDestroyed()) wc.send('search:done', { id: req.id, scanned, truncated, error: describeError(err) })
   }
 }

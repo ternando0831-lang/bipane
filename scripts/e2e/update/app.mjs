@@ -158,7 +158,9 @@ if (!process.argv.includes('--no-pack')) {
   console.log('building and packing this working tree as BipaneTest …')
   execFileSync(process.execPath, [path.join(REPO, 'node_modules', 'electron-vite', 'bin', 'electron-vite.js'), 'build'], { cwd: REPO, stdio: 'ignore' })
   rmSync(path.join(ROOT, 'pack'), { recursive: true, force: true })
-  builder(['--win', 'dir', '--publish', 'never', ...TEST_APP, `-c.directories.output=${path.join(ROOT, 'pack')}`], path.join(ROOT, 'build-pack.log'))
+  builder(['--win', 'dir', '--publish', 'never', ...TEST_APP, `-c.directories.output=${path.join(ROOT, 'pack')}`], path.join(ROOT, 'build-pack.log'), {
+    BIPANE_ALLOW_INSPECT: '1'
+  })
 }
 if (!existsSync(path.join(PACK, 'BipaneTest.exe')) || !existsSync(V2)) {
   console.error('missing the pack or the installers: run build.mjs (and this without --no-pack) first')

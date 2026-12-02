@@ -1,0 +1,63 @@
+// English for reliability, MTP guards, archive limits, accessibility, and UX improvements.
+import type { Phrase } from '../../i18n'
+import { plural } from '../../plural'
+
+export const v020: Record<string, Phrase> = {
+  // ---- MTP / portable device guards & verification ----
+  'ポータブル デバイスではフォルダーのサイズを計算できません': "Can't calculate folder sizes on a portable device",
+  'ポータブル デバイス上では新しいファイルを直接作成できません': "Can't create a new file directly on a portable device",
+  'ポータブル デバイス上ではハッシュを計算できません': "Can't calculate hashes on a portable device",
+  'ポータブル デバイス上ではこの操作は使えません': 'This action is not available on a portable device',
+  'ポータブル デバイスではターミナルを開けません': "Can't open a terminal on a portable device",
+  'ポータブル デバイスでは Windows のメニューを表示できません': "Can't show the Windows menu on a portable device",
+  'ポータブル デバイス上では書庫を作成できません': "Can't create archives on a portable device",
+  'ポータブル デバイス上では書庫を展開できません': "Can't extract archives on a portable device",
+  'ポータブル デバイス上では使えません': 'Not available on a portable device',
+  'ポータブル デバイスのルート直下では使えません': 'Not available at the root of a portable device',
+  'ポータブル デバイスのルート直下ではこの操作は使えません。ストレージを開いてから操作してください':
+    'This action is not available at the device root. Open a storage folder first',
+  'ポータブル デバイスのパスはコピーできません': "Can't copy paths from a portable device",
+  'ポータブル デバイスでは容量の内訳は使えません': 'Storage breakdown is not available on a portable device',
+  'デバイスから取り出しています…': 'Fetching from device…',
+  'ポータブル デバイスのファイルは、読み取り専用の一時的なコピーで開いています。変更するときは、PC にコピーしてから開いてください':
+    'Files from a portable device open as a read-only temporary copy. Copy to your PC first to edit',
+  'ポータブル デバイスのストレージ自体は名前を変更できません': "Can't rename a portable device storage root",
+  'ポータブル デバイスのストレージ自体は削除できません': "Can't delete a portable device storage root",
+  '反対側はデバイスのルートです': 'The other pane is at the device root',
+  '反対側のペインでストレージを開いてから実行してください。': 'Open a storage folder in the other pane first.',
+  'ポータブル デバイス上ではクリップボードの画像・テキストをファイルとして貼り付けできません':
+    "Can't paste clipboard images or text as files on a portable device",
+  'ポータブル デバイスのストレージ自体は切り取りできません': "Can't cut a portable device storage root",
+  'ポータブル デバイス上では圧縮できません': "Can't compress files on a portable device",
+  'ポータブル デバイスへは直接展開できません。先に PC へ展開してからコピーしてください':
+    "Can't extract directly to a portable device. Extract to your PC first, then copy",
+  '完了（ポータブル デバイスのため検証を省略）': 'Done (verification skipped for portable device)',
+  '{name} を移動しました（ポータブル デバイスのため検証を省略）': 'Moved {name} (verification skipped for portable device)',
+  '{n} 個の項目を移動しました（ポータブル デバイスのため検証を省略）': (v) =>
+    `Moved ${plural(v['n'] ?? '', 'item')} (verification skipped for portable device)`,
+  '{name} をコピーしました（ポータブル デバイスのため検証を省略）': 'Copied {name} (verification skipped for portable device)',
+  '{n} 個の項目をコピーしました（ポータブル デバイスのため検証を省略）': (v) =>
+    `Copied ${plural(v['n'] ?? '', 'item')} (verification skipped for portable device)`,
+
+  // ---- archive limits, unlock & status ----
+  '項目が多すぎるため（{n} 件超）、フォルダーとしては開けません。展開してから開いてください':
+    'Too many items (over {n}) to browse as a folder. Extract the archive first',
+  'パスワードが必要な書庫を開いているときに使えます': 'Available when viewing a password-protected archive',
+  '書庫のパスワードを入力…': 'Enter archive password…',
+  '読み取り専用（書庫）': 'Read-only (archive)',
+
+  // ---- destination picker, compare confirmation, workspaces, tray ----
+  '入力したパスへ: {path}': 'Go to typed path: {path}',
+  '上書きしたファイルをごみ箱に移す設定がオフのため、上書きされる古いファイルは戻せません。続けますか？':
+    '"Move replaced files to Recycle Bin" is off, so older files overwritten cannot be restored. Continue?',
+  'ワークスペースを元に戻しました: {name}': 'Restored workspace: {name}',
+  '開き直せる前回のタブはありません': 'No previous session tabs to reopen',
+  '前回のタブを開き直す': 'Reopen previous session tabs',
+  '仮置き中の項目が見つかりませんでした': 'No existing items found in the staging tray',
+
+  // ---- search stop & settings a11y ----
+  '（中止）': ' (stopped)',
+  '今見つかっている結果を残して検索を中止します（Esc）': 'Stop searching and keep the results found so far (Esc)',
+  '検索を中止': 'Stop search',
+  'フィードバックの内容': 'Feedback details'
+}

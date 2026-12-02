@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { createReadStream, promises as fs } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 import type { MediaProps, NewFileType, PurgeResult, RestoreResult, TrashItem } from '@shared/types'
+import { isMtpPath } from '@shared/mtp'
 import { t } from '@shared/i18n'
 import * as host from './shellhost'
 import { registerJob } from './fsops'
@@ -113,6 +114,7 @@ export async function newFileTypes(): Promise<NewFileType[]> {
 
 /** A new file of that kind (Windows' template for it) at `p`, which must not exist yet. */
 export async function createFromTemplate(ext: string, p: string): Promise<void> {
+  if (isMtpPath(p)) throw new Error(t('ポータブル デバイス上では新しいファイルを直接作成できません'))
   if (typeof ext !== 'string' || !/^\.[^\\/:*?"<>|]{1,40}$/.test(ext)) throw new Error(t('対応していない形式です'))
   if (host.available()) {
     try {
@@ -154,6 +156,7 @@ export async function photoDatesCancel(keys: string[]): Promise<void> {
 
 /** SHA-256 of a file, hex. `fs.cancel(id)` stops it (rejects). */
 export async function hashFile(req: { id: string; path: string }): Promise<string> {
+  if (isMtpPath(req.path)) throw new Error(t('ポータブル デバイス上ではハッシュを計算できません'))
   const h = createHash('sha256')
   const rs = createReadStream(req.path, { highWaterMark: 1024 * 1024 })
   const off = registerJob(req.id, () => rs.destroy(new Error(t('中止しました'))))

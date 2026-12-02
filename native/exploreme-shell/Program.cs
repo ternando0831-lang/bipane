@@ -125,7 +125,21 @@ namespace ShellHost {
     public static MenuHost MenuWindow;
 
     public static void Reply(long id, string resultJson) {
-      Write("{\"id\":" + id + ",\"ok\":true,\"r\":" + (resultJson ?? "null") + "}");
+      // Write framing and payload directly to avoid allocating a second LOH string for 100k-item directory replies
+      lock (outLock) {
+        if (outBroken) return;
+        try {
+          stdout.Write("{\"id\":");
+          stdout.Write(id);
+          stdout.Write(",\"ok\":true,\"r\":");
+          stdout.Write(resultJson ?? "null");
+          stdout.Write("}\n");
+          stdout.Flush();
+        } catch (Exception e) {
+          outBroken = true;
+          Log("stdout closed: " + e.Message);
+        }
+      }
     }
     public static void Fail(long id, Exception e) {
       var he = e as HostError;
@@ -174,7 +188,7 @@ namespace ShellHost {
       // never pop "insert a disk" / critical-error boxes for empty card readers or dead network drives
       Win.SetErrorMode(0x0001 | 0x8000); // SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX
       try { Win.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { try { Win.SetProcessDPIAware(); } catch { } } // per-monitor v2
-      stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
+      stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false), 65536);
       stdout.AutoFlush = false;
       AppDomain.CurrentDomain.UnhandledException += (s, e) => { Log("fatal: " + e.ExceptionObject); Environment.Exit(3); };
 

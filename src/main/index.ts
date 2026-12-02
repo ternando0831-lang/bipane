@@ -32,6 +32,7 @@ import {
   listDir,
   listDirForPage,
   listDrives,
+  listRaw,
   listSubdirs,
   peekDir,
   quickPlaces,
@@ -39,6 +40,7 @@ import {
   typeNamesForExts,
   describeError
 } from './listing'
+import { A_DIRECTORY, A_HIDDEN, A_SYSTEM } from '@shared/rows'
 import {
   cancelOp,
   cancelWritingJobs,
@@ -67,9 +69,11 @@ import {
   archiveSources,
   archiveStat,
   archiveSubdirs,
+  cancelArchiveReads,
   clipFolder,
   dropAllTrees,
   dropTrees,
+  hasActiveArchiveReads,
   listArchive,
   stageArchiveItems,
   sweepTemp,
@@ -712,13 +716,15 @@ function wrap<T extends unknown[], R>(fn: (...args: T) => Promise<R> | R) {
 
 /** A folder's listing — or, when the path is not a folder, the folder inside an archive it names (書庫をフォルダーのように:
  *  only a failed listing looks for one, so ordinary folders pay nothing). A folder on a server goes through netguard:
- *  one that does not answer gets its "no answer" in time, not after a minute. `forPage`: the helper's rows as they
- *  are, for the page to make into entries (listDirForPage); else entries. */
-async function listAny(p: string, forPage = false): Promise<DirListing> {
-  if (isMtpPath(p)) return forPage ? listMtpDirForPage(p) : listMtpDir(p)
+ *  one that does not answer gets its "no answer" in time, not after a minute. `mode`: `'page'` sends rows + type names
+ *  for the renderer; `'raw'` skips `typeNamesFor` and `Entry` allocation when the helper is up; `'entries'` returns full
+ *  entries. */
+async function listAny(p: string, mode: 'entries' | 'page' | 'raw' = 'entries'): Promise<DirListing> {
+  if (isMtpPath(p)) return mode === 'page' ? listMtpDirForPage(p) : listMtpDir(p)
   let r: DirListing
   try {
-    r = await netCall(p, () => (forPage ? listDirForPage(p) : listDir(p)), listDeadline(), (x) => (x.error && !x.denied ? x.errorCode || true : false))
+    const fn = mode === 'page' ? listDirForPage : mode === 'raw' ? listRaw : listDir
+    r = await netCall(p, () => fn(p), listDeadline(), (x) => (x.error && !x.denied ? x.errorCode || true : false))
   } catch (err) {
     if (err instanceof NetDownError) return { path: p, entries: [], error: err.message }
     throw err
@@ -738,7 +744,7 @@ function registerIpc(): void {
     if (name === 'drivesChanged') scheduleDrivesChanged(true)
   })
   // ---- fs ----
-  ipc.handle('fs:list', wrap((p: string) => listAny(p, true)))
+  ipc.handle('fs:list', wrap((p: string) => listAny(p, 'page')))
   ipc.handle(
     'fs:peek',
     wrap(async (p: string, max: number, showHidden: boolean): Promise<FolderPeek> => {
@@ -804,17 +810,34 @@ function registerIpc(): void {
       }
     })
   )
+  let listNamesCache: { key: string; at: number; items: Array<{ name: string; isDir: boolean; hidden: boolean }> } | null = null
   ipc.handle(
     'fs:listNames',
     wrap(async (dir: string) => {
+      const key = typeof dir === 'string' ? dir.toLowerCase() : ''
+      if (listNamesCache && listNamesCache.key === key && Date.now() - listNamesCache.at < 2000) return listNamesCache.items
       // the same listing as the panes (the helper's attributes): hidden follows the hidden attribute, and
       // protected OS files never show, as in the list
-      const r = await listAny(dir)
+      const r = await listAny(dir, 'raw')
       if (r.error) throw new Error(r.error)
-      return r.entries
-        .filter((e) => !e.system)
-        .slice(0, 3000)
-        .map((e) => ({ name: e.name, isDir: e.isDir, hidden: e.hidden }))
+      const items: Array<{ name: string; isDir: boolean; hidden: boolean }> = []
+      if (r.rows) {
+        for (const row of r.rows) {
+          const attr = row[1]
+          const hidden = (attr & A_HIDDEN) !== 0
+          if (hidden && (attr & A_SYSTEM) !== 0) continue
+          items.push({ name: row[0], isDir: (attr & A_DIRECTORY) !== 0, hidden })
+          if (items.length >= 3000) break
+        }
+      } else {
+        for (const e of r.entries) {
+          if (e.system) continue
+          items.push({ name: e.name, isDir: e.isDir, hidden: e.hidden })
+          if (items.length >= 3000) break
+        }
+      }
+      listNamesCache = { key, at: Date.now(), items }
+      return items
     })
   )
   ipc.handle(
@@ -1013,7 +1036,9 @@ function registerIpc(): void {
   ipc.handle(
     'fs:unblock',
     wrap(async (paths: unknown) => {
-      const list = (Array.isArray(paths) ? paths : []).filter((p): p is string => isWinPath(p)).slice(0, 20_000)
+      const raw = Array.isArray(paths) ? paths : []
+      if (raw.some((p) => typeof p === 'string' && isMtpPath(p))) throw new Error(t('ポータブル デバイス上ではこの操作は使えません'))
+      const list = raw.filter((p): p is string => isWinPath(p)).slice(0, 20_000)
       let unblocked = 0
       let failed = 0
       for (const p of list) {
@@ -1078,7 +1103,14 @@ function registerIpc(): void {
     'shell:openInExplorer',
     wrap((p: string) => (isMtpPath(p) ? openMtpInExplorer(p) : shellx.openInExplorer(isShellFolder(p) ? p : fullPath(p))))
   )
-  ipc.handle('shell:share', wrap((ps: string[]) => shellx.share(Array.isArray(ps) ? ps.filter((p) => typeof p === 'string') : [])))
+  ipc.handle(
+    'shell:share',
+    wrap((ps: string[]) => {
+      const list = Array.isArray(ps) ? ps.filter((p) => typeof p === 'string') : []
+      if (list.some(isMtpPath)) throw new Error(t('ポータブル デバイス上ではこの操作は使えません'))
+      return shellx.share(list)
+    })
+  )
   ipc.handle('shell:codeEditor', () => shellx.codeEditor())
   ipc.handle('shell:openInCode', wrap((p: string) => shellx.openInCode(fullPath(p))))
   ipc.handle(
@@ -1106,7 +1138,13 @@ function registerIpc(): void {
       return shellx.showProperties(ps.map(fullPath))
     })
   )
-  ipc.handle('shell:openTerminal', wrap((d: string) => shellx.openTerminal(fullPath(d))))
+  ipc.handle(
+    'shell:openTerminal',
+    wrap((d: string) => {
+      if (isMtpPath(d)) throw new Error(t('ポータブル デバイスではターミナルを開けません'))
+      return shellx.openTerminal(fullPath(d))
+    })
+  )
   ipc.handle('shell:copyFiles', wrap((paths: string[], cut: boolean) => shellx.copyFilesToClipboard(paths, cut)))
   ipc.handle('shell:readFiles', wrap(() => shellx.readFilesFromClipboard()))
   ipc.handle('shell:clearClipboard', wrap(() => shellx.clearClipboard()))
@@ -1141,6 +1179,7 @@ function registerIpc(): void {
   ipc.handle('shell:copyText', wrap((t: string) => shellx.copyText(t)))
   ipc.handle('shell:readShortcut', wrap((p: string) => shellx.readShortcut(p)))
   ipc.handle('shell:nativeMenu', async (e, req: NativeMenuRequest): Promise<NativeMenuResult> => {
+    if ((req.dir && isMtpPath(req.dir)) || req.paths?.some(isMtpPath)) return { error: t('ポータブル デバイスでは Windows のメニューを表示できません') }
     const w = BrowserWindow.fromWebContents(e.sender)
     if (!w || !shellhost.available()) return { unavailable: true }
     // client DIPs → physical screen pixels for TrackPopupMenuEx
@@ -1190,34 +1229,42 @@ function registerIpc(): void {
   ipc.on('win:setTheme', (_e, mode: ThemeMode) => applyTheme(mode))
   ipc.handle('win:systemDark', () => nativeTheme.shouldUseDarkColors)
   ipc.handle('win:hasMica', () => HAS_MICA && !micaLost)
-  // Explorer's 「登録されている拡張子は表示しない」 (HideFileExt), read with reg.exe (no shell, fixed arguments)
-  ipc.handle(
-    'win:hideExtensions',
-    () =>
-      new Promise<boolean>((resolve) => {
-        execFile(
-          path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'reg.exe'),
-          ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced', '/v', 'HideFileExt'],
-          { windowsHide: true, timeout: 3000 },
-          // no value at all means Windows' default, which hides them
-          (err, out) => resolve(err ? true : /HideFileExt\s+REG_DWORD\s+0x0*1\b/i.test(String(out)))
-        )
-      })
-  )
-  // Explorer's 「暗号化または圧縮された NTFS ファイルをカラーで表示する」 (ShowCompColor), the same way
-  ipc.handle(
-    'win:compColor',
-    () =>
-      new Promise<boolean>((resolve) => {
-        execFile(
-          path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'reg.exe'),
-          ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced', '/v', 'ShowCompColor'],
-          { windowsHide: true, timeout: 3000 },
-          // no value at all means Windows' default, which shows them in color
-          (err, out) => resolve(err ? true : /ShowCompColor\s+REG_DWORD\s+0x0*1\b/i.test(String(out)))
-        )
-      })
-  )
+  // Explorer's HideFileExt + ShowCompColor read together from one `reg.exe query` call (short TTL + in-flight share)
+  let advCache: { at: number; hideExt: boolean; compColor: boolean } | null = null
+  let advInFlight: Promise<{ hideExt: boolean; compColor: boolean }> | null = null
+  const readExplorerAdvanced = (): Promise<{ hideExt: boolean; compColor: boolean }> => {
+    if (advCache && Date.now() - advCache.at < 5000) return Promise.resolve({ hideExt: advCache.hideExt, compColor: advCache.compColor })
+    if (advInFlight) return advInFlight
+    const p = new Promise<{ hideExt: boolean; compColor: boolean }>((resolve) => {
+      execFile(
+        path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'reg.exe'),
+        ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced'],
+        { windowsHide: true, timeout: 3000 },
+        (err, out) => {
+          if (err) {
+            resolve({ hideExt: true, compColor: true })
+            return
+          }
+          const text = String(out)
+          const hideMatch = /HideFileExt\s+REG_DWORD\s+0x([0-9a-f]+)/i.exec(text)
+          const compMatch = /ShowCompColor\s+REG_DWORD\s+0x([0-9a-f]+)/i.exec(text)
+          // missing value means Windows' default: hideExt=true, compColor=true
+          const res = {
+            hideExt: hideMatch ? parseInt(hideMatch[1], 16) !== 0 : true,
+            compColor: compMatch ? parseInt(compMatch[1], 16) !== 0 : true
+          }
+          advCache = { at: Date.now(), ...res }
+          resolve(res)
+        }
+      )
+    }).finally(() => {
+      if (advInFlight === p) advInFlight = null
+    })
+    advInFlight = p
+    return p
+  }
+  ipc.handle('win:hideExtensions', async () => (await readExplorerAdvanced()).hideExt)
+  ipc.handle('win:compColor', async () => (await readExplorerAdvanced()).compColor)
   // Explorer asks before sending items to the recycle bin (ごみ箱のプロパティ「削除の確認メッセージを表示する」): what
   // 設定 → 操作 follows by default. Not known (no helper): asks, the careful way
   ipc.handle('win:confirmRecycle', async () => {
@@ -1249,6 +1296,7 @@ function registerIpc(): void {
       req.sources.every((s) => typeof s === 'string') &&
       ['zip', '7z', 'tar', 'tgz'].includes(req.format)
     if (!ok) throw new Error(t('対応していない形式です'))
+    if (isMtpPath(req.out) || req.sources.some(isMtpPath)) throw new Error(t('ポータブル デバイス上では書庫を作成できません'))
     void createArchive(
       {
         id: req.id,
@@ -1308,6 +1356,7 @@ function registerIpc(): void {
   })
   ipc.handle('archive:list', wrap((z: string) => (isZip(z) ? listZip(z) : list7z(z))))
   ipc.handle('archive:unzip', (e, req: { id: string; zip: string; destDir: string; overwrite: boolean }) => {
+    if (isMtpPath(req?.zip) || isMtpPath(req?.destDir)) throw new Error(t('ポータブル デバイス上では書庫を展開できません'))
     // the page names the folder ("<destination>\<archive's name>"): never one that is really another ("x\.." is the
     // folder above; "x." is "x")
     if (typeof req?.destDir !== 'string' || extractDestProblem(req.destDir)) throw new Error(t('展開先のフォルダー名に使えない名前です'))
@@ -1796,8 +1845,10 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => app.quit())
 // (app.quit() from anywhere — an update, the notification area — closes the window for real)
 app.on('before-quit', () => (quitting = true))
-// the tarballs unwrapped to show them as folders can be big: not left behind in %TEMP%
-app.on('will-quit', () => {
+// Unified 3-state quit orchestrator: coordinates both shell helper shutdown and active archive reads before
+// removing cached temp trees / passwords and re-issuing app.quit() (keeping updater.ts's will-quit intact).
+let quitPhase: 'idle' | 'draining' | 'done' = 'idle'
+const finishQuitCleanup = (): void => {
   if (driveTimer) {
     clearTimeout(driveTimer)
     driveTimer = null
@@ -1808,4 +1859,24 @@ app.on('will-quit', () => {
   }
   dropTrees()
   forgetAllPasswords()
+}
+app.on('will-quit', (e) => {
+  if (quitPhase === 'done') return
+  if (quitPhase === 'draining') {
+    e.preventDefault()
+    return
+  }
+  if (shellhost.needsHelperShutdown() || hasActiveArchiveReads()) {
+    quitPhase = 'draining'
+    e.preventDefault()
+    void Promise.allSettled([shellhost.shutdownHelper(300), cancelArchiveReads(2500)]).finally(() => {
+      finishQuitCleanup()
+      quitPhase = 'done'
+      app.quit()
+    })
+    return
+  }
+  void shellhost.shutdownHelper(0)
+  finishQuitCleanup()
+  quitPhase = 'done'
 })

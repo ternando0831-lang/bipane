@@ -158,7 +158,10 @@ namespace ShellHost {
       string s = p.Trim().Replace('/', '\\').TrimEnd('\\');
       if (s.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)) {
         var parts = s.Substring(Prefix.Length).Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length > 0) return Prefix + string.Join("\\", parts);
+        if (parts.Length > 0) {
+          parts[0] = parts[0].ToLowerInvariant();
+          return Prefix + string.Join("\\", parts);
+        }
       }
       return s;
     }
@@ -184,27 +187,63 @@ namespace ShellHost {
       }
     }
 
+    const int PathCacheMax = 5000;
     static readonly object cacheLock = new object();
     static readonly Dictionary<string, string> deviceParsing = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-    static readonly Dictionary<string, string> pathParsing = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    static readonly Dictionary<string, string> pathParsingExact = new Dictionary<string, string>(StringComparer.Ordinal);
+    static readonly Dictionary<string, LinkedListNode<string>> pathCacheNodes = new Dictionary<string, LinkedListNode<string>>(StringComparer.Ordinal);
+    static readonly LinkedList<string> pathCacheOrder = new LinkedList<string>();
+
+    static void RemoveCacheKeyLocked(string normPath) {
+      pathParsingExact.Remove(normPath);
+      LinkedListNode<string> node;
+      if (pathCacheNodes.TryGetValue(normPath, out node)) {
+        pathCacheOrder.Remove(node);
+        pathCacheNodes.Remove(normPath);
+      }
+    }
+
+    static void CachePathLocked(string normPath, string parsing) {
+      if (string.IsNullOrEmpty(normPath) || string.IsNullOrEmpty(parsing)) return;
+      normPath = Normalize(normPath);
+      LinkedListNode<string> existing;
+      if (pathCacheNodes.TryGetValue(normPath, out existing)) {
+        pathCacheOrder.Remove(existing);
+        pathCacheOrder.AddLast(existing);
+      } else {
+        var node = pathCacheOrder.AddLast(normPath);
+        pathCacheNodes[normPath] = node;
+      }
+      pathParsingExact[normPath] = parsing;
+      while (pathParsingExact.Count > PathCacheMax && pathCacheOrder.First != null) {
+        string old = pathCacheOrder.First.Value;
+        RemoveCacheKeyLocked(old);
+      }
+    }
+
+    static void CachePath(string normPath, string parsing) {
+      lock (cacheLock) CachePathLocked(normPath, parsing);
+    }
 
     public static void InvalidateCache() {
       lock (cacheLock) {
         deviceParsing.Clear();
-        pathParsing.Clear();
+        pathParsingExact.Clear();
+        pathCacheNodes.Clear();
+        pathCacheOrder.Clear();
       }
     }
 
     static void InvalidateUnder(string mtpPath) {
       if (!IsMtpPath(mtpPath)) return;
-      string key = Normalize(mtpPath).ToLowerInvariant();
+      string key = Normalize(mtpPath);
       string pref = key + "\\";
       lock (cacheLock) {
-        var drop = new List<string>();
-        foreach (var k in pathParsing.Keys) {
-          if (k == key || k.StartsWith(pref, StringComparison.Ordinal)) drop.Add(k);
+        var dropExact = new List<string>();
+        foreach (var k in pathParsingExact.Keys) {
+          if (string.Equals(k, key, StringComparison.OrdinalIgnoreCase) || k.StartsWith(pref, StringComparison.OrdinalIgnoreCase)) dropExact.Add(k);
         }
-        foreach (var k in drop) pathParsing.Remove(k);
+        foreach (var k in dropExact) RemoveCacheKeyLocked(k);
       }
     }
 
@@ -354,7 +393,7 @@ namespace ShellHost {
           deviceParsing.Clear();
           foreach (var kv in nextDevices) {
             deviceParsing[kv.Key] = kv.Value;
-            pathParsing[(Prefix + kv.Key).ToLowerInvariant()] = kv.Value;
+            CachePathLocked(Prefix + kv.Key, kv.Value);
           }
         }
       } finally {
@@ -373,23 +412,28 @@ namespace ShellHost {
       return (IShellItem2)o;
     }
 
-    static IShellItem2 TryResolveCached(string normKey) {
-      string parsing;
+    // Strict exact-ordinal cache lookup only: never short-circuit on case-insensitive matches, so case-sensitive
+    // MTP folders containing both `notes.txt` and `Notes.txt` always fall through to live folder enumeration in
+    // FindChildAndCache (exact match first, CI fallback only if absent).
+    static IShellItem2 TryResolveCached(string normPath) {
+      string exactParsing = null;
       lock (cacheLock) {
-        if (!pathParsing.TryGetValue(normKey, out parsing)) return null;
+        pathParsingExact.TryGetValue(normPath, out exactParsing);
       }
-      try {
-        return CreateItemFromParsing(parsing);
-      } catch {
-        lock (cacheLock) pathParsing.Remove(normKey);
-        return null;
+      if (exactParsing != null) {
+        try {
+          return CreateItemFromParsing(exactParsing);
+        } catch {
+          lock (cacheLock) RemoveCacheKeyLocked(normPath);
+          return null;
+        }
       }
+      return null;
     }
 
     static IShellItem2 ResolveMtp(string mtpPath) {
       string norm = Normalize(mtpPath);
-      string normKey = norm.ToLowerInvariant();
-      var cached = TryResolveCached(normKey);
+      var cached = TryResolveCached(norm);
       if (cached != null) return cached;
 
       string deviceId;
@@ -414,8 +458,7 @@ namespace ShellHost {
       for (int i = 0; i < segments.Length; i++) {
         string want = segments[i];
         string nextPath = curPath + "\\" + want;
-        string nextKey = nextPath.ToLowerInvariant();
-        var nextCached = TryResolveCached(nextKey);
+        var nextCached = TryResolveCached(nextPath);
         if (nextCached != null) {
           Marshal.ReleaseComObject(cur);
           cur = nextCached;
@@ -438,7 +481,8 @@ namespace ShellHost {
         Guid eIid = IID_IEnumShellItems;
         if (parent.BindToHandler(IntPtr.Zero, ref bhid, ref eIid, out enumObj) != 0 || enumObj == null) return null;
         var en = (IEnumShellItems)enumObj;
-        IShellItem2 match = null;
+        IShellItem2 exactMatch = null;
+        IShellItem2 ciMatch = null;
         while (true) {
           IShellItem child;
           uint fetched;
@@ -448,20 +492,25 @@ namespace ShellHost {
             string name = ItemName(child);
             if (!string.IsNullOrEmpty(name)) {
               string parsing = GetName(child, SIGDN_DESKTOPABSOLUTEPARSING);
-              if (!string.IsNullOrEmpty(parsing)) {
-                lock (cacheLock) pathParsing[(parentMtpPath + "\\" + name).ToLowerInvariant()] = parsing;
-              }
-              if (match == null && string.Equals(name, childName, StringComparison.OrdinalIgnoreCase)) {
-                match = child as IShellItem2;
-                if (match != null) keep = true;
+              if (!string.IsNullOrEmpty(parsing)) CachePath(parentMtpPath + "\\" + name, parsing);
+              if (exactMatch == null && string.Equals(name, childName, StringComparison.Ordinal)) {
+                exactMatch = child as IShellItem2;
+                if (exactMatch != null) keep = true;
+              } else if (ciMatch == null && string.Equals(name, childName, StringComparison.OrdinalIgnoreCase)) {
+                ciMatch = child as IShellItem2;
+                if (ciMatch != null) keep = true;
               }
             }
           } finally {
             if (!keep) Marshal.ReleaseComObject(child);
           }
-          if (match != null) break;
+          if (exactMatch != null) break;
         }
-        return match;
+        if (exactMatch != null) {
+          if (ciMatch != null) Marshal.ReleaseComObject(ciMatch);
+          return exactMatch;
+        }
+        return ciMatch;
       } finally {
         if (enumObj != null) Marshal.ReleaseComObject(enumObj);
       }
@@ -506,9 +555,7 @@ namespace ShellHost {
             bool isDir = (attrs & SFGAO_FOLDER) != 0 && (attrs & SFGAO_STREAM) == 0;
             if (dirsOnly && !isDir) continue;
             string parsing = GetName(child, SIGDN_DESKTOPABSOLUTEPARSING);
-            if (!string.IsNullOrEmpty(parsing)) {
-              lock (cacheLock) pathParsing[(norm + "\\" + name).ToLowerInvariant()] = parsing;
-            }
+            if (!string.IsNullOrEmpty(parsing)) CachePath(norm + "\\" + name, parsing);
             uint winAttr = isDir ? Win.FILE_ATTRIBUTE_DIRECTORY : Win.FILE_ATTRIBUTE_NORMAL;
             if ((attrs & SFGAO_HIDDEN) != 0) winAttr |= Win.FILE_ATTRIBUTE_HIDDEN;
             if ((attrs & SFGAO_READONLY) != 0) winAttr |= Win.FILE_ATTRIBUTE_READONLY;
@@ -745,7 +792,8 @@ namespace ShellHost {
       return new HostError("EIO", "shell operation failed (0x" + hr.ToString("x8") + "): " + path);
     }
 
-    static void RunFileOp(long id, IntPtr owner, Job job, string label, Action<IFileOperation> configure) {
+    static bool RunFileOp(long id, IntPtr owner, Job job, string label, Action<IFileOperation> configure) {
+      if (job != null && job.Cancel) throw new HostError("ECANCELED", "cancelled: " + label);
       IFileOperation op = null;
       uint cookie = 0;
       bool advised = false;
@@ -759,10 +807,12 @@ namespace ShellHost {
         int hr = op.PerformOperations();
         bool aborted;
         op.GetAnyOperationsAborted(out aborted);
-        if (job != null && job.Cancel) throw new HostError("ECANCELED", "cancelled: " + label);
         if (hr < 0) throw ErrorFromHr(hr, label);
         if (sink.FirstError < 0) throw ErrorFromHr(sink.FirstError, label);
         if (aborted) throw new HostError("ECANCELED", "cancelled: " + label);
+        // PerformOperations completed without error or abort (even if job.Cancel raced with completion):
+        // treat as completed so callers never roll back and delete a finished move.
+        return true;
       } finally {
         if (op != null) {
           if (advised) { try { op.Unadvise(cookie); } catch { } }
@@ -814,6 +864,10 @@ namespace ShellHost {
           targetName = trimmed.Substring(trimmed.LastIndexOfAny(new[] { '\\', '/' }) + 1);
         }
         // Defend in depth against self-overwrite and transferring a folder into itself/descendant
+        string bakPath = null;
+        string bakParsing = null;
+        string bakOrigPath = null;
+        string bakOrigName = null;
         if (IsMtpPath(dstDir) && !string.IsNullOrEmpty(targetName)) {
           string dstNorm = Normalize(dstDir);
           string existingPath = dstNorm + "\\" + targetName;
@@ -825,10 +879,11 @@ namespace ShellHost {
               throw new HostError("EINVAL", "cannot transfer folder into itself: " + src);
           }
           // On many MTP devices (Android / DAPs), CopyItem with an existing file fails or duplicates instead of replacing.
-          // Delete existing file at destination first ONLY when both source and destination are files and overwrite is requested.
+          // Rename existing file to a short fixed-length backup name first (never delete before transfer completes),
+          // so cancel / USB disconnect / out-of-space can safely restore the original file.
           if (overwrite) {
             IShellItem2 existing = null;
-            try { existing = ResolveMtp(existingPath); } catch { }
+            try { existing = ResolveMtp(existingPath); } catch (Exception) { /* destination file does not exist yet */ }
             if (existing != null) {
               try {
                 uint exAttrs;
@@ -836,10 +891,28 @@ namespace ShellHost {
                 bool exIsDir = (exAttrs & SFGAO_FOLDER) != 0 && (exAttrs & SFGAO_STREAM) == 0;
                 if (exIsDir != srcIsDir) throw new HostError("EEXIST", "type mismatch at destination: " + existingPath);
                 if (!exIsDir && !srcIsDir) {
-                  RunFileOp(0, owner, job, existingPath, delegate (IFileOperation delOp) {
-                    delOp.DeleteItem((IShellItem)existing, null);
-                  });
+                  string origParsing = GetName2(existing, SIGDN_DESKTOPABSOLUTEPARSING);
+                  string origName = ItemName2(existing);
+                  if (string.IsNullOrEmpty(origName)) origName = targetName;
+                  string bakName = "~exploreme-bak-" + Guid.NewGuid().ToString("N").Substring(0, 12);
+                  if (job != null && job.Cancel) throw new HostError("ECANCELED", "cancelled: " + src);
+                  try {
+                    // Run backup rename with job: null so a cancel arriving mid-rename never throws ECANCELED
+                    // after RenameItem succeeded before bakPath is recorded.
+                    RunFileOp(0, owner, null, existingPath, delegate (IFileOperation renOp) {
+                      int hr = renOp.RenameItem((IShellItem)existing, bakName, null);
+                      if (hr < 0) throw ErrorFromHr(hr, existingPath);
+                    });
+                  } catch (HostError) {
+                    throw;
+                  } catch (Exception re) {
+                    throw new HostError("EIO", "could not back up existing file before overwrite: " + re.Message);
+                  }
                   InvalidateUnder(existingPath);
+                  bakPath = dstNorm + "\\" + bakName;
+                  bakParsing = origParsing;
+                  bakOrigPath = existingPath;
+                  bakOrigName = origName;
                 }
               } finally {
                 Marshal.ReleaseComObject(existing);
@@ -847,12 +920,105 @@ namespace ShellHost {
             }
           }
         }
-        RunFileOp(id, owner, job, src, delegate (IFileOperation op) {
-          int hr = move
-            ? op.MoveItem((IShellItem)srcItem, (IShellItem)dstFolder, string.IsNullOrEmpty(newName) ? null : newName, null)
-            : op.CopyItem((IShellItem)srcItem, (IShellItem)dstFolder, string.IsNullOrEmpty(newName) ? null : newName, null);
-          if (hr < 0) throw ErrorFromHr(hr, src);
-        });
+        bool recoveredCompleted = false;
+        try {
+          if (job != null && job.Cancel) throw new HostError("ECANCELED", "cancelled: " + src);
+          RunFileOp(id, owner, job, src, delegate (IFileOperation op) {
+            int hr = move
+              ? op.MoveItem((IShellItem)srcItem, (IShellItem)dstFolder, string.IsNullOrEmpty(newName) ? null : newName, null)
+              : op.CopyItem((IShellItem)srcItem, (IShellItem)dstFolder, string.IsNullOrEmpty(newName) ? null : newName, null);
+            if (hr < 0) throw ErrorFromHr(hr, src);
+          });
+        } catch {
+          if (bakPath != null) {
+            try {
+              InvalidateUnder(bakOrigPath);
+              // Inspect any item at targetPath: only genuinely distinct items matching exact targetName count
+              IShellItem2 leftover = null;
+              bool hasValidLeftover = false;
+              try { leftover = ResolveMtp(bakOrigPath); } catch (Exception) { /* absent: no partial file left behind */ }
+              if (leftover != null) {
+                string lp = GetName2(leftover, SIGDN_DESKTOPABSOLUTEPARSING);
+                string ln = ItemName2(leftover);
+                hasValidLeftover = !string.IsNullOrEmpty(lp) && !string.Equals(lp, bakParsing, StringComparison.Ordinal) && string.Equals(ln, targetName, StringComparison.Ordinal);
+              }
+              try {
+                // For a move, positively confirm the source still exists before ever deleting a file at destination:
+                // if the source is already gone while the new file landed at destination, keep the new file and
+                // remove the backup instead of destroying the only remaining copy.
+                bool srcStillExists = true;
+                if (move && hasValidLeftover) {
+                  if (!IsMtpPath(src)) {
+                    srcStillExists = File.Exists(Listing.LongPath(src)) || Directory.Exists(Listing.LongPath(src));
+                  } else {
+                    InvalidateUnder(src);
+                    srcStillExists = false;
+                    try {
+                      var sCheck = ResolveMtp(src);
+                      if (sCheck != null) {
+                        Marshal.ReleaseComObject(sCheck);
+                        srcStillExists = true;
+                      }
+                    } catch (Exception) { /* source missing or unreadable: never delete the destination copy */ }
+                  }
+                }
+                if (move && !srcStillExists && hasValidLeftover) {
+                  recoveredCompleted = true;
+                } else {
+                  if (hasValidLeftover && leftover != null) {
+                    RunFileOp(0, owner, null, bakOrigPath, delegate (IFileOperation delOp) {
+                      delOp.DeleteItem((IShellItem)leftover, null);
+                    });
+                    InvalidateUnder(bakOrigPath);
+                  }
+                  IShellItem2 bakItem = null;
+                  try { bakItem = ResolveMtp(bakPath); } catch (Exception) { /* fallback to saved object parsing name below */ }
+                  if (bakItem == null && !string.IsNullOrEmpty(bakParsing)) {
+                    try { bakItem = CreateItemFromParsing(bakParsing); } catch (Exception) { /* backup no longer resolvable */ }
+                  }
+                  if (bakItem != null) {
+                    try {
+                      RunFileOp(0, owner, null, bakPath, delegate (IFileOperation restoreOp) {
+                        int hr = restoreOp.RenameItem((IShellItem)bakItem, bakOrigName, null);
+                        if (hr < 0) throw ErrorFromHr(hr, bakPath);
+                      });
+                    } finally {
+                      Marshal.ReleaseComObject(bakItem);
+                    }
+                  }
+                  InvalidateUnder(bakPath);
+                  InvalidateUnder(bakOrigPath);
+                }
+              } finally {
+                if (leftover != null) Marshal.ReleaseComObject(leftover);
+              }
+            } catch (Exception rbErr) {
+              Program.Log("MTP overwrite rollback failed for " + bakPath + ": " + rbErr.Message);
+            }
+          }
+          if (!recoveredCompleted) throw;
+        }
+        if (bakPath != null) {
+          try {
+            IShellItem2 bakItem = null;
+            try { bakItem = ResolveMtp(bakPath); } catch (Exception) { /* fallback to saved object parsing name below */ }
+            if (bakItem == null && !string.IsNullOrEmpty(bakParsing)) {
+              try { bakItem = CreateItemFromParsing(bakParsing); } catch (Exception) { /* backup already removed */ }
+            }
+            if (bakItem != null) {
+              try {
+                RunFileOp(0, owner, null, bakPath, delegate (IFileOperation delOp) {
+                  delOp.DeleteItem((IShellItem)bakItem, null);
+                });
+              } finally {
+                Marshal.ReleaseComObject(bakItem);
+              }
+            }
+            InvalidateUnder(bakPath);
+          } catch (Exception cleanErr) {
+            Program.Log("MTP backup cleanup failed for " + bakPath + ": " + cleanErr.Message);
+          }
+        }
         InvalidateUnder(dstDir);
         if (move && IsMtpPath(src)) {
           InvalidateUnder(src);

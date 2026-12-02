@@ -22,7 +22,7 @@
       </header>
       <nav class="s-nav">
         <label class="s-search">
-          <input id="s-search" type="search" spellcheck="false" placeholder="設定の検索" data-i18n-placeholder="設定の検索" />
+          <input id="s-search" type="search" spellcheck="false" placeholder="設定の検索" aria-label="設定の検索" data-i18n-placeholder="設定の検索" />
           <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3.5 3.5" /></svg>
         </label>
         <div id="s-nav-items" class="s-nav-items" role="tablist"></div>
@@ -31,7 +31,7 @@
         <div id="s-content" class="s-content"></div>
       </main>
     </div>
-    <div id="toasts"></div>
+    <div id="toasts" role="status" aria-live="polite"></div>
     <script type="module" src="./src/settings/page.ts"></script>
   </body>
 </html>

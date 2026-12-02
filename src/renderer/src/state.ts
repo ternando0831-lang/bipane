@@ -4,7 +4,7 @@ import { isPictureOrVideo } from '@shared/formats'
 import type { PathMap, SortKey } from './format'
 import type { GroupBy } from './groups'
 import { uid } from './format'
-import { langSetting } from './lang'
+import { langSetting, takeInitialState } from './lang'
 import { DEFAULT_PREFS, PREF_KEYS, sanitizePrefs, type FeatureKey, type Prefs } from './prefs'
 import { TUNING } from '@shared/tuning'
 import { remapLabels } from './labels'
@@ -54,6 +54,41 @@ export interface HistoryView {
   searchMode?: boolean
 }
 
+/** Set<string> with a monotonic version counter bumped on every mutation so PaneView can cache selectedEntries safely. */
+export class SelectionSet extends Set<string> {
+  ver = 0
+  constructor(items?: Iterable<string>) {
+    super()
+    if (items) {
+      for (const x of items) super.add(x)
+    }
+  }
+  override add(value: string): this {
+    if (!this.has(value)) {
+      super.add(value)
+      this.ver++
+    }
+    return this
+  }
+  override delete(value: string): boolean {
+    const removed = super.delete(value)
+    if (removed) this.ver++
+    return removed
+  }
+  override clear(): void {
+    if (this.size > 0) {
+      super.clear()
+      this.ver++
+    }
+  }
+  replace(items: Iterable<string>): this {
+    super.clear()
+    for (const x of items) super.add(x)
+    this.ver++
+    return this
+  }
+}
+
 export interface Tab {
   id: string
   path: string
@@ -76,7 +111,7 @@ export interface Tab {
   sortAsc: boolean
   /** グループで表示: items under headers by this property (null: one plain list) */
   group: GroupKey | null
-  selected: Set<string>
+  selected: SelectionSet
   cursor: number
   anchor: number
   scrollTop: number
@@ -103,6 +138,8 @@ export interface Tab {
     live?: boolean
     /** …and neither could: Enter walks the folders */
     needWalk?: boolean
+    /** stopped by the user while walking: existing hits stay on screen */
+    stopped?: boolean
   } | null
   /** 容量の内訳: sorted by the room each item takes, folders counted in the background */
   usage?: boolean
@@ -112,6 +149,8 @@ export interface Tab {
   locked?: boolean
   /** bumps on every load request; a response for an older request is dropped */
   loadSeq: number
+  /** restored background tab waiting to load on first activation */
+  deferred?: boolean
   /** the next load picks the folder's own view (remembered, else guessed from its contents) */
   viewAuto: boolean
 }
@@ -130,7 +169,7 @@ export function newTab(path: string, view: ViewMode = 'details'): Tab {
     sortKey: 'name',
     sortAsc: true,
     group: null,
-    selected: new Set(),
+    selected: new SelectionSet(),
     cursor: -1,
     anchor: -1,
     scrollTop: 0,
@@ -365,15 +404,27 @@ export function toggleFavorite(path: string, name: string): 'added' | 'removed' 
   settings.favorites = [...settings.favorites, { name, path }]
   return 'added'
 }
+const traySet = new Set<string>()
+function rebuildTraySet(): void {
+  traySet.clear()
+  for (const p of settings.tray) traySet.add(p.toLowerCase())
+}
+/** Replace `settings.tray` while keeping the O(1) lookup set in sync (boot restore, clear, undo restore, remap). */
+export function setTray(paths: string[]): void {
+  settings.tray = paths.slice(0, TRAY_MAX)
+  rebuildTraySet()
+}
 export function inTray(path: string): boolean {
-  return settings.tray.some((p) => sameKey(p, path))
+  return traySet.size > 0 && traySet.has(path.toLowerCase())
 }
 /** Add to the tray; returns how many were new. */
 export function trayAdd(paths: string[]): number {
   let added = 0
   for (const p of paths) {
-    if (inTray(p) || settings.tray.length >= TRAY_MAX) continue
+    const k = p.toLowerCase()
+    if (traySet.has(k) || settings.tray.length >= TRAY_MAX) continue
     settings.tray.push(p)
+    traySet.add(k)
     added++
   }
   return added
@@ -381,6 +432,7 @@ export function trayAdd(paths: string[]): number {
 export function trayRemove(paths: string[]): void {
   const drop = new Set(paths.map((p) => p.toLowerCase()))
   settings.tray = settings.tray.filter((p) => !drop.has(p.toLowerCase()))
+  for (const k of drop) traySet.delete(k)
 }
 /** Renames / moves happened (format.ts `pathMapper`): keep pinned, parked, labelled and recent paths pointing at
  *  the new locations. Only entries that changed are replaced (a pin's object stays the same otherwise). */
@@ -389,7 +441,7 @@ export function remapPaths(map: PathMap): void {
     const seen = new Set<string>()
     return list.filter((p) => !seen.has(p.toLowerCase()) && !!seen.add(p.toLowerCase()))
   }
-  settings.tray = dedupe(settings.tray.map(map))
+  setTray(dedupe(settings.tray.map(map)))
   settings.recent = dedupe(settings.recent.map(map))
   const tail = (p: string): string => p.replace(/\\+$/, '').split('\\').pop() ?? p
   settings.favorites = settings.favorites.map((f) => {
@@ -488,7 +540,7 @@ export function loadPersisted(): PersistedState | null {
   try {
     const raw = localStorage.getItem(KEY)
     if (!raw) return null
-    const s = JSON.parse(raw) as Partial<PersistedState>
+    const s = (takeInitialState(raw) ?? JSON.parse(raw)) as Partial<PersistedState>
     if (!s || typeof s !== 'object') return null
     const panes = Array.isArray(s.panes)
       ? s.panes.slice(0, 2).map((p) => ({

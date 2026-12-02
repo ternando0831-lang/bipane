@@ -42,8 +42,8 @@ type Common = { id: string; at: number; label: string }
 export type UndoEntry = Common &
   (
     | /** `verified`: files that were read back and matched (コピーの検証), said in the 元に戻す toast */
-    { kind: 'move'; items: Moved; verified?: number; stopped?: boolean }
-    | { kind: 'copy'; items: Moved; verified?: number; stopped?: boolean }
+    { kind: 'move'; items: Moved; verified?: number; verifySkipped?: boolean; stopped?: boolean }
+    | { kind: 'copy'; items: Moved; verified?: number; verifySkipped?: boolean; stopped?: boolean }
     | { kind: 'rename'; items: Array<{ from: string; to: string }> }
     /** `made` / `size`: when it was made and its size then — a file changed since (edited, saved over) is not binned
      *  without asking */
@@ -158,7 +158,14 @@ onOpCompleted((r) => {
         ? t('コピー {n} 件', { n: items.length })
         : t('移動 {n} 件', { n: items.length })
   // (`stopped`: 中止 pressed part-way — the 元に戻す toast says so, not "コピーしました" as if it had gone through)
-  pushUndo({ kind: r.kind, items, label, ...(r.progress.verified ? { verified: r.progress.verified } : {}), ...(r.progress.cancelled ? { stopped: true } : {}) })
+  pushUndo({
+    kind: r.kind,
+    items,
+    label,
+    ...(r.progress.verified ? { verified: r.progress.verified } : {}),
+    ...(r.progress.verifySkipped ? { verifySkipped: true } : {}),
+    ...(r.progress.cancelled ? { stopped: true } : {})
+  })
 })
 
 /**

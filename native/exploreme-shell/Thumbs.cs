@@ -634,7 +634,7 @@ namespace ShellHost {
       using (var ms = new MemoryStream()) {
         if (alpha) {
           b.Save(ms, ImageFormat.Png);
-          return "data:image/png;base64," + Convert.ToBase64String(ms.ToArray());
+          return "data:image/png;base64," + Convert.ToBase64String(ms.GetBuffer(), 0, (int)ms.Length);
         }
         if (jpegCodec == null) foreach (var c in ImageCodecInfo.GetImageEncoders()) if (c.MimeType == "image/jpeg") jpegCodec = c;
         using (var ep = new EncoderParameters(1))
@@ -642,7 +642,7 @@ namespace ShellHost {
           ep.Param[0] = q;
           b.Save(ms, jpegCodec, ep);
         }
-        return "data:image/jpeg;base64," + Convert.ToBase64String(ms.ToArray());
+        return "data:image/jpeg;base64," + Convert.ToBase64String(ms.GetBuffer(), 0, (int)ms.Length);
       }
     }
   }

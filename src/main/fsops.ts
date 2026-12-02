@@ -850,16 +850,21 @@ async function injectFault(src: string, dst: string): Promise<void> {
 }
 
 /**
- * Put `from` in place of `to` — with 上書きした側をごみ箱へ, `to` goes to the recycle bin first, and back out of it if
- * the swap then fails: the old file must never end up nowhere. A file the bin cannot take (a path too long for it, or
- * no helper) is replaced as before.
+ * Put `from` in place of `to` — with 上書きした側をごみ箱へ (`opts.binReplaced`), `to` goes to the recycle bin first,
+ * and back out of it if the swap then fails: the old file must never end up nowhere. A missing `to`, a path too long
+ * for the bin, a name the shell misreads, or no helper falls through to `replaceFile`.
  */
-async function swapIn(from: string, to: string, ctx: Ctx): Promise<void> {
+export async function swapFileIn(
+  from: string,
+  to: string,
+  opts: { binReplaced: boolean; binned?: Map<string, { since: number; until: number }> }
+): Promise<void> {
   // only a file is replaced: the recycle bin would take a folder whole (callers check; this is the last guard)
   const was = await fs.lstat(to).catch(() => null)
-  if (was && !was.isFile()) throw refusal(t('種類が異なる同名の項目があります'))
+  if (!was) return replaceFile(from, to)
+  if (!was.isFile()) throw refusal(t('種類が異なる同名の項目があります'))
   // (a name the shell reads as another — "x." — is replaced outright: the bin would get the other one)
-  if (!ctx.binReplaced || to.length >= 260 || shellMisreads(to)) return replaceFile(from, to)
+  if (!opts.binReplaced || to.length >= 260 || shellMisreads(to)) return replaceFile(from, to)
   const since = Date.now()
   try {
     // no deadline: it shows nothing to wait on, and it goes on after a deadline — a full recycle bin making room took
@@ -878,7 +883,11 @@ async function swapIn(from: string, to: string, ctx: Ctx): Promise<void> {
     await host.call('restoreTrash', { items: [{ path: to, since, until }] }, 120_000).catch(() => undefined)
     throw err
   }
-  ctx.binned.set(path.resolve(to).toLowerCase(), { since, until })
+  opts.binned?.set(path.resolve(to).toLowerCase(), { since, until })
+}
+
+function swapIn(from: string, to: string, ctx: Ctx): Promise<void> {
+  return swapFileIn(from, to, { binReplaced: ctx.binReplaced, binned: ctx.binned })
 }
 
 /** Put `from` in place of `to`. A read-only `to` refuses to be replaced: lift that first (Explorer's "replace"

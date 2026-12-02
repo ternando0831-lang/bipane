@@ -16,7 +16,7 @@ import { compileFilter } from './filter'
 import { baseName, formatDate, formatSize, isSamePath, parentOf, rememberTypeNames, stubEntry, typeLabel, typeNameKnown, typeNamesVersion } from './format'
 import { typeKey } from '@shared/rows'
 import { G } from './glyphs'
-import { dateSlot } from './groups'
+import { dateSlot, makeDateSlotter } from './groups'
 import { labelsOfMany } from './history-panel'
 import { iconEl } from './icons'
 import { forgetAllTrashed, forgetPurged, forgetRestored } from './journal'
@@ -186,10 +186,16 @@ export class TrashView {
     this.list.addEventListener('keydown', (e) => this.onKey(e))
     this.list.addEventListener('mousedown', (e) => this.onMouseDown(e))
     this.list.addEventListener('contextmenu', (e) => this.onContextMenu(e))
+    let scrollRaf = 0
     this.list.addEventListener('scroll', () => {
       // (wider than the pane: the column header moves with the rows, as the folders' does)
       if (this.header.scrollLeft !== this.list.scrollLeft) this.header.scrollLeft = this.list.scrollLeft
-      this.renderRows()
+      if (!scrollRaf) {
+        scrollRaf = requestAnimationFrame(() => {
+          scrollRaf = 0
+          this.renderRows()
+        })
+      }
     })
     new ResizeObserver(() => requestAnimationFrame(() => this.renderRows())).observe(this.list)
     // the wheel over the header scrolls the list (as the folders' header does)
@@ -399,13 +405,19 @@ export class TrashView {
     const entry = (x: TrashItem): Entry => Object.assign(stubEntry(x.path, x.isDir, x.deleted), { size: x.size })
     const list = match ? this.items.filter((x) => match(entry(x))) : [...this.items]
     const dir = sortAsc ? 1 : -1
+    const names = new Map<TrashItem, string>()
+    const parents = new Map<TrashItem, string>()
+    for (const x of list) {
+      names.set(x, baseName(x.path))
+      if (sortKey === 'where') parents.set(x, parentOf(x.path) ?? '')
+    }
     const ext = new Map<TrashItem, string>()
     const kindOf = (x: TrashItem): string => {
       let k = ext.get(x)
       if (k === undefined) ext.set(x, (k = typeLabel(stubEntry(x.path, x.isDir))))
       return k
     }
-    const byName = (a: TrashItem, b: TrashItem): number => collator.compare(baseName(a.path), baseName(b.path))
+    const byName = (a: TrashItem, b: TrashItem): number => collator.compare(names.get(a)!, names.get(b)!)
     const cmp = (a: TrashItem, b: TrashItem): number => {
       switch (sortKey) {
         case 'deleted':
@@ -413,7 +425,7 @@ export class TrashView {
         case 'size':
           return dir * (a.size - b.size) || byName(a, b)
         case 'where':
-          return dir * collator.compare(parentOf(a.path) ?? '', parentOf(b.path) ?? '') || byName(a, b)
+          return dir * collator.compare(parents.get(a)!, parents.get(b)!) || byName(a, b)
         case 'ext':
           return dir * collator.compare(kindOf(a), kindOf(b)) || byName(a, b)
         default:
@@ -425,9 +437,10 @@ export class TrashView {
     this.bands = []
     const pitch = cellH()
     if (grouped && list.length) {
+      const slotOf = makeDateSlotter(now)
       const slots = new Map<string, { rank: number; items: TrashItem[] }>()
       for (const x of list) {
-        const s = dateSlot(x.deleted, now)
+        const s = slotOf(x.deleted)
         let g = slots.get(s.label)
         if (!g) slots.set(s.label, (g = { rank: s.rank, items: [] }))
         g.items.push(x)

@@ -18,7 +18,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "i18n": "node scripts/i18n-check.mjs",
     "dist": "node scripts/build-native.mjs && node scripts/notices.mjs && electron-vite build && electron-builder --win nsis --publish never",
-    "dist:dir": "node scripts/build-native.mjs && node scripts/notices.mjs && electron-vite build && electron-builder --win --dir --publish never",
+    "dist:dir": "node scripts/build-native.mjs && node scripts/notices.mjs && electron-vite build && node scripts/run-builder.mjs --allow-inspect --win --dir --publish never",
     "notices": "node scripts/notices.mjs",
     "test": "node scripts/test.mjs",
     "e2e": "node scripts/e2e/run.mjs"
@@ -39,6 +39,7 @@
     "appId": "dev.terua.exploreme",
     "productName": "Bipane",
     "copyright": "Copyright (C) 2026 ternando0831-lang",
+    "afterPack": "./scripts/after-pack.mjs",
     "directories": {
       "output": "dist",
       "buildResources": "build"

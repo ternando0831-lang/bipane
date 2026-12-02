@@ -31,6 +31,7 @@ function moduleDir(): string {
 interface Result {
   rc?: number
   cancelled?: boolean
+  overflow?: boolean
   out: string[]
   err: string[]
   done?: number
@@ -70,6 +71,7 @@ export interface AddProgress {
 export interface Run {
   result: Promise<Result>
   cancel(): void
+  forceStop(): Promise<void>
 }
 
 function run(job: Record<string, unknown>, onProgress?: (done: number, current: string, more: AddProgress) => void): Run {
@@ -99,6 +101,14 @@ function run(job: Record<string, unknown>, onProgress?: (done: number, current: 
       // it stops at its next read / write (they come constantly while it works). One that does neither for this long
       // is stuck: end it outright (the last resort — handles it had open stay open until the app quits)
       killTimer ??= setTimeout(() => void w.terminate(), 15_000)
+    },
+    forceStop: async () => {
+      Atomics.store(flag, 0, 1)
+      if (killTimer) {
+        clearTimeout(killTimer)
+        killTimer = null
+      }
+      await w.terminate().catch(() => undefined)
     }
   }
 }
@@ -119,15 +129,15 @@ const LIST_MAX = 1_000_000
 /** The archive's items; null when the listing was cancelled. `track` gets the run (its cancel stops it). Throws for
  *  one of more than LIST_MAX items. */
 async function listItems(archive: string, track?: (r: Run) => void, password?: string): Promise<Item[] | null> {
-  const r = await listRun(archive, LIST_MAX, track, password)
+  const r = await listRun(archive, LIST_MAX, track, password, true)
   if (!r) return null
-  if ((r.summary?.count ?? 0) > LIST_MAX) throw new ArchiveError(t('項目が多すぎるため扱えません（{n} 項目まで）', { n: LIST_MAX.toLocaleString() }), false)
+  if (r.overflow || (r.summary?.count ?? 0) > LIST_MAX) throw new ArchiveError(t('項目が多すぎるため扱えません（{n} 項目まで）', { n: LIST_MAX.toLocaleString() }), false)
   return parseList(r.out)
 }
 
 /** Free space left on the drive below which a compressed tarball's outer layer stops being taken off (keepRoom).
  *  Development runs only: EXPLOREME_KEEP_FREE (bytes) sets it, to see the stop without filling a drive. */
-const KEEP_FREE = !app.isPackaged && Number(process.env['EXPLOREME_KEEP_FREE']) > 0 ? Number(process.env['EXPLOREME_KEEP_FREE']) : 1024 ** 3
+export const KEEP_FREE = !app.isPackaged && Number(process.env['EXPLOREME_KEEP_FREE']) > 0 ? Number(process.env['EXPLOREME_KEEP_FREE']) : 1024 ** 3
 
 /**
  * Watch `dir`'s drive while `r` takes a compressed tarball's outer layer off: a few bytes of xz or bzip2 can stand for
@@ -154,8 +164,20 @@ function keepRoom(dir: string, r: Run): { full: () => boolean; stop: () => void 
 const tooBigToUnwrap = (): string => t('ドライブの空きが残り 1 GB を切ったため中止しました（中身が大きすぎる書庫です）')
 
 /** `l -slt`, the first `maxItems` in full (all of them when undefined) and a count of the rest; null when cancelled. */
-async function listRun(archive: string, maxItems: number | undefined, track?: (r: Run) => void, password?: string): Promise<Result | null> {
-  const run1 = run({ op: 'list', archive, ...(maxItems !== undefined ? { maxItems } : {}), ...(password ? { password } : {}) })
+async function listRun(
+  archive: string,
+  maxItems: number | undefined,
+  track?: (r: Run) => void,
+  password?: string,
+  abortOnOverflow = false
+): Promise<Result | null> {
+  const run1 = run({
+    op: 'list',
+    archive,
+    ...(maxItems !== undefined ? { maxItems } : {}),
+    ...(abortOnOverflow ? { abortOnOverflow: true } : {}),
+    ...(password ? { password } : {})
+  })
   track?.(run1)
   const r = await run1.result
   if (r.cancelled) return null
@@ -212,11 +234,16 @@ export async function entries7z(archive: string, max: number, track?: (r: Run) =
 
 /** The items of an archive, the first `max` of them, and how many there are in all; null when cancelled. Throws an
  *  ArchiveError with `password` when the names are encrypted too and `password` is missing or wrong. */
-export async function list7zItems(archive: string, max: number, track?: (r: Run) => void, password?: string): Promise<{ items: Item[]; count: number } | null> {
-  const r = await listRun(archive, max, track, password)
+export async function list7zItems(
+  archive: string,
+  max: number,
+  track?: (r: Run) => void,
+  password?: string
+): Promise<{ items: Item[]; count: number; overflow: boolean } | null> {
+  const r = await listRun(archive, max, track, password, true)
   if (!r) return null
   const items = parseList(r.out).slice(0, max)
-  return { items, count: r.summary?.count ?? items.length }
+  return { items, count: r.summary?.count ?? items.length, overflow: !!r.overflow }
 }
 
 /**

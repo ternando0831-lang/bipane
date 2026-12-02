@@ -116,19 +116,50 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
   const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   const overlay = el('div', 'pal-overlay')
   const box = el('div', 'pal flyout')
+  box.setAttribute('role', 'dialog')
+  box.setAttribute('aria-modal', 'true')
+  box.setAttribute('aria-label', placeholder ?? t('コマンドパレット'))
   const input = el('input', 'pal-input')
   input.spellcheck = false
   input.placeholder = placeholder ?? t('コマンド・タブ・フォルダーを検索（パスを入力して移動）')
   input.value = initial
+  input.setAttribute('role', 'combobox')
+  input.setAttribute('aria-controls', 'pal-list')
+  input.setAttribute('aria-expanded', 'true')
+  input.setAttribute('aria-autocomplete', 'list')
+  input.setAttribute('aria-label', input.placeholder)
   const list = el('div', 'pal-list')
+  list.id = 'pal-list'
   list.setAttribute('role', 'listbox')
-  box.append(input, list)
+  const status = el('div', 'pal-status')
+  status.setAttribute('role', 'status')
+  status.setAttribute('aria-live', 'polite')
+  status.hidden = true
+  box.append(input, list, status)
   overlay.append(box)
 
   let all = src.items()
   const mru = loadMru()
   let shown: PaletteItem[] = []
   let sel = 0
+  let totalScored = 0
+
+  const updateStatus = (): void => {
+    if (!shown.length) {
+      input.removeAttribute('aria-activedescendant')
+      status.className = 'pal-empty'
+      status.textContent = t('一致するものがありません')
+      status.hidden = false
+      return
+    }
+    input.setAttribute('aria-activedescendant', `pal-opt-${sel}`)
+    const notes: string[] = []
+    if (totalScored > SHOW_MAX) notes.push(t('ほか {n} 件（入力して絞り込めます）', { n: totalScored - SHOW_MAX }))
+    if (shown[sel]?.forget) notes.push(t('Shift+Delete で、この一覧から外します'))
+    status.className = 'pal-status'
+    status.textContent = notes.join(' / ')
+    status.hidden = notes.length === 0
+  }
 
   // the names as they are compared (textmatch.ts fold: ﾌｫﾙﾀﾞｰ finds フォルダー), once per opening
   let foldedAll = all.map((it) => ({ label: fold(it.label), keys: (it.keywords ?? []).map((k) => fold(k)) }))
@@ -155,6 +186,7 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
       return it.disabled ? -1 : (r < 0 ? 0 : 60 - r) + (it.boost ?? 0)
     }
     scored.sort((a, b) => b.s + rank(b.it) - (a.s + rank(a.it)))
+    totalScored = scored.length
     shown = scored.slice(0, SHOW_MAX).map((x) => x.it)
     const p = src.pathItem(input.value.trim())
     if (p) shown.unshift(p)
@@ -166,10 +198,12 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
       if (ok >= 0) sel = ok
     }
     list.replaceChildren()
-    if (!shown.length) list.append(el('div', 'pal-empty', t('一致するものがありません')))
     shown.forEach((it, i) => {
       const row = el('div', 'pal-item' + (i === sel ? ' sel' : '') + (it.disabled ? ' disabled' : ''))
+      row.id = `pal-opt-${i}`
       row.setAttribute('role', 'option')
+      row.setAttribute('aria-selected', String(i === sel))
+      if (it.disabled) row.setAttribute('aria-disabled', 'true')
       const ic = el('span', 'pal-icon')
       if (typeof it.icon === 'string') ic.append(svgIcon(it.icon))
       else if (it.icon) ic.append(it.icon.cloneNode(true))
@@ -181,14 +215,16 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
       row.addEventListener('mousemove', () => {
         if (sel === i) return
         sel = i
-        for (const [k, r] of [...list.children].entries()) r.classList.toggle('sel', k === i)
+        for (const [k, r] of [...list.children].entries()) {
+          r.classList.toggle('sel', k === i)
+          r.setAttribute('aria-selected', String(k === i))
+        }
+        updateStatus()
       })
       row.addEventListener('click', () => run(i))
       list.append(row)
     })
-    // more than fit the list: say so (they were cut off without a word — typing narrows them)
-    if (scored.length > SHOW_MAX) list.append(el('div', 'pal-empty', t('ほか {n} 件（入力して絞り込めます）', { n: scored.length - SHOW_MAX })))
-    if (shown[sel]?.forget) list.append(el('div', 'pal-empty', t('Shift+Delete で、この一覧から外します')))
+    updateStatus()
     list.querySelector('.sel')?.scrollIntoView({ block: 'nearest' })
   }
 

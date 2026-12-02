@@ -5,8 +5,7 @@ import type { PaneView } from './pane'
 import { COLUMNS, feature, GROUP_KEYS, type ColumnKey } from './state'
 import { viewMenuItems } from './viewmenu'
 import { keyLabel, withKey } from './keys'
-import { apps, openInCode } from './apps'
-import { api } from './api'
+import { apps, openInCode, openTerminal } from './apps'
 import { t } from '@shared/i18n'
 import { newFileTypes } from './newtypes'
 import { networkDriveDialog } from './eject'
@@ -47,6 +46,8 @@ export class CommandBar {
   private dual: HTMLElement[] = []
   /** 元の場所に戻す / ごみ箱を空にする and the line before them: only on the recycle bin page */
   private trashBtns: HTMLElement[] = []
+  /** ここに展開 / 書庫と同じフォルダーに取り出す and the line before it: only for selected archives or inside an archive */
+  private archiveBtns: HTMLElement[] = []
 
   constructor(
     private root: HTMLElement,
@@ -55,10 +56,14 @@ export class CommandBar {
     const p = (): PaneView => host.active()
     this.menuButton('new', G.add, t('新規作成'), t('新規作成'), () => [
       { label: t('フォルダー'), icon: G.newFolder, shortcut: keyLabel('newFolder', 'Ctrl+Shift+N'), action: () => void p().createFolder() },
-      { label: t('テキスト ドキュメント'), icon: G.newFile, shortcut: keyLabel('newFile', ''), action: () => void p().createFile() },
-      // Windows' own 「新規作成」 kinds on this PC (Word, Excel…)
-      ...(newFileTypes().length ? [{ separator: true }] : []),
-      ...newFileTypes().map((k) => ({ label: k.name, icon: G.newFile, action: () => void p().createFile(k) }))
+      ...(p().inMtp
+        ? []
+        : [
+            { label: t('テキスト ドキュメント'), icon: G.newFile, shortcut: keyLabel('newFile', ''), action: () => void p().createFile() },
+            // Windows' own 「新規作成」 kinds on this PC (Word, Excel…)
+            ...(newFileTypes().length ? [{ separator: true }] : []),
+            ...newFileTypes().map((k) => ({ label: k.name, icon: G.newFile, action: () => void p().createFile(k) }))
+          ])
     ])
     this.sep()
     this.button('cut', G.cut, () => withKey(t('切り取り'), keyLabel('cut', 'Ctrl+X')), () => void p().copySelection(true))
@@ -96,7 +101,7 @@ export class CommandBar {
         // Bipane's own ways of looking at a folder (設定 → 機能 can switch them off)
         ...(feature('flat') || feature('usage') ? [{ separator: true }] : []),
         ...(feature('flat') ? [{ label: t('フラット表示'), checked: !!tab.search?.flat, disabled: p().inArchive, action: () => void p().toggleFlat() }] : []),
-        ...(feature('usage') ? [{ label: t('容量の内訳'), checked: !!tab.usage, disabled: p().inArchive, action: () => p().toggleUsage() }] : [])
+        ...(feature('usage') ? [{ label: t('容量の内訳'), checked: !!tab.usage, disabled: p().inArchive || p().inMtp, action: () => p().toggleUsage() }] : [])
       ]
     })
     // the recycle bin page: Explorer's own two buttons there (shown only on it)
@@ -104,6 +109,18 @@ export class CommandBar {
     this.trashBtns.push(this.button('binEmpty', G.binEmpty, () => t('ごみ箱を空にする'), () => void p().trash.empty(), t('ごみ箱を空にする')))
     this.trashBtns.push(this.button('binRestore', G.binRestore, () => this.binRestoreTitle(), () => void p().trash.restoreSelected(), this.binRestoreLabel()))
     for (const el of this.trashBtns) el.hidden = true
+    // archives selected (in a local folder) or browsing inside an archive: promote extraction to the bar
+    this.archiveBtns.push(this.sep())
+    this.archiveBtns.push(
+      this.button(
+        'extract',
+        G.zip,
+        () => withKey(this.extractLabel(), keyLabel('unzip', '')),
+        () => void p().unzipSelected(false),
+        this.extractLabel()
+      )
+    )
+    for (const el of this.archiveBtns) el.hidden = true
     this.menuButton('more', G.more, '', t('その他'), () => {
       const pane = p()
       // the home page and the recycle bin are no folders (their paths are the virtual `home:`, `trash:`): nothing here
@@ -112,6 +129,7 @@ export class CommandBar {
       const sel = home ? [] : pane.selectedPaths
       // (inside an archive nothing is written, and nothing there is a folder a program can be opened in)
       const ro = pane.inArchive
+      const mtp = pane.inMtp
       // (the recycle bin page selects its items as a folder does)
       const noPick = home && !pane.isTrash
       return [
@@ -123,20 +141,20 @@ export class CommandBar {
         { label: t('選択の切り替え'), icon: G.invert, shortcut: keyLabel('invert', 'Ctrl+I'), disabled: noPick, action: () => pane.invertSelection() },
         { label: t('パターンで選択…'), icon: G.selectAll, shortcut: keyLabel('selectPattern', ''), disabled: home, action: () => void pane.selectByPattern() },
         { separator: true },
-        { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), disabled: home, action: () => pane.copyPaths(sel.join('\r\n') || pane.tab.path) },
-        ...(ro ? [{ label: t('書庫と同じフォルダーに取り出す'), icon: G.zip, action: () => void pane.unzipSelected(false) }] : []),
-        { label: t('圧縮して zip にする'), icon: G.zip, shortcut: keyLabel('zip', ''), disabled: !sel.length || ro, action: () => void pane.zipSelected() },
-        { label: t('その他の形式で圧縮…'), icon: G.zip, shortcut: keyLabel('pack', ''), disabled: !sel.length || ro, action: () => void pane.packSelected() },
+        { label: t('パスのコピー'), icon: G.link, shortcut: keyLabel('copyPath', 'Ctrl+Shift+C'), disabled: home || mtp, action: () => pane.copyPaths(sel.join('\r\n') || pane.tab.path) },
+        ...(ro && !this.overflowed.includes('extract') ? [{ label: t('書庫と同じフォルダーに取り出す'), icon: G.zip, disabled: !!pane.tab.locked, action: () => void pane.unzipSelected(false) }] : []),
+        { label: t('圧縮して zip にする'), icon: G.zip, shortcut: keyLabel('zip', ''), disabled: !sel.length || ro || mtp, action: () => void pane.zipSelected() },
+        { label: t('その他の形式で圧縮…'), icon: G.zip, shortcut: keyLabel('pack', ''), disabled: !sel.length || ro || mtp, action: () => void pane.packSelected() },
         // (folders only: with files alone picked it could be pressed and did nothing)
-        { label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: keyLabel('size', 'Alt+S'), disabled: !pane.selectedEntries.some((e) => e.isDir) || ro, action: () => pane.computeSelectedSizes() },
-        { label: t('中身が同じファイルを探す…'), icon: G.twins, shortcut: keyLabel('dupes', ''), disabled: home || ro, action: () => void findDuplicates(pane) },
-        { label: t('ターミナルで開く'), icon: G.terminal, shortcut: keyLabel('terminal', 'Ctrl+`'), disabled: home || ro, action: () => void api.shell.openTerminal(pane.tab.path) },
-        ...(apps.code ? [{ label: t('{app} で開く', { app: apps.code }), icon: G.code, shortcut: keyLabel('vscode', ''), disabled: home || ro, action: () => openInCode(pane.tab.path) }] : []),
+        { label: t('フォルダーのサイズを計算'), icon: G.size, shortcut: keyLabel('size', 'Alt+S'), disabled: !pane.selectedEntries.some((e) => e.isDir) || ro || mtp, action: () => pane.computeSelectedSizes() },
+        { label: t('中身が同じファイルを探す…'), icon: G.twins, shortcut: keyLabel('dupes', ''), disabled: home || ro || mtp, action: () => void findDuplicates(pane) },
+        { label: t('ターミナルで開く'), icon: G.terminal, shortcut: keyLabel('terminal', 'Ctrl+`'), disabled: home || ro || mtp, action: () => openTerminal(pane.tab.path) },
+        ...(apps.code ? [{ label: t('{app} で開く', { app: apps.code }), icon: G.code, shortcut: keyLabel('vscode', ''), disabled: home || ro || mtp, action: () => openInCode(pane.tab.path) }] : []),
         ...(feature('history')
           ? [
               { separator: true },
               { label: t('操作の履歴…'), icon: G.history, shortcut: keyLabel('history', 'Ctrl+Shift+H'), action: () => host.openHistory('steps') },
-              { label: t('このフォルダーで削除した項目…'), icon: G.binRestore, shortcut: keyLabel('deletedHere', ''), disabled: home || ro, action: () => host.openHistory('deleted') }
+              { label: t('このフォルダーで削除した項目…'), icon: G.binRestore, shortcut: keyLabel('deletedHere', ''), disabled: home || ro || mtp, action: () => host.openHistory('deleted') }
             ]
           : []),
         // the home page is this app's この PC: Explorer's …　there has these two (E5)
@@ -188,10 +206,20 @@ export class CommandBar {
     // buttons put the keyboard on <body>)
     root.addEventListener('mousedown', (e) => e.preventDefault())
     // (a frame later: fitting changes the bar's own width, which would otherwise report back in the same frame)
-    new ResizeObserver(() => requestAnimationFrame(() => this.fit())).observe(root)
-    window.addEventListener('resize', () => this.fit())
+    const scheduleFit = (): void => {
+      if (this.fitRaf) return
+      this.fitRaf = requestAnimationFrame(() => {
+        this.fitRaf = 0
+        this.fit()
+      })
+    }
+    new ResizeObserver(scheduleFit).observe(root)
+    window.addEventListener('resize', scheduleFit)
   }
 
+  private fitRaf = 0
+  /** signature of button visibility & label lengths so update() skips fit() (and layout reads) on cursor/selection moves */
+  private lastFitSig = ''
   /** ids of the buttons moved into … because the bar ran out of room (last first) */
   private overflowed: string[] = []
   /**
@@ -206,7 +234,7 @@ export class CommandBar {
     this.overflowed = []
     if (fits()) return
     root.classList.add('compact')
-    for (const id of ['compare', 'toOtherMove', 'toOtherCopy', 'binRestore', 'binEmpty', 'view', 'sort', 'delete', 'rename', 'paste', 'copy', 'cut', 'new']) {
+    for (const id of ['compare', 'toOtherMove', 'toOtherCopy', 'extract', 'binRestore', 'binEmpty', 'view', 'sort', 'delete', 'rename', 'paste', 'copy', 'cut', 'new']) {
       if (fits()) break
       const b = this.btns.get(id)
       if (!b || b.hidden) continue
@@ -241,8 +269,14 @@ export class CommandBar {
   private button(id: string, icon: string, title: () => string, fn: () => void, label?: string): HTMLButtonElement {
     const b = document.createElement('button')
     b.className = 'cmd' + (label ? ' labeled' : '')
-    b.title = title()
-    b.addEventListener('pointerenter', () => (b.title = title()))
+    const tip = title()
+    b.title = tip
+    b.setAttribute('aria-label', label ?? tip.split('  ')[0])
+    b.addEventListener('pointerenter', () => {
+      const next = title()
+      b.title = next
+      if (!label) b.setAttribute('aria-label', next.split('  ')[0])
+    })
     b.append(svgIcon(icon))
     if (label) b.append(Object.assign(document.createElement('span'), { textContent: label }))
     b.addEventListener('click', () => {
@@ -262,6 +296,9 @@ export class CommandBar {
     const b = document.createElement('button')
     b.className = 'cmd' + (label ? ' labeled' : '') + ' has-menu'
     b.title = title
+    b.setAttribute('aria-label', label || title)
+    b.setAttribute('aria-haspopup', 'menu')
+    b.setAttribute('aria-expanded', 'false')
     b.append(svgIcon(icon))
     if (label) {
       b.append(Object.assign(document.createElement('span'), { textContent: label }))
@@ -280,11 +317,20 @@ export class CommandBar {
         return
       }
       const r = b.getBoundingClientRect()
-      for (const x of this.btns.values()) x.classList.remove('open')
+      for (const x of this.btns.values()) {
+        x.classList.remove('open')
+        if (x.hasAttribute('aria-expanded')) x.setAttribute('aria-expanded', 'false')
+      }
       // pressed while its menu is up — and no longer once the menu goes, however it goes (Esc, an item chosen with
       // Enter, another window: the button stayed pressed until the next click anywhere)
-      showMenu(r.left, r.bottom + 4, items(), undefined, { onClose: () => b.classList.remove('open') })
+      showMenu(r.left, r.bottom + 4, items(), undefined, {
+        onClose: () => {
+          b.classList.remove('open')
+          b.setAttribute('aria-expanded', 'false')
+        }
+      })
       b.classList.add('open')
+      b.setAttribute('aria-expanded', 'true')
     })
     this.root.append(b)
     this.btns.set(id, b)
@@ -303,15 +349,19 @@ export class CommandBar {
     const p = this.host.active()
     return p.isTrash && p.trash.pickedCount ? t('選んだ項目を元の場所に戻す') : t('すべての項目を元の場所に戻す')
   }
+  private extractLabel(): string {
+    return this.host.active().inArchive ? t('書庫と同じフォルダーに取り出す') : t('ここに展開')
+  }
 
   /** Enable what makes sense for the active pane's current state. */
   update(): void {
     const pane = this.host.active()
     const home = pane.isPage
     const bin = pane.isTrash
-    const sel = home ? 0 : pane.selectedPaths.length
+    const sel = home ? 0 : pane.selectedCount
     // inside an archive (shown read-only) only what reads: copy, and taking items to the other side
     const ro = pane.inArchive
+    const mtpRoot = pane.inMtpRoot
     const set = (id: string, on: boolean): void => {
       const b = this.btns.get(id)
       if (b) b.disabled = !on
@@ -319,26 +369,38 @@ export class CommandBar {
     // (a list of results — search, フラット表示, a label's — has no folder of its own to make or paste into: off, as
     // Explorer's are in search results; on, they were pressed and refused)
     const found = !home && !!pane.tab.search
-    set('new', !home && !ro && !found)
-    set('cut', sel > 0 && !ro)
+    set('new', !home && !ro && !found && !mtpRoot)
+    set('cut', sel > 0 && !ro && !mtpRoot)
     set('copy', sel > 0)
-    set('paste', !home && !ro && !found && canPaste()) // (on only with something to paste, as in Explorer)
-    set('rename', sel > 0 && !ro)
+    set('paste', !home && !ro && !found && !mtpRoot && canPaste()) // (on only with something to paste, as in Explorer)
+    set('rename', sel > 0 && !ro && !mtpRoot)
     // (the recycle bin page: 削除 is out of the bin for good, for the items selected there)
-    set('delete', bin ? pane.trash.pickedCount > 0 : sel > 0 && !ro)
+    set('delete', bin ? pane.trash.pickedCount > 0 : sel > 0 && !ro && !mtpRoot)
     set('sort', !home || bin)
     set('view', !home)
     set('toOtherCopy', sel > 0)
-    set('toOtherMove', sel > 0 && !ro)
+    set('toOtherMove', sel > 0 && !ro && !mtpRoot)
     for (const el of this.trashBtns) el.hidden = !bin
     if (bin) {
       const restore = this.btns.get('binRestore')!
       const label = this.binRestoreLabel()
       const span = restore.querySelector('span')
       if (span && span.textContent !== label) span.textContent = label
+      restore.setAttribute('aria-label', label)
       restore.title = this.binRestoreTitle()
       restore.disabled = !pane.trash.count
       this.btns.get('binEmpty')!.disabled = !pane.trash.canEmpty
+    }
+    const showExtract = !home && !pane.inMtp && (ro || pane.allSelectedArchives)
+    for (const el of this.archiveBtns) el.hidden = !showExtract
+    if (showExtract) {
+      const btn = this.btns.get('extract')!
+      const label = this.extractLabel()
+      const span = btn.querySelector('span')
+      if (span && span.textContent !== label) span.textContent = label
+      btn.setAttribute('aria-label', label)
+      btn.title = withKey(label, keyLabel('unzip', ''))
+      btn.disabled = ro && !!pane.tab.locked
     }
     // (the two-pane buttons act on a folder's items: on the recycle bin page they make room for its own two, which in an
     // icons-only bar stood next to 削除 as a second bin)
@@ -351,7 +413,12 @@ export class CommandBar {
       // (a screen reader says whether it is on: the look alone told it)
       cmp.setAttribute('aria-pressed', String(this.host.compareOn()))
     }
-    this.fit() // (the two-pane buttons came or went)
+    let fitSig = ''
+    for (const [id, b] of this.btns) fitSig += `${id}:${b.hidden ? 0 : 1}:${b.textContent?.length ?? 0};`
+    if (fitSig !== this.lastFitSig) {
+      this.lastFitSig = fitSig
+      this.fit() // only when button visibility or label length actually changed
+    }
   }
 }
 

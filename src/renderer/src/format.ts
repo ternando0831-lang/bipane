@@ -93,7 +93,7 @@ export function typeLabel(e: Entry): string {
   return t('{ext} ファイル', { ext: key.slice(1).toUpperCase() })
 }
 
-const collator = new Intl.Collator(['ja', 'en'], { numeric: true, sensitivity: 'base' })
+export const collator = new Intl.Collator(['ja', 'en'], { numeric: true, sensitivity: 'base' })
 
 /** Sortable columns of the details view (also the column identifiers for the header). */
 export type SortKey = 'name' | 'ext' | 'size' | 'mtime' | 'birthtime' | 'attrs' | 'taken' | 'dims' | 'duration'

@@ -11,12 +11,13 @@ import os from 'node:os'
 import path from 'node:path'
 import type { DirListing, Entry } from '@shared/types'
 import { isArchiveExt, safeName, STREAM_EXTS } from '@shared/archives'
+import { evictUnwrappedOrder, hasTempRoom, UNWRAPPED_MAX_BYTES } from '@shared/archive-limits'
 import { t } from '@shared/i18n'
 import { extractZipItems, zipItems } from './archive'
 import { build, find, normParts, walk, type Node } from './archivetree'
 import { describeError, typeNamesFor } from './listing'
 import { forgetPassword, passwordFor } from './passwords'
-import { ArchiveError, archiveOptions, damagedItem, extract7zItems, isNotArchive, list7zItems, unwrapStream, type Run } from './sevenzip'
+import { ArchiveError, archiveOptions, damagedItem, extract7zItems, isNotArchive, KEEP_FREE, list7zItems, unwrapStream, type Run } from './sevenzip'
 import { markFromInternet, zoneOf } from './zone'
 
 /** past this many items an archive is not opened as a folder (a disc image of a million files): extract it instead */
@@ -35,17 +36,76 @@ interface Tree {
   source: string
   /** the folder that .tar is in: removed with the tree, once nothing is reading it */
   unwrapped?: string
+  /** size in bytes of the unwrapped .tar file on disk (used to cap %TEMP% usage across cached trees) */
+  unwrappedBytes?: number
   users: number
   dropped: boolean
+}
+
+interface ActiveRead {
+  stop: () => void
+  forceStop?: () => Promise<void>
+  done: Promise<unknown>
+  tempDir?: string
 }
 
 class TooMany extends Error {}
 
 const trees = new Map<string, Tree>()
 const reading = new Map<string, Promise<Tree>>()
+const activeReads = new Set<ActiveRead>()
 
-function tooMany(count: number): void {
-  if (count > MAX_ITEMS) throw new TooMany(t('項目が多すぎるため（{n} 件）、フォルダーとしては開けません。展開してから開いてください', { n: count.toLocaleString() }))
+export function hasActiveArchiveReads(): boolean {
+  return activeReads.size > 0
+}
+
+/**
+ * Stop all in-flight archive reads / temp extractions on quit. Sends cooperative cancel first, waits up to
+ * `timeoutMs` for NODEFS handles and `finally` cleanup, then terminates stubborn workers to unblock exit and
+ * runs best-effort sync removal on any remaining temp directories (locked leftovers are reaped on next start).
+ */
+export async function cancelArchiveReads(timeoutMs = 2500): Promise<void> {
+  const snapshot = [...activeReads]
+  if (!snapshot.length) return
+  for (const r of snapshot) {
+    try {
+      r.stop()
+    } catch {
+      /* ignore */
+    }
+  }
+  const waitOne = async (r: ActiveRead): Promise<void> => {
+    let tm: ReturnType<typeof setTimeout> | null = null
+    const raced = await Promise.race([
+      r.done.then(
+        () => 'done' as const,
+        () => 'done' as const
+      ),
+      new Promise<'timeout'>((res) => {
+        tm = setTimeout(() => res('timeout'), timeoutMs)
+      })
+    ])
+    if (tm) clearTimeout(tm)
+    if (raced === 'timeout' && r.forceStop) await r.forceStop().catch(() => undefined)
+    if (r.tempDir) {
+      try {
+        rmSync(r.tempDir, { recursive: true, force: true })
+      } catch {
+        /* EBUSY from terminated NODEFS handle: swept on next start by sweepTemp() */
+      }
+    }
+  }
+  await Promise.allSettled(snapshot.map(waitOne))
+}
+
+function tooMany(count: number, overflow = false): void {
+  if (overflow || count > MAX_ITEMS) {
+    throw new TooMany(
+      overflow
+        ? t('項目が多すぎるため（{n} 件超）、フォルダーとしては開けません。展開してから開いてください', { n: MAX_ITEMS.toLocaleString() })
+        : t('項目が多すぎるため（{n} 件）、フォルダーとしては開けません。展開してから開いてください', { n: count.toLocaleString() })
+    )
+  }
 }
 
 const hash = (s: string): string => createHash('sha1').update(s).digest('hex').slice(0, 16)
@@ -59,50 +119,78 @@ async function read(file: string, stamp: string): Promise<Tree> {
   const base = { file, stamp, users: 0, dropped: false }
   const ext = path.extname(file).toLowerCase()
   const opts = { mac: archiveOptions.mac }
-  if (ext === '.zip') {
-    try {
-      const z = await zipItems(file, MAX_ITEMS)
-      tooMany(z.count)
-      // a method yauzl cannot decode (BZip2, Deflate64…): 7-Zip takes the items out, by the names 7-Zip reads — so the
-      // tree is 7-Zip's listing below. Built from yauzl's names (read in the PC's code page), a Shift_JIS zip showed the
-      // right names, but none of them could be opened or copied: 7-Zip knew them by others (R4)
-      if (!z.needs7z) return { ...base, root: build(z.items, opts), reader: 'zip', source: file }
-    } catch (err) {
-      if (err instanceof TooMany) throw err
-      // not a zip yauzl can read (a self-extracting one, a split one, another format named .zip): 7-Zip tries
-    }
+  let resolveDone!: () => void
+  const done = new Promise<void>((res) => (resolveDone = res))
+  let curRun: Run | null = null
+  let stopped = false
+  const active: ActiveRead = {
+    stop: () => {
+      stopped = true
+      curRun?.cancel()
+    },
+    forceStop: () => (curRun ? curRun.forceStop() : Promise.resolve()),
+    done
   }
-  const password = passwordFor(file, stamp)
-  let l: Awaited<ReturnType<typeof list7zItems>>
+  activeReads.add(active)
+  const track = (r: Run): void => {
+    curRun = r
+    if (stopped) r.cancel()
+  }
   try {
-    l = await list7zItems(file, MAX_ITEMS, undefined, password)
-  } catch (err) {
-    if (!(err instanceof ArchiveError) || !err.password) throw err
-    if (err.password === 'wrong') forgetPassword(file)
-    throw new Locked(t('パスワードで保護されています（名前も暗号化されています）'))
-  }
-  if (!l) throw new Error(t('中止しました'))
-  tooMany(l.count)
-  // a compressed tarball (x.tar.gz): its one item is the .tar — taken off once, and the tar is what is shown
-  const one = l.items.length === 1 ? l.items[0] : null
-  if (STREAM_EXTS.has(ext) && one && !one.isDir && /\.tar$/i.test(one.path) && normParts(one.path)) {
-    const into = path.join(tmpRoot('exploreme-arch'), `${hash(file.toLowerCase() + '|' + stamp)}-${process.pid}-${++unwrapSeq}`)
-    await fs.rm(into, { recursive: true, force: true }).catch(() => undefined)
-    await fs.mkdir(into, { recursive: true })
-    try {
-      const tar = await unwrapStream(file, one.path, into)
-      if (!tar) throw new Error(t('中止しました'))
-      const inner = await list7zItems(tar, MAX_ITEMS)
-      if (!inner) throw new Error(t('中止しました'))
-      tooMany(inner.count)
-      return { ...base, root: build(inner.items, opts), reader: '7z', source: tar, unwrapped: into }
-    } catch (err) {
-      await fs.rm(into, { recursive: true, force: true }).catch(() => undefined)
-      if (!isNotArchive(err)) throw err
-      // named .tar but not one: the outer layer's one file is what there is to show
+    if (ext === '.zip') {
+      try {
+        const z = await zipItems(file, MAX_ITEMS)
+        tooMany(z.count)
+        // a method yauzl cannot decode (BZip2, Deflate64…): 7-Zip takes the items out, by the names 7-Zip reads — so the
+        // tree is 7-Zip's listing below. Built from yauzl's names (read in the PC's code page), a Shift_JIS zip showed the
+        // right names, but none of them could be opened or copied: 7-Zip knew them by others (R4)
+        if (!z.needs7z) return { ...base, root: build(z.items, opts), reader: 'zip', source: file }
+      } catch (err) {
+        if (err instanceof TooMany) throw err
+        // not a zip yauzl can read (a self-extracting one, a split one, another format named .zip): 7-Zip tries
+      }
     }
+    if (stopped) throw new Error(t('中止しました'))
+    const password = passwordFor(file, stamp)
+    let l: Awaited<ReturnType<typeof list7zItems>>
+    try {
+      l = await list7zItems(file, MAX_ITEMS, track, password)
+    } catch (err) {
+      if (!(err instanceof ArchiveError) || !err.password) throw err
+      if (err.password === 'wrong') forgetPassword(file)
+      throw new Locked(t('パスワードで保護されています（名前も暗号化されています）'))
+    }
+    if (!l || stopped) throw new Error(t('中止しました'))
+    tooMany(l.count, l.overflow)
+    // a compressed tarball (x.tar.gz): its one item is the .tar — taken off once, and the tar is what is shown
+    const one = l.items.length === 1 ? l.items[0] : null
+    if (STREAM_EXTS.has(ext) && one && !one.isDir && /\.tar$/i.test(one.path) && normParts(one.path)) {
+      const into = path.join(tmpRoot('exploreme-arch'), `${hash(file.toLowerCase() + '|' + stamp)}-${process.pid}-${++unwrapSeq}`)
+      active.tempDir = into
+      await fs.rm(into, { recursive: true, force: true }).catch(() => undefined)
+      await fs.mkdir(into, { recursive: true })
+      try {
+        const tar = await unwrapStream(file, one.path, into, track)
+        if (!tar || stopped) throw new Error(t('中止しました'))
+        const inner = await list7zItems(tar, MAX_ITEMS, track)
+        if (!inner || stopped) throw new Error(t('中止しました'))
+        tooMany(inner.count, inner.overflow)
+        const unwrappedBytes = (await fs.stat(tar).catch(() => null))?.size ?? 0
+        active.tempDir = undefined
+        return { ...base, root: build(inner.items, opts), reader: '7z', source: tar, unwrapped: into, unwrappedBytes }
+      } catch (err) {
+        await fs.rm(into, { recursive: true, force: true }).catch(() => undefined)
+        active.tempDir = undefined
+        if (!isNotArchive(err)) throw err
+        // named .tar but not one: the outer layer's one file is what there is to show
+      }
+    }
+    return { ...base, root: build(l.items, opts), reader: '7z', source: file }
+  } finally {
+    curRun = null
+    activeReads.delete(active)
+    resolveDone()
   }
-  return { ...base, root: build(l.items, opts), reader: '7z', source: file }
 }
 
 /** 設定 → Mac の付属ファイルを除く changed: every tree is read again (with or without them) when next shown. */
@@ -142,7 +230,16 @@ async function treeOf(file: string): Promise<Tree> {
       const old = trees.get(key)
       if (old) drop(old)
       trees.set(key, tree)
-      while (trees.size > KEEP) drop(trees.values().next().value as Tree)
+      const evict = evictUnwrappedOrder(
+        [...trees.entries()].map(([k, tr]) => ({ key: k, users: tr.users, unwrappedBytes: tr.unwrappedBytes ?? 0 })),
+        KEEP,
+        UNWRAPPED_MAX_BYTES,
+        key
+      )
+      for (const k of evict) {
+        const tr = trees.get(k)
+        if (tr) drop(tr)
+      }
       return tree
     })
     .finally(() => reading.delete(readKey))
@@ -243,6 +340,8 @@ interface Ctl {
   cancelled: boolean
   /** stops what is being taken out right now */
   stop?: () => void
+  /** forcibly terminates a stuck 7-Zip worker on app quit */
+  forceStop?: () => Promise<void>
 }
 
 /**
@@ -299,6 +398,7 @@ async function takeOut(
     // extraction after all
     let run: Run | null = null
     ctl.stop = () => run?.cancel()
+    ctl.forceStop = () => (run ? run.forceStop() : Promise.resolve())
     // the full extraction leaves out what cannot come out anywhere in the archive: a password-protected item would stop
     // it at "Enter password" (no terminal), failing the items asked for with it
     const never = walk(tree.root)
@@ -361,6 +461,7 @@ async function takeOut(
     return !ctl.cancelled
   } finally {
     ctl.stop = undefined
+    ctl.forceStop = undefined
     tree.users--
     if (tree.dropped && !tree.users && tree.unwrapped) void fs.rm(tree.unwrapped, { recursive: true, force: true }).catch(() => undefined)
   }
@@ -516,22 +617,63 @@ async function takeOutInto(tree: Tree, node: Node, dir: string): Promise<string>
   await fs.rm(work, { recursive: true, force: true }).catch(() => undefined)
   await fs.mkdir(work, { recursive: true })
   const notes: string[] = []
+  let resolveDone!: () => void
+  const done = new Promise<void>((res) => (resolveDone = res))
+  const ctl: Ctl = { cancelled: false }
+  const active: ActiveRead = {
+    stop: () => {
+      ctl.cancelled = true
+      ctl.stop?.()
+    },
+    forceStop: () => {
+      ctl.cancelled = true
+      return ctl.forceStop ? ctl.forceStop() : Promise.resolve()
+    },
+    done,
+    tempDir: work
+  }
+  activeReads.add(active)
+  let outOfRoom = false
+  let checkingRoom = false
+  let roomTimer: ReturnType<typeof setInterval> | null = null
   try {
-    // %TEMP% is on the system drive: an item bigger than the room there is not taken out to be opened (filling that
-    // drive stalls Windows itself). Copying it out to a folder of one's choice still checks against that folder
+    // %TEMP% is on the system drive: keep KEEP_FREE headroom so a large archive entry cannot stall Windows.
     const need = walk(node).reduce((n, x) => n + (x.isDir ? 0 : x.size), 0)
     const st = await Promise.race([fs.statfs(work).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 3000))])
-    if (st && need > st.bavail * st.bsize) throw new Error(t('一時フォルダーのドライブに空きが足りないため開けません。ほかの場所へコピーしてから開いてください'))
-    const ok = await takeOut(tree, [node], work, { cancelled: false }, notes, () => undefined, { bytes: Infinity, fs: '' })
+    if (st && !hasTempRoom(st.bavail * st.bsize, need, KEEP_FREE))
+      throw new Error(t('一時フォルダーのドライブに空きが足りないため開けません。ほかの場所へコピーしてから開いてください'))
+    roomTimer = setInterval(() => {
+      if (checkingRoom || outOfRoom || ctl.cancelled) return
+      checkingRoom = true
+      void fs
+        .statfs(work)
+        .then((s) => {
+          if (s.bavail * s.bsize < KEEP_FREE) {
+            outOfRoom = true
+            ctl.cancelled = true
+            ctl.stop?.()
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          checkingRoom = false
+        })
+    }, 500)
+    const ok = await takeOut(tree, [node], work, ctl, notes, () => undefined, { bytes: Infinity, fs: '' })
+    if (outOfRoom) throw new Error(t('一時フォルダーのドライブに空きが足りないため開けません。ほかの場所へコピーしてから開いてください'))
     const got = path.join(work, ...node.parts.map(safeName))
     if (!ok || !(await fs.lstat(got).then(() => true, () => false))) throw new Error(notes[0] ?? t('書庫から取り出せませんでした'))
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined)
     await fs.rename(work, dir)
+    active.tempDir = undefined
     // read-only: an app that opens it says so (Word offers 名前を付けて保存), rather than saving edits into a copy under
     // %TEMP% that is swept a day later — they never went back into the archive (R4)
     if (!node.isDir) await fs.chmod(target, 0o444).catch(() => undefined)
     return target
   } finally {
+    if (roomTimer) clearInterval(roomTimer)
+    activeReads.delete(active)
+    resolveDone()
     await fs.rm(work, { recursive: true, force: true }).catch(() => undefined)
   }
 }

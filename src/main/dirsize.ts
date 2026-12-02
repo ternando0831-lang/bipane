@@ -1,6 +1,10 @@
 import { WebContents } from 'electron'
-import type { DirSizeProgress, Entry } from '@shared/types'
-import { describeError, listDir } from './listing'
+import type { DirListing, DirSizeProgress } from '@shared/types'
+import { isMtpPath } from '@shared/mtp'
+import { A_DIRECTORY, TAG_MOUNT_POINT, TAG_SYMLINK } from '@shared/rows'
+import { t } from '@shared/i18n'
+import { describeError, listRaw } from './listing'
+import { joinPrefix } from './rows'
 import { onDirChanged, registerJob } from './fsops'
 import { listDeadline, netCall } from './netguard'
 
@@ -12,7 +16,23 @@ interface Cached {
 }
 
 const TTL = 60_000
+const CACHE_MAX = 2000
 const cache = new Map<string, Cached>()
+
+function setCache(key: string, v: Cached): void {
+  cache.delete(key)
+  cache.set(key, v)
+  if (cache.size <= CACHE_MAX) return
+  const now = Date.now()
+  for (const [k, c] of cache) {
+    if (now - c.at >= TTL) cache.delete(k)
+  }
+  while (cache.size > CACHE_MAX) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined) break
+    cache.delete(oldest)
+  }
+}
 
 // a change anywhere below a cached folder makes its total stale
 onDirChanged((dir) => {
@@ -31,13 +51,20 @@ export async function dirSize(req: { id: string; path: string; fresh?: boolean }
   const send = (p: Partial<DirSizeProgress>): void => {
     if (!wc.isDestroyed()) wc.send('fs:dirSize', { id: req.id, path: req.path, bytes: 0, files: 0, dirs: 0, done: false, ...p })
   }
+  if (isMtpPath(req.path)) {
+    send({ done: true, error: t('ポータブル デバイスではフォルダーのサイズを計算できません') })
+    return
+  }
   // `fresh`: the page knows the total is from before (a drop onto the folder's row, a delete from a search's results —
   // changes the watches here do not see) or was asked again: the minute kept here gave it back as new (R5)
   const hit = req.fresh === true ? undefined : cache.get(key)
   if (hit && Date.now() - hit.at < TTL) {
+    cache.delete(key)
+    cache.set(key, hit)
     send({ bytes: hit.bytes, files: hit.files, dirs: hit.dirs, done: true })
     return
   }
+  if (hit) cache.delete(key)
   let cancelled = false
   const unregister = registerJob(req.id, () => {
     cancelled = true
@@ -60,15 +87,32 @@ export async function dirSize(req: { id: string; path: string; fresh?: boolean }
       busy++
       try {
         // (a server that stops answering: left alone at once, not 60 seconds per folder still to count — R5)
-        const res = await netCall(dir, () => listDir(dir), listDeadline(), (r) => (r.error && !r.denied ? r.errorCode || true : false)).catch(() => ({ entries: [] as Entry[] }))
-        for (const e of res.entries) {
-          if (e.isLink) continue
-          if (e.isDir) {
-            dirs++
-            stack.push(e.path)
-          } else {
-            files++
-            bytes += e.size
+        const res = await netCall(dir, () => listRaw(dir), listDeadline(), (r) => (r.error && !r.denied ? r.errorCode || true : false)).catch(
+          (): DirListing => ({ path: dir, entries: [] })
+        )
+        if (res.rows) {
+          const prefix = res.prefix ?? joinPrefix(dir)
+          for (const r of res.rows) {
+            const tag = r[5]
+            if (tag === TAG_MOUNT_POINT || tag === TAG_SYMLINK) continue
+            if (r[1] & A_DIRECTORY) {
+              dirs++
+              stack.push(prefix + r[0])
+            } else {
+              files++
+              bytes += r[2]
+            }
+          }
+        } else {
+          for (const e of res.entries) {
+            if (e.isLink) continue
+            if (e.isDir) {
+              dirs++
+              stack.push(e.path)
+            } else {
+              files++
+              bytes += e.size
+            }
           }
         }
       } finally {
@@ -86,7 +130,7 @@ export async function dirSize(req: { id: string; path: string; fresh?: boolean }
     if (cancelled) {
       send({ bytes, files, dirs, done: true, error: 'cancelled' })
     } else {
-      cache.set(key, { bytes, files, dirs, at: Date.now() })
+      setCache(key, { bytes, files, dirs, at: Date.now() })
       send({ bytes, files, dirs, done: true })
     }
   } catch (err) {

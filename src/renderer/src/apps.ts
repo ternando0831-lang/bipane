@@ -11,6 +11,10 @@ export function openInCode(path: string): void {
   void api.shell.openInCode(path).catch((err: Error) => void alert(t('開けませんでした'), err.message))
 }
 
+export function openTerminal(path: string): void {
+  void api.shell.openTerminal(path).catch((err: Error) => void alert(t('開けませんでした'), err.message))
+}
+
 /** Windows' share sheet for files (folders cannot be shared there). */
 export function shareFiles(paths: string[]): void {
   if (!paths.length) return

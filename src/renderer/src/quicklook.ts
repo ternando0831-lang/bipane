@@ -191,6 +191,7 @@ export class QuickLook {
     this.overlay.tabIndex = -1
     this.overlay.setAttribute('role', 'dialog')
     this.overlay.setAttribute('aria-modal', 'true')
+    this.overlay.setAttribute('aria-label', t('クイックルック'))
     // a click on the dimmed backdrop closes it; clicks inside the box are for the content (video controls, links). The
     // press's own focusing is held back: the backdrop it was on has gone by then, and Chromium put the keyboard on <body>
     // after closed() gave it to the list — ↑↓ did nothing until a click (found 2026-10-23)

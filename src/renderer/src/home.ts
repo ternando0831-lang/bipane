@@ -72,7 +72,10 @@ export class HomeView {
       if (e.button !== 0 || (e.target as HTMLElement).closest('.hcard, button, a, input')) return
       const had = this.root.querySelectorAll<HTMLElement>('.hcard.selected')
       if (!had.length) return
-      for (const x of had) x.classList.remove('selected')
+      for (const x of had) {
+        x.classList.remove('selected')
+        x.setAttribute('aria-selected', 'false')
+      }
       this.lastPath = null
       this.host.picked?.(null, false)
     })
@@ -109,7 +112,7 @@ export class HomeView {
     }
     if (e.altKey) return
     // PageUp / PageDown: a pageful of cards on (they scrolled the page and left the card picked out of sight)
-    if (e.key === 'PageDown' || e.key === 'PageUp') {
+    if (!e.ctrlKey && (e.key === 'PageDown' || e.key === 'PageUp')) {
       e.preventDefault()
       if (cur < 0) return go(0)
       const rows = Math.max(1, Math.floor(this.root.clientHeight / Math.max(1, cards[cur].offsetHeight)) - 1)
@@ -166,8 +169,14 @@ export class HomeView {
 
   /** The card the click or the keys are on: selected, as an item in Explorer's home (the others not). */
   private select(c: HTMLElement): void {
-    for (const x of this.root.querySelectorAll<HTMLElement>('.hcard.selected')) if (x !== c) x.classList.remove('selected')
+    for (const x of this.root.querySelectorAll<HTMLElement>('.hcard.selected')) {
+      if (x !== c) {
+        x.classList.remove('selected')
+        x.setAttribute('aria-selected', 'false')
+      }
+    }
     c.classList.add('selected')
+    c.setAttribute('aria-selected', 'true')
     const path = c.dataset['path']
     if (!path) return
     this.lastPath = path
@@ -177,6 +186,8 @@ export class HomeView {
   private card(opts: { label: string; sub?: string; path: string; isDir: boolean; icon: Node; menu?: MenuItem[]; menuFn?: () => MenuItem[] | undefined; fill?: number; pinnable?: boolean }): HTMLElement {
     const c = el('div', 'hcard')
     c.tabIndex = 0
+    c.setAttribute('role', 'option')
+    c.setAttribute('aria-selected', 'false')
     c.title = opts.path
     c.dataset['path'] = opts.path
     c.dataset['dir'] = opts.isDir ? '1' : '0'
@@ -277,9 +288,13 @@ export class HomeView {
   private section(title: string, iconPath: string, cards: HTMLElement[], cls = ''): HTMLElement | null {
     if (!cards.length) return null
     const s = el('section', 'hsec ' + cls)
-    const h = el('div', 'hsec-head')
+    const headId = `hsec-${++homeSecSeq}`
+    const h = el('h2', 'hsec-head')
+    h.id = headId
     h.append(icon(iconPath), el('span', '', title))
     const grid = el('div', 'hgrid')
+    grid.setAttribute('role', 'listbox')
+    grid.setAttribute('aria-labelledby', headId)
     grid.append(...cards)
     s.append(h, grid)
     return s
@@ -395,6 +410,7 @@ export class HomeView {
 
 /** each card's way of opening what it shows (Enter, the double click) */
 const openers = new WeakMap<HTMLElement, (where: NavWhere) => void>()
+let homeSecSeq = 0
 
 /**
  * The card in the nearest row below (`dir` 1) or above (-1) the one at `cur`, the one closest under / over its middle —

@@ -2,11 +2,11 @@ import { t } from '@shared/i18n'
 import { api } from './api'
 import { baseName, hasDragPaths, parentOf, readDragPaths, stubEntry } from './format'
 import { iconEl } from './icons'
-import { undoToast } from './dialog'
+import { infoToast, undoToast } from './dialog'
 import { showMenu } from './menu'
 import { onOpCompleted } from './ops'
 import { keyLabel } from './keys'
-import { inTray, settings, trayAdd, trayRemove } from './state'
+import { inTray, setTray, settings, trayAdd, trayRemove } from './state'
 import { keepFocus } from './sidebar'
 
 export interface TrayHost {
@@ -45,8 +45,10 @@ export class TrayPanel {
     const mk = (label: string, title: string, fn: () => void): HTMLButtonElement => {
       const b = document.createElement('button')
       b.className = 'tray-btn'
+      b.tabIndex = -1
       b.textContent = label
       b.title = title
+      b.addEventListener('mousedown', (e) => e.preventDefault())
       b.addEventListener('click', fn)
       return b
     }
@@ -94,6 +96,10 @@ export class TrayPanel {
    *  took along leaves the tray (see onOpCompleted above). */
   transfer(kind: 'move' | 'copy'): void {
     const paths = this.validPaths()
+    if (!paths.length) {
+      if (settings.tray.length) infoToast(t('仮置き中の項目が見つかりませんでした'), 3500)
+      return
+    }
     if (kind === 'copy') return void this.host.transfer('copy', paths)
     for (const p of paths) this.moving.add(p.toLowerCase())
     void Promise.resolve(this.host.transfer('move', paths)).finally(() => {
@@ -123,12 +129,12 @@ export class TrayPanel {
   clear(): void {
     const was = settings.tray.slice()
     if (!was.length) return
-    settings.tray = []
+    setTray([])
     this.host.changed()
     this.render()
     // (up to 200 gathered items went with one click, no question and no way back: R4)
     undoToast(t('仮置きを空にしました（{n} 件）', { n: was.length }), () => {
-      settings.tray = was
+      setTray(was)
       this.host.changed()
       this.render()
       void this.validate()
@@ -191,7 +197,9 @@ export class TrayPanel {
       row.append(text)
       const x = document.createElement('button')
       x.className = 'tray-x'
+      x.tabIndex = -1
       x.title = t('仮置きから外す')
+      x.setAttribute('aria-label', t('仮置きから外す'))
       x.textContent = '×'
       x.addEventListener('click', (e) => {
         e.stopPropagation()

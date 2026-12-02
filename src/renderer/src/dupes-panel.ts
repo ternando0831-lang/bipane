@@ -27,7 +27,7 @@ const MIN_SIZES: Array<[number, () => string]> = [
 const SHOW_MAX = 500
 
 export async function findDuplicates(pane: PaneView): Promise<void> {
-  if (pane.isPage || pane.inArchive) return
+  if (pane.isPage || pane.inArchive || pane.inMtp) return
   const root = pane.tab.path
   // ---- where and how small ----
   const sub = el('input')

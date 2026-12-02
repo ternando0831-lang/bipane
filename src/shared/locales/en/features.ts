@@ -516,7 +516,6 @@ export const features: Record<string, Phrase> = {
   "最近の行き先": "Recent destinations",
   "名前で絞り込むか、パスを入力": "Narrow by name, or type a path",
   "行き先": "Destination",
-  "Enter で、入力したパスへ": "Press Enter to use the path you typed",
   "一致する場所はありません": "No matching places",
   "コピー先を選ぶ": "Copy to",
   "移動先を選ぶ": "Move to",

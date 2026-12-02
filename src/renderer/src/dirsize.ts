@@ -16,8 +16,27 @@ export interface FolderSize {
   stale?: boolean
 }
 const TTL = 60_000
+const SIZES_MAX = 2000
 
 const sizes = new Map<string, FolderSize>()
+/** Evict expired completed entries and enforce LRU size bound without touching in-flight walks. */
+function trimSizes(): void {
+  if (sizes.size <= SIZES_MAX) return
+  const now = Date.now()
+  for (const [k, v] of sizes) {
+    if (v.done && now - (v.at ?? 0) >= TTL) sizes.delete(k)
+  }
+  if (sizes.size <= SIZES_MAX) return
+  for (const [k, v] of sizes) {
+    if (sizes.size <= SIZES_MAX) break
+    if (v.done) sizes.delete(k)
+  }
+}
+function setSize(k: string, v: FolderSize): void {
+  sizes.delete(k)
+  sizes.set(k, v)
+  trimSizes()
+}
 /** running walks: id → who wants them */
 const jobs = new Map<string, Waiting>()
 const listeners = new Set<(path: string, s: FolderSize | undefined) => void>()
@@ -49,7 +68,7 @@ export function requestSize(path: string, fresh = false, owner?: object): void {
     return
   }
   if (cur && !cur.error && !cur.stale && Date.now() - (cur.at ?? 0) < (fresh ? 3000 : TTL)) return
-  sizes.set(k, cur && !cur.error ? { ...cur, done: false, stale: false } : { bytes: 0, files: 0, dirs: 0, done: false })
+  setSize(k, cur && !cur.error ? { ...cur, done: false, stale: false } : { bytes: 0, files: 0, dirs: 0, done: false })
   incoming.push({ path, owners: owner ? new Set([owner]) : new Set(), outright: !owner })
   if (incoming.length === 1) queueMicrotask(takeIncoming)
 }
@@ -82,7 +101,14 @@ function pump(): void {
     jobs.set(id, w)
     // (always counted anew: this side has decided it is due — its own minute passed, it was marked stale, or asked again
     // — and the main process's minute gave the old total back as new, the mark gone: R5)
-    void api.fs.dirSize({ id, path: w.path, fresh: true })
+    void api.fs.dirSize({ id, path: w.path, fresh: true }).catch(() => {
+      if (!jobs.has(id)) return
+      jobs.delete(id)
+      const k = key(w.path)
+      sizes.delete(k)
+      for (const cb of listeners) cb(w.path, undefined)
+      pump()
+    })
   }
 }
 
@@ -201,7 +227,7 @@ api.fs.onDirSize((p) => {
     return
   }
   const s: FolderSize = { bytes: p.bytes, files: p.files, dirs: p.dirs, done: p.done, error: p.error, at: p.done ? Date.now() : undefined }
-  sizes.set(k, s)
+  setSize(k, s)
   if (p.done) {
     jobs.delete(p.id)
     pump()

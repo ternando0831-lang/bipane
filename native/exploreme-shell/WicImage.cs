@@ -80,7 +80,7 @@ namespace ShellHost {
       enc.Frames.Add(BitmapFrame.Create(src));
       using (var ms = new MemoryStream()) {
         enc.Save(ms);
-        return "data:" + mime + ";base64," + Convert.ToBase64String(ms.ToArray());
+        return "data:" + mime + ";base64," + Convert.ToBase64String(ms.GetBuffer(), 0, (int)ms.Length);
       }
     }
 
@@ -251,11 +251,16 @@ namespace ShellHost {
         return false;
       }
       if (f != PixelFormats.Bgra32) src = new FormatConvertedBitmap(src, PixelFormats.Bgra32, null, 0);
-      int stride = src.PixelWidth * 4;
-      var row = new byte[stride];
-      for (int y = 0; y < src.PixelHeight; y++) {
-        src.CopyPixels(new System.Windows.Int32Rect(0, y, src.PixelWidth, 1), row, stride, 0);
-        for (int i = 3; i < stride; i += 4) if (row[i] != 255) return true;
+      int w = src.PixelWidth;
+      int h = src.PixelHeight;
+      int stride = w * 4;
+      int chunk = Math.Min(64, Math.Max(1, h));
+      var buf = new byte[stride * chunk];
+      for (int y = 0; y < h; y += chunk) {
+        int rows = Math.Min(chunk, h - y);
+        src.CopyPixels(new System.Windows.Int32Rect(0, y, w, rows), buf, stride, 0);
+        int len = rows * stride;
+        for (int i = 3; i < len; i += 4) if (buf[i] != 255) return true;
       }
       return false;
     }

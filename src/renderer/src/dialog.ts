@@ -163,6 +163,8 @@ export function modal(opts: ModalOpts): Promise<string> {
   })
 }
 
+let hintSeq = 0
+
 /**
  * Text prompt. With `validate`, the reason is shown under the field while typing and OK stays disabled
  * until the value is acceptable.
@@ -177,10 +179,18 @@ export async function prompt(
   let hint!: HTMLElement
   let okBtn: HTMLButtonElement | null = null
   let problem: string | null = validate ? validate(initial) : null
+  const hintId = `dialog-hint-${++hintSeq}`
   const check = (): void => {
     problem = validate ? validate(input.value) : null
     hint.textContent = problem ?? ''
     hint.hidden = !problem
+    if (problem) {
+      input.setAttribute('aria-invalid', 'true')
+      input.setAttribute('aria-describedby', hintId)
+    } else {
+      input.removeAttribute('aria-invalid')
+      input.removeAttribute('aria-describedby')
+    }
     if (okBtn) okBtn.disabled = !!problem
   }
   const r = await modal({
@@ -189,6 +199,8 @@ export async function prompt(
       input = el('input', 'input')
       input.value = initial
       hint = el('div', 'dialog-hint')
+      hint.id = hintId
+      hint.setAttribute('role', 'alert')
       hint.hidden = true
       c.append(input, hint)
       if (validate) input.addEventListener('input', check)
@@ -247,6 +259,7 @@ export async function passwordPrompt(
 ): Promise<boolean> {
   let input!: HTMLInputElement
   let hint!: HTMLElement
+  const hintId = `dialog-hint-${++hintSeq}`
   const r = await modal({
     title,
     body: (c) => {
@@ -254,10 +267,16 @@ export async function passwordPrompt(
       const f = passwordField(t('パスワード'))
       input = f.input
       hint = el('div', 'dialog-hint')
+      hint.id = hintId
+      hint.setAttribute('role', 'alert')
       hint.hidden = true
       c.append(f.root, showPasswordToggle([input]), hint)
       if (note) c.append(el('p', 'dialog-note', note))
-      input.addEventListener('input', () => (hint.hidden = true))
+      input.addEventListener('input', () => {
+        hint.hidden = true
+        input.removeAttribute('aria-invalid')
+        input.removeAttribute('aria-describedby')
+      })
     },
     buttons: [
       { label: t('キャンセル'), value: 'cancel' },
@@ -269,11 +288,17 @@ export async function passwordPrompt(
       if (!input.value) return false
       hint.hidden = false
       hint.classList.add('pending')
+      hint.setAttribute('role', 'status')
       hint.textContent = t('確かめています…')
+      input.removeAttribute('aria-invalid')
+      input.removeAttribute('aria-describedby')
       const problem = await check(input.value)
       hint.classList.remove('pending')
       if (!problem) return true
+      hint.setAttribute('role', 'alert')
       hint.textContent = problem
+      input.setAttribute('aria-invalid', 'true')
+      input.setAttribute('aria-describedby', hintId)
       input.focus()
       input.select()
       return false

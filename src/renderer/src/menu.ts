@@ -250,6 +250,7 @@ function build(items: MenuItem[], iconRow: MenuIconButton[] | undefined, level: 
     for (const b of iconRow) {
       const btn = document.createElement('button')
       btn.className = 'menu-iconbtn'
+      btn.setAttribute('role', 'menuitem')
       btn.title = b.title
       btn.setAttribute('aria-label', b.title)
       btn.disabled = !!b.disabled
@@ -269,7 +270,9 @@ function build(items: MenuItem[], iconRow: MenuIconButton[] | undefined, level: 
   const hasIcons = items.some((it) => it.icon || it.img || it.checked !== undefined)
   for (const it of items) {
     if (it.separator) {
-      m.append(Object.assign(document.createElement('div'), { className: 'menu-sep' }))
+      const sep = Object.assign(document.createElement('div'), { className: 'menu-sep' })
+      sep.setAttribute('role', 'separator')
+      m.append(sep)
       continue
     }
     if (it.swatches) {
@@ -281,6 +284,8 @@ function build(items: MenuItem[], iconRow: MenuIconButton[] | undefined, level: 
       for (const s of it.swatches) {
         const b = document.createElement('button')
         b.className = 'menu-swatch' + (s.on ? ' on' : '')
+        b.setAttribute('role', 'menuitemcheckbox')
+        b.setAttribute('aria-checked', String(!!s.on))
         b.title = s.title
         b.setAttribute('aria-label', s.title)
         b.style.setProperty('--sw', s.color)

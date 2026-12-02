@@ -27,9 +27,10 @@ export const TEST_APP = [
 ]
 
 /** electron-builder from this repository, with these arguments (its output goes to `log`) */
-export function builder(args, log) {
+export function builder(args, log, extraEnv) {
   const out = execFileSync(process.execPath, [path.join(REPO, 'node_modules', 'electron-builder', 'cli.js'), ...args], {
     cwd: REPO,
+    env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 64 * 1024 * 1024,

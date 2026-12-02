@@ -916,6 +916,7 @@ function skipDirsCard(): HTMLElement {
   input.type = 'text'
   input.spellcheck = false
   input.placeholder = 'node_modules, .git'
+  input.setAttribute('aria-label', t('検索で入らないフォルダー'))
   const commit = (): void => {
     if (!prefs) return
     const names = sanitizeSkipDirs(input.value.split(/[,、\n]/))
@@ -1073,6 +1074,7 @@ function buildFeedback(into: HTMLElement): void {
   text.rows = 7
   text.spellcheck = false
   text.maxLength = 1500
+  text.setAttribute('aria-label', t('フィードバックの内容'))
   text.placeholder = t('不具合: どんな操作をしたら何が起きたか（期待していた動き）\n要望: どんなときに、何ができると便利か')
   const body = el('div', 's-card-body')
   body.append(text)
@@ -1712,12 +1714,16 @@ const nav = document.getElementById('s-nav-items')!
 const content = document.getElementById('s-content')!
 const main = document.getElementById('s-main')!
 const search = document.getElementById('s-search') as HTMLInputElement
+search.setAttribute('aria-label', t('設定の検索'))
 const pages = new Map<string, HTMLElement>()
 const navItems = new Map<string, HTMLElement>()
 let current = sections[0].id
 
 for (const s of sections) {
   const page = el('section', 's-page')
+  page.id = `s-panel-${s.id}`
+  page.setAttribute('role', 'tabpanel')
+  page.setAttribute('aria-labelledby', `s-tab-${s.id}`)
   page.dataset['id'] = s.id
   page.append(el('h1', 's-title', s.title))
   const body = el('div', 's-page-body')
@@ -1726,7 +1732,9 @@ for (const s of sections) {
   content.append(page)
   pages.set(s.id, page)
   const item = el('button', 's-nav-item')
+  item.id = `s-tab-${s.id}`
   item.setAttribute('role', 'tab')
+  item.setAttribute('aria-controls', page.id)
   item.dataset['id'] = s.id
   item.append(icon(s.icon), el('span', '', s.title))
   item.addEventListener('click', () => {
@@ -1791,7 +1799,10 @@ function runSearch(): void {
   const words = fold(search.value, true).split(/\s+/).filter(Boolean)
   if (!words.length) return show(current)
   content.classList.add('searching')
-  for (const item of navItems.values()) item.classList.remove('on')
+  for (const item of navItems.values()) {
+    item.classList.remove('on')
+    item.setAttribute('aria-selected', 'false')
+  }
   const bare = (s: string): string => s.replace(/\s+/g, '')
   let any = false
   for (const page of pages.values()) {

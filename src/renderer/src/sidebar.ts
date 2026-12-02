@@ -145,7 +145,8 @@ export class Sidebar {
 
   constructor(
     private root: HTMLElement,
-    private host: SidebarHost
+    private host: SidebarHost,
+    opts?: { deferPlaces?: boolean }
   ) {
     root.append(this.top, el('side-sep'), this.pinned, el('side-sep'), this.tree, el('side-sep'), this.spaces, this.labelGroup, host.tray.root)
     // the keyboard (F6 comes here from the list, main.ts): ↑ ↓ through every row, → ← open and close a branch or go in
@@ -193,13 +194,12 @@ export class Sidebar {
       if (paths.length) host.pin(paths)
     })
     this.renderFavorites()
-    void api.fs
-      .places()
-      .then((p) => {
-        this.placeList = p
-        this.renderFavorites()
-      })
-      .catch(() => undefined)
+    if (!opts?.deferPlaces) {
+      void api.fs
+        .places()
+        .then((p) => this.setPlaces(p))
+        .catch(() => undefined)
+    }
     void this.loadDrives(false)
     // drives come and go (USB sticks, MTP devices, network): Windows says so when a device arrives or leaves (main.ts
     // WM_DEVICECHANGE + helper WPD/This PC watcher); a slow poll and window focus catch the rest
@@ -217,6 +217,10 @@ export class Sidebar {
   }
   get placesList(): QuickPlace[] {
     return this.placeList
+  }
+  setPlaces(p: QuickPlace[]): void {
+    this.placeList = p
+    this.renderFavorites()
   }
 
   /** Highlight the item for the active pane's folder; the tree opens down to it when it is already expanded. */

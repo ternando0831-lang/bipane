@@ -189,7 +189,11 @@ button:disabled {
 .dialog-body :focus-visible,
 .hist-head :focus-visible,
 .hist-list :focus-visible,
-.hist-foot :focus-visible {
+.hist-foot :focus-visible,
+#sidebar :focus-visible,
+.tabbar :focus-visible,
+.crumbs :focus-visible,
+.statusbar :focus-visible {
   outline-offset: -2px;
 }
 svg {
@@ -226,6 +230,7 @@ svg {
   *::after {
     transition-duration: 0ms !important;
     animation-duration: 0ms !important;
+    animation-iteration-count: 1 !important;
   }
 }
 /* 高度な設定 → このアプリだけ動きを減らす: the same, whatever Windows says (motion.ts asks for the class too) */
@@ -234,6 +239,7 @@ html.reduce-motion *::before,
 html.reduce-motion *::after {
   transition-duration: 0ms !important;
   animation-duration: 0ms !important;
+  animation-iteration-count: 1 !important;
 }
 
 /* ---------- window ---------- */
@@ -559,7 +565,7 @@ body.resizing * {
 }
 .side-sub {
   font-size: 11px;
-  color: var(--ink-4);
+  color: var(--ink-3);
 }
 .side-pin {
   width: 12px;
@@ -588,7 +594,7 @@ body.resizing * {
 .side-hint {
   padding: 2px 10px 6px;
   font-size: 11px;
-  color: var(--ink-4);
+  color: var(--ink-3);
   line-height: 1.4;
 }
 .side-head.drop-target {
@@ -643,7 +649,7 @@ body.resizing * {
   white-space: nowrap;
 }
 .tray-head > span {
-  color: var(--ink-4);
+  color: var(--ink-3);
   font-weight: 400;
 }
 .tray-actions {
@@ -687,7 +693,8 @@ body.resizing * {
   opacity: 0;
   flex-shrink: 0;
 }
-.tray-item:hover .tray-x {
+.tray-item:hover .tray-x,
+.tray-x:focus-visible {
   opacity: 1;
 }
 .tray-x:hover {
@@ -810,7 +817,7 @@ body.resizing * {
   top: 6px;
   bottom: 6px;
   width: 2px;
-  border-radius: 1px;
+  border-radius: 2px;
   background: var(--accent);
 }
 .tab.drop-before::before {
@@ -888,7 +895,8 @@ body.resizing * {
   transition: background var(--t-fast);
 }
 .tab:hover .tab-close,
-.tab.current .tab-close {
+.tab.current .tab-close,
+.tab-close:focus-visible {
   opacity: 1;
 }
 .tab-close:hover {
@@ -1379,6 +1387,7 @@ html.bg-window #preview {
   top: 6px;
   left: 0;
   right: 0;
+  contain: style;
 }
 /* folder change: rows fade in once */
 .list.enter .list-rows {
@@ -1488,6 +1497,7 @@ html.bg-window #preview {
   align-items: baseline;
   color: var(--ink-2);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .conflict-label {
   min-width: 7em;
@@ -1582,6 +1592,7 @@ html.bg-window #preview {
 }
 .hist-head {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   align-items: center;
   margin-bottom: 8px;
@@ -1720,6 +1731,7 @@ html.bg-window #preview {
 }
 .hist-foot {
   display: flex;
+  flex-wrap: wrap;
   gap: 16px;
   align-items: center;
   min-height: 28px;
@@ -1769,7 +1781,7 @@ html.bg-window #preview {
   text-overflow: ellipsis;
 }
 .row .sub {
-  color: var(--ink-4);
+  color: var(--ink-3);
   font-size: 11px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1901,7 +1913,7 @@ html.bg-window #preview {
 }
 .row .col-size.dim,
 .row.selected .col-size.dim {
-  color: var(--ink-4);
+  color: var(--ink-3);
 }
 /* a folder's total from before something in it changed (its tooltip says so; Alt+S counts again) */
 .row .col-size.stale {
@@ -1935,11 +1947,12 @@ html.bg-window #preview {
   z-index: 30;
   left: 28px;
   top: calc(100% + 2px);
+  width: max-content;
   max-width: 360px;
   padding: 6px 10px;
   border-radius: 6px;
   font-size: 12px;
-  white-space: nowrap;
+  white-space: normal;
   color: var(--ink);
   background: var(--flyout);
   border: 1px solid var(--flyout-border);
@@ -2210,7 +2223,7 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
   max-width: 420px;
   text-align: center;
   font-size: 12px;
-  color: var(--ink-4);
+  color: var(--ink-3);
 }
 /* その他の形式で圧縮 (pack-dialog.ts): the name with the format's extension after it */
 .pk-name {
@@ -2253,6 +2266,7 @@ html.has-bg .list.mode-xlarge:focus .row.cursor .name {
   display: flex;
   gap: 18px;
   overflow: hidden;
+  font-variant-numeric: tabular-nums;
 }
 .sb-text span {
   overflow: hidden;
@@ -2396,6 +2410,7 @@ html.has-bg .hlast {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin: 0;
   padding: 0 4px 8px;
   font-weight: 600;
   font-size: 13px;
@@ -2445,9 +2460,13 @@ html.has-bg .hlast {
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
-.hcard:focus-visible,
-.hcard:focus {
+.hcard:focus:not(:focus-visible) {
+  outline: none;
   box-shadow: inset 0 0 0 1px var(--row-focus);
+}
+.hcard:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
 }
 .hcard.missing {
   opacity: 0.45;
@@ -2714,6 +2733,7 @@ html.has-bg .hlast {
   color: var(--ink-3);
   min-width: 120px;
   text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .dup-list {
   max-height: min(52vh, 520px);
@@ -2752,8 +2772,12 @@ html.has-bg .hlast {
 .dup-date {
   color: var(--ink-3);
 }
+.dup-date {
+  font-variant-numeric: tabular-nums;
+}
 .dialog-buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 24px;
   background: var(--dialog-foot);
@@ -2763,6 +2787,14 @@ html.has-bg .hlast {
 .dialog-buttons .btn {
   flex: 1 1 auto;
   white-space: nowrap;
+}
+/* 4+ actions (e.g. 5- or 6-button conflict dialog): balanced grid instead of an awkward full-width orphan row */
+.dialog-buttons:has(.btn:nth-child(4)) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+.dialog-buttons:has(.btn:nth-child(4)) .btn {
+  min-width: 0;
 }
 .dialog-hint {
   margin-top: 6px;
@@ -2924,7 +2956,7 @@ html.has-bg .hlast {
   pointer-events: none;
 }
 .muted {
-  color: var(--ink-4);
+  color: var(--ink-3);
 }
 /* まとめて名前を変更 */
 .rn-modes {
@@ -2979,8 +3011,7 @@ html.has-bg .hlast {
   margin: 0 14px 6px 0;
   color: var(--ink-2);
 }
-.rn-check input,
-.set-option input {
+.rn-check input {
   accent-color: var(--accent-fill);
 }
 .rn-preview {
@@ -3002,7 +3033,7 @@ html.has-bg .hlast {
   border-bottom: none;
 }
 .rn-row.same {
-  color: var(--ink-4);
+  color: var(--ink-3);
 }
 .rn-row.conflict .rn-new,
 .rn-row .rn-why,
@@ -3033,67 +3064,6 @@ html.has-bg .hlast {
   margin-top: 8px;
   color: var(--ink-3);
 }
-/* 設定 */
-.set-section + .set-section {
-  margin-top: 18px;
-}
-.set-head {
-  font-weight: 600;
-  font-size: 13px;
-  margin-bottom: 6px;
-}
-.set-options {
-  display: grid;
-  gap: 2px;
-}
-.set-option {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 6px 8px;
-  border-radius: 4px;
-  color: var(--ink);
-}
-.set-option:hover {
-  background: var(--hover);
-}
-.set-option input {
-  margin: 2px 0 0;
-}
-.set-option-text {
-  display: grid;
-  gap: 1px;
-}
-.set-hint {
-  font-size: 11px;
-  color: var(--ink-3);
-}
-.set-version {
-  padding: 2px 8px 6px;
-  color: var(--ink-2);
-  user-select: text;
-}
-.set-button {
-  margin: 4px 8px 0;
-  height: 30px;
-  padding: 0 14px;
-  border-radius: 4px;
-  background: var(--button);
-  color: var(--ink);
-  border: 1px solid var(--button-line);
-  font-size: 13px;
-}
-.set-button:hover {
-  background: var(--button-hover);
-}
-.set-button:disabled {
-  opacity: 0.45;
-  pointer-events: none;
-}
-.set-update {
-  padding: 6px 8px 0;
-  min-height: 1em;
-}
 
 /* ---------- toasts ---------- */
 /* newest at the bottom (dialog.ts puts each new one first; column-reverse draws it last and keeps the scroll at it):
@@ -3107,7 +3077,7 @@ html.has-bg .hlast {
   display: flex;
   flex-direction: column-reverse;
   gap: 8px;
-  width: 340px;
+  width: min(340px, calc(100vw - 32px));
   max-height: calc(100vh - 56px);
   overflow-y: auto;
   scrollbar-width: thin;
@@ -3157,6 +3127,8 @@ body:has(> .overlay) #toasts {
 }
 .toast-msg {
   font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .toast-actions {
   display: flex;
@@ -3171,6 +3143,9 @@ body:has(> .overlay) #toasts {
 }
 .toast-label {
   color: var(--ink-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 .toast-track {
   height: 4px;
@@ -3202,6 +3177,21 @@ body:has(> .overlay) #toasts {
   to {
     transform: translateX(340%);
   }
+}
+/* With reduced motion, stop the sweep and show a crisp static centered accent bar inside the track */
+@media (prefers-reduced-motion: reduce) {
+  .toast.indeterminate .toast-bar {
+    animation: none !important;
+    transform: none;
+    width: 38%;
+    margin-inline: auto;
+  }
+}
+html.reduce-motion .toast.indeterminate .toast-bar {
+  animation: none !important;
+  transform: none;
+  width: 38%;
+  margin-inline: auto;
 }
 .toast.error .toast-bar {
   background: var(--danger);
@@ -3270,6 +3260,7 @@ body:has(> .overlay) #toasts {
   font-size: 11px;
   color: var(--ink-3);
   flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 .pv-stage {
   flex: 1;
@@ -3589,7 +3580,7 @@ body:has(> .overlay) #toasts {
 .ql-box {
   position: relative; /* (the tips line sits over the stage) */
   /* the window's width less its margin, as its height is (it stopped at 1100px: a photo on a big screen was small) */
-  width: calc(100vw - 96px);
+  width: calc(100vw - clamp(24px, 6vw, 96px));
   height: calc(100vh - 96px);
   display: flex;
   flex-direction: column;
@@ -3614,9 +3605,13 @@ body:has(> .overlay) #toasts {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: baseline;
-  gap: 10px;
+  align-items: center;
+  gap: 8px;
   padding: 0 8px;
+}
+.ql-title .lbl {
+  margin: 0;
+  flex-shrink: 0;
 }
 .ql-name {
   font-weight: 600;
@@ -3630,6 +3625,7 @@ body:has(> .overlay) #toasts {
   color: var(--ink-3);
   font-size: 11px;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .ql-counter {
   padding: 0 8px;
@@ -3643,6 +3639,8 @@ body:has(> .overlay) #toasts {
   background: transparent;
   color: var(--ink);
   font-size: 13px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .ql-btn:hover {
   background: var(--hover);
@@ -3671,6 +3669,7 @@ body:has(> .overlay) #toasts {
   margin: 0 4px;
   border-left: 1px solid var(--line);
   border-right: 1px solid var(--line);
+  flex-shrink: 0;
 }
 .ql-btn.ql-dot {
   min-width: 26px;
@@ -3697,8 +3696,13 @@ body:has(> .overlay) #toasts {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.ql-btn.ql-zoom[aria-pressed='true'] {
+.ql-btn.ql-zoom[aria-pressed='true'],
+.ql-btn.ql-info[aria-pressed='true'] {
   background: var(--accent-soft);
+}
+.ql-btn.ql-zoom[aria-pressed='true']:hover,
+.ql-btn.ql-info[aria-pressed='true']:hover {
+  background: linear-gradient(var(--hover), var(--hover)), var(--accent-soft);
 }
 /* the keys of 写真の選別, told once: under the bar, fading out */
 .ql-tips {
@@ -3885,20 +3889,29 @@ body:has(> .overlay) #toasts {
 .pal-hint {
   flex: 1;
   min-width: 0;
-  color: var(--ink-4);
+  color: var(--ink-3);
   font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .pal-key {
-  color: var(--ink-4);
+  color: var(--ink-3);
   font-size: 11px;
   white-space: nowrap;
 }
 .pal-empty {
   padding: 12px;
-  color: var(--ink-4);
+  color: var(--ink-3);
+}
+.pal-status {
+  padding: 6px 12px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.pal-status[hidden] {
+  display: none;
 }
 
 /* a folder in the preview / クイックルック: its first items */
@@ -4036,11 +4049,21 @@ body:has(> .overlay) #toasts {
 .pv-table td.num {
   text-align: right;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
-/* a sheet: Excel's grey headings, which stay put while the cells scroll */
+/* a sheet: Excel's grey headings, which stay put while the cells scroll.
+   Separate borders avoid Chromium's border-collapse sticky seam where scrolled cell text peeks left of the row header. */
 .pv-sheet {
+  border-collapse: separate;
+  border-spacing: 0;
   margin: 0;
   white-space: nowrap;
+}
+.pv-sheet td,
+.pv-sheet th {
+  border: 0;
+  border-right: 1px solid var(--line-2);
+  border-bottom: 1px solid var(--line-2);
 }
 .pv-sheet td {
   white-space: nowrap;
@@ -4059,6 +4082,10 @@ body:has(> .overlay) #toasts {
 .pv-sheet thead th {
   top: 0;
   z-index: 2;
+}
+.pv-sheet thead th:first-child {
+  left: 0;
+  z-index: 3;
 }
 /* the headers stay put over the cells that scroll under them: never see-through (with the background picture over the
    whole window, the preview's boxes are tints, and the cells' text showed through the row numbers and the letters) */
@@ -4134,7 +4161,8 @@ html.bg-window #preview .pv-sheet th {
 .pv-arc-lock {
   flex-shrink: 0;
   font-size: 11px;
-  color: var(--ink-4);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .pv-arc-lock {
   color: var(--danger);
@@ -4164,7 +4192,7 @@ html.bg-window #preview .pv-sheet th {
 }
 .pv-font-pt {
   font: 11px var(--font);
-  color: var(--ink-4);
+  color: var(--ink-3);
   flex-shrink: 0;
   width: 18px;
   text-align: right;
@@ -4269,7 +4297,7 @@ html.bg-window #preview .pv-sheet th {
   flex-shrink: 0;
   width: 34px;
   font: 11px/1.9 var(--mono);
-  color: var(--ink-4);
+  color: var(--ink-3);
   text-align: right;
 }
 .pv-nb-code,
@@ -4357,12 +4385,13 @@ html.bg-window #preview .pv-sheet th {
 }
 /* 写真の選別: what goes with the picture on show ("+RAW", "+動画") */
 .ql-pair {
-  margin-left: 8px;
   padding: 0 4px;
   border-radius: 3px;
   font-size: 11px;
   color: var(--ink-3);
   box-shadow: inset 0 0 0 1px var(--line-2);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* ---------- カラーラベル ---------- */
@@ -4451,8 +4480,9 @@ html.bg-window #preview .pv-sheet th {
 }
 .side-count {
   margin-left: auto;
-  color: var(--ink-4);
+  color: var(--ink-3);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---------- 容量の内訳: a share bar under each row, the percentage after the size ---------- */
@@ -4471,7 +4501,7 @@ html.bg-window #preview .pv-sheet th {
 .row.usage .col-size[data-pct]::after {
   content: attr(data-pct);
   margin-left: 6px;
-  color: var(--ink-4);
+  color: var(--ink-3);
 }
 /* 中身も検索 (search mode): a toggle left of the search icon */
 .filter-content {
@@ -4505,9 +4535,14 @@ html.bg-window #preview .pv-sheet th {
   color: var(--accent-text);
   text-underline-offset: 2px;
   cursor: pointer;
+  flex-shrink: 0;
 }
 .sb-link:hover {
   text-decoration: underline;
+}
+.sb-ro {
+  color: var(--ink-3);
+  flex-shrink: 0;
 }
 /* OneDrive status after a name (online-only / on this device / always kept) */
 .cloud {
@@ -4525,10 +4560,6 @@ html.bg-window #preview .pv-sheet th {
 .cloud.c3 svg path {
   fill: currentColor;
   stroke: var(--surface);
-}
-.set-sub {
-  margin: 10px 0 4px;
-  color: var(--ink-3);
 }
 
 /* ---------- 設定 → 機能 (main.ts applyFeatures) and 一覧の見た目 ---------- */
@@ -4620,7 +4651,8 @@ html.bg-window #preview .pv-sheet th {
 /* two panes: the one not in use dims gradually */
 .pane .list,
 .pane .list-header,
-.pane .home {
+.pane .home,
+.pane .statusbar {
   transition: filter var(--t) var(--ease);
 }
 /* the home page comes in with a short rise (the recycle bin page as a folder does: its rows fade in) */
@@ -4699,9 +4731,10 @@ html.bg-window #preview .pv-sheet th {
     forced-color-adjust: none;
     box-shadow: 0 0 0 1px CanvasText;
   }
-  /* クイックルック: the item's own label among the seven, and 等倍 on */
+  /* クイックルック: the item's own label among the seven, 等倍 and 詳細 on */
   .ql-dot[aria-pressed='true'],
-  .ql-zoom[aria-pressed='true'] {
+  .ql-zoom[aria-pressed='true'],
+  .ql-info[aria-pressed='true'] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
@@ -4776,6 +4809,7 @@ html.bg-window #preview .pv-sheet th {
   .sb-view.on,
   .filter-content.on,
   .rn-mode.on,
+  .hist-tab.on,
   .list.drop-here,
   .trash.drop-here,
   .hcard.selected,
@@ -4830,8 +4864,7 @@ html.bg-window #preview .pv-sheet th {
   .row.selected.encrypted .name {
     color: HighlightText;
   }
-  /* states shown by a background alone (フォルダーの比較 on in the command bar, the keyboard on the menu's top row) */
-  .cmd.on,
+  /* states shown by a background alone (the keyboard on the menu's top row) */
   .menu-iconbtn.hover {
     outline: 2px solid Highlight;
     outline-offset: -2px;

@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process'
 import type { CloudState, DirListing, DriveInfo, Entry, FolderPeek, QuickPlace, RecentFile } from '@shared/types'
 import { t } from '@shared/i18n'
 import * as host from './shellhost'
-import { cloudState, extsOf, typeKey, type Row } from '@shared/rows'
+import { A_DIRECTORY, cloudState, extsOf, typeKey, type Row } from '@shared/rows'
 import { entriesFromRows, joinPrefix, peekEntries, peekRows } from './rows'
 import { POWERSHELL, system32 } from './winpaths'
 import { NetDownError, netCall, noteDrives } from './netguard'
@@ -167,6 +167,19 @@ export async function listDir(dir: string): Promise<DirListing> {
     } catch (err) {
       if (!host.isHostFailure(err)) return { path: dir, entries: [], error: describeError(err), errorCode: errCode(err), denied: isDenied(err) }
       // the helper is gone: fall through to the Node implementation
+    }
+  }
+  return listDirNode(dir)
+}
+
+/** Lightweight listing without `typeNamesFor` or `Entry` allocation when the helper is up (falls back to `listDirNode`). */
+export async function listRaw(dir: string): Promise<DirListing> {
+  if (host.available()) {
+    try {
+      const r = await host.call<{ entries: Row[] }>('list', { path: dir }, 60_000)
+      return { path: dir, entries: [], rows: r.entries, prefix: joinPrefix(dir) }
+    } catch (err) {
+      if (!host.isHostFailure(err)) return { path: dir, entries: [], error: describeError(err), errorCode: errCode(err), denied: isDenied(err) }
     }
   }
   return listDirNode(dir)
@@ -497,28 +510,73 @@ export function runPowerShell(script: string, timeout = 10_000): Promise<string>
   })
 }
 
+/** Short TTL cache + in-flight dedup so both Home panes at startup share one Recent scan. */
+let recentCache: { at: number; limit: number; items: RecentFile[] } | null = null
+let recentInFlight: { limit: number; promise: Promise<RecentFile[]> } | null = null
+const RECENT_TTL = 5000
+
 /**
  * Files opened recently, from the shell's Recent folder (`%APPDATA%\Microsoft\Windows\Recent\*.lnk`).
  * Shortcut targets that no longer exist are dropped; sorted by the shortcut's time, newest first.
  */
 export async function recentFiles(limit: number): Promise<RecentFile[]> {
-  const dir = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Recent')
-  let names: string[]
-  try {
-    names = (await fs.readdir(dir)).filter((n) => n.toLowerCase().endsWith('.lnk'))
-  } catch {
-    return []
+  if (recentCache && Date.now() - recentCache.at < RECENT_TTL && recentCache.limit >= limit) {
+    return recentCache.items.slice(0, limit)
   }
-  const stamped = await Promise.all(
-    names.map(async (n) => {
-      try {
-        return { name: n, at: (await fs.stat(path.join(dir, n))).mtimeMs }
-      } catch {
-        return null
-      }
+  if (recentInFlight && recentInFlight.limit >= limit) {
+    return (await recentInFlight.promise).slice(0, limit)
+  }
+  const p = scanRecentFiles(limit)
+    .then((items) => {
+      recentCache = { at: Date.now(), limit, items }
+      return items
     })
-  )
-  const ordered = stamped.filter((x): x is { name: string; at: number } => !!x).sort((a, b) => b.at - a.at)
+    .finally(() => {
+      if (recentInFlight?.promise === p) recentInFlight = null
+    })
+  recentInFlight = { limit, promise: p }
+  return p
+}
+
+async function scanRecentFiles(limit: number): Promise<RecentFile[]> {
+  const dir = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Recent')
+  let ordered: Array<{ name: string; at: number }> = []
+  let listed = false
+  if (host.available()) {
+    try {
+      const r = await host.call<{ entries: Row[] }>('list', { path: dir }, 10_000)
+      ordered = r.entries
+        .filter((row) => !(row[1] & A_DIRECTORY) && row[0].toLowerCase().endsWith('.lnk'))
+        .map((row) => ({ name: row[0], at: row[3] }))
+        .sort((a, b) => b.at - a.at)
+      listed = true
+    } catch {
+      /* fallback below */
+    }
+  }
+  if (!listed) {
+    let names: string[]
+    try {
+      names = (await fs.readdir(dir)).filter((n) => n.toLowerCase().endsWith('.lnk'))
+    } catch {
+      return []
+    }
+    const stamped: Array<{ name: string; at: number }> = []
+    let idx = 0
+    const statWorker = async (): Promise<void> => {
+      while (idx < names.length) {
+        const n = names[idx++]
+        try {
+          const st = await fs.stat(path.join(dir, n))
+          stamped.push({ name: n, at: st.mtimeMs })
+        } catch {
+          /* disappeared */
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(16, names.length) }, statWorker))
+    ordered = stamped.sort((a, b) => b.at - a.at)
+  }
   const out: RecentFile[] = []
   const seen = new Set<string>()
   // a mapped network drive that is not connected takes ~20 s to fail each stat: 1.5 s per drive, then its other items

@@ -4,7 +4,9 @@
 import { Worker } from 'node:worker_threads'
 import type { WebContents } from 'electron'
 import type { DupeProgress, DupeRequest, DupeResult } from '@shared/types'
-import { describeError, listDir } from './listing'
+import { A_DIRECTORY, A_HIDDEN, A_SYSTEM, cloudState, TAG_MOUNT_POINT, TAG_SYMLINK } from '@shared/rows'
+import { describeError, listRaw } from './listing'
+import { joinPrefix } from './rows'
 import { listDeadline, mappedDrives, netCall } from './netguard'
 import { t } from '@shared/i18n'
 import { skipDirNames } from './search'
@@ -14,8 +16,26 @@ import workerPath from './dupes-worker?modulePath'
 
 /** A folder's items, as much of each as the worker looks at; null when it could not be listed */
 async function itemsOf(dir: string): Promise<DupeItem[] | null> {
-  const res = await netCall(dir, () => listDir(dir), listDeadline(), (r) => (r.error && !r.denied ? r.errorCode || true : false)).catch(() => null)
+  const res = await netCall(dir, () => listRaw(dir), listDeadline(), (r) => (r.error && !r.denied ? r.errorCode || true : false)).catch(() => null)
   if (!res || res.error) return null
+  if (res.rows) {
+    const prefix = res.prefix ?? joinPrefix(dir)
+    return res.rows.map((r) => {
+      const [name, attr, size, mtime, , tag] = r
+      const hidden = (attr & A_HIDDEN) !== 0
+      return {
+        path: prefix + name,
+        name,
+        isDir: (attr & A_DIRECTORY) !== 0,
+        size,
+        mtime,
+        hidden,
+        system: hidden && (attr & A_SYSTEM) !== 0,
+        isLink: tag === TAG_MOUNT_POINT || tag === TAG_SYMLINK,
+        cloud: cloudState(attr, tag)
+      }
+    })
+  }
   return res.entries.map((e) => ({
     path: e.path,
     name: e.name,

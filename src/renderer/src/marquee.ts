@@ -61,6 +61,7 @@ export function startMarquee(
   let box: HTMLElement | null = null
   let last: { clientX: number; clientY: number } = down
   let raf = 0
+  let drawRaf = 0
   const draw = (): void => {
     if (!box) {
       // (a press that has not moved is a click: the list scrolling under it does not make it a drag)
@@ -96,7 +97,13 @@ export function startMarquee(
     if (!out) return
     const was = scroller.scrollTop
     scroller.scrollTop += Math.sign(out) * Math.min(MAX_STEP, Math.ceil(2 + Math.abs(out) / 2))
-    if (scroller.scrollTop !== was) draw()
+    if (scroller.scrollTop !== was) {
+      if (drawRaf) {
+        cancelAnimationFrame(drawRaf)
+        drawRaf = 0
+      }
+      draw()
+    }
   }
   const finish = (how: 'click' | 'drawn' | 'cancelled'): void => {
     window.removeEventListener('mousemove', move)
@@ -104,6 +111,12 @@ export function startMarquee(
     window.removeEventListener('blur', up)
     window.removeEventListener('keydown', onKey, true)
     cancelAnimationFrame(raf)
+    if (drawRaf) {
+      cancelAnimationFrame(drawRaf)
+      drawRaf = 0
+      // Flush any pending pointer movement synchronously before checking `box` so fast drags (<16ms) never drop
+      if (how === 'drawn') draw()
+    }
     const drawn = !!box
     box?.remove()
     box = null
@@ -113,7 +126,12 @@ export function startMarquee(
     // (the button went up where this page did not hear it: over another window)
     if (!(ev.buttons & 1)) return finish('drawn')
     last = ev
-    draw()
+    if (!drawRaf) {
+      drawRaf = requestAnimationFrame(() => {
+        drawRaf = 0
+        draw()
+      })
+    }
   }
   // (the window left behind mid-drag — Alt+Tab: what is drawn stays)
   const up = (): void => finish('drawn')

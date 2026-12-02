@@ -57,7 +57,7 @@ export class Preview {
   constructor(private root: HTMLElement) {
     root.append(this.head, this.stage, this.meta)
     onSizeUpdate((p, s) => {
-      if (this.current?.isDir && this.current.path.toLowerCase() === p.toLowerCase()) this.drawSize(this.current.path, s)
+      if (this.current?.isDir && !isMtpPath(this.current.path) && this.current.path.toLowerCase() === p.toLowerCase()) this.drawSize(this.current.path, s)
     })
   }
   private sizeCell = el('div', 'pv-v')
@@ -622,10 +622,12 @@ export class Preview {
       })
     }
     this.releaseMeta(my)
-    // size on demand: counting a big tree costs time, so it is a button until asked
-    this.sizeCell = el('div', 'pv-v')
-    this.drawSize(e.path, folderSize(e.path))
-    rows.append(el('div', 'pv-k', t('サイズ')), this.sizeCell)
+    // size on demand: counting a big tree costs time, so it is a button until asked (not supported on MTP)
+    if (!isMtpPath(e.path)) {
+      this.sizeCell = el('div', 'pv-v')
+      this.drawSize(e.path, folderSize(e.path))
+      rows.append(el('div', 'pv-k', t('サイズ')), this.sizeCell)
+    }
     // (after the size: the item count comes last whenever it is known)
     if (this.folderContents) this.folderItems(e, my, rows)
   }
@@ -642,6 +644,7 @@ export class Preview {
     }
     cell.replaceChildren()
     if (!s) return void cell.append(button(t('計算する'), count))
+    if (s.error) return void cell.append(el('span', 'pv-stale', s.error))
     cell.append(
       t('{size}{ellipsis}（ファイル {files}、フォルダー {dirs}）', {
         size: formatSize(s.bytes),

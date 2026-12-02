@@ -7,14 +7,22 @@ import path from 'node:path'
 import type { WebContents } from 'electron'
 import type { ConflictInfo, ConflictPolicy, DirListing, DriveInfo, FolderPeek, OpFailure, OpProgress, OpRequest, OpResultItem, StatInfo } from '@shared/types'
 import { isMtpPath, mtpIsProtectedRoot, mtpParent, normalizeMtpPath, parseMtpPath } from '@shared/mtp'
+import {
+  buildMtpDirCacheEntry,
+  buildMtpResultMeta,
+  planMtpBatchDestination,
+  recordMtpBatchSuccess,
+  resolveMtpTarget,
+  shouldTransferNewer,
+  type MtpDirCacheEntry
+} from '@shared/mtp-ops'
 import { extsOf, type Row } from '@shared/rows'
 import { safeName } from '@shared/archives'
-import { timeOrder } from '@shared/compare'
 import { t } from '@shared/i18n'
 import * as host from './shellhost'
-import { describeError, typeNamesForExts } from './listing'
+import { describeError, isFixedDrive, typeNamesForExts } from './listing'
 import { entriesFromRows, joinPrefix, peekRows } from './rows'
-import { registerJob } from './fsops'
+import { registerJob, swapFileIn } from './fsops'
 import { noteProgress } from './taskbar'
 import { openInExplorer } from './shellx'
 import { archiveSources, stageArchiveItems } from './archivefs'
@@ -165,6 +173,9 @@ async function checkTempRoom(needBytes: number): Promise<void> {
   }
 }
 
+/** Deduplicate concurrent extractions of the same MTP item (double-click twice / Enter held). */
+const openingNow = new Map<string, Promise<string>>()
+
 /** Extract an MTP file to `%TEMP%\exploreme-open\mtp-<hash>\<name>` so the default app or preview can open it. */
 export async function takeOutMtpToOpen(mtpPath: string, maxBytes = 0): Promise<string> {
   if (!host.available()) throw new Error(t('補助プロセスが動いていないため開けません'))
@@ -177,24 +188,37 @@ export async function takeOutMtpToOpen(mtpPath: string, maxBytes = 0): Promise<s
   }
   await checkTempRoom(st.size)
   const dir = path.join(os.tmpdir(), 'exploreme-open', 'mtp-' + hash(`${norm.toLowerCase()}|${st.size}|${st.mtime}`))
-  const fileName = safeName(mtpBase(norm)) || 'file'
-  const out = path.join(dir, fileName)
-  const existing = await fs.stat(out).catch(() => null)
-  if (existing && existing.size === st.size && Math.abs(existing.mtimeMs - st.mtime) < 2000) return out
-  await fs.mkdir(dir, { recursive: true })
-  const part = path.join(dir, partName())
-  const run = host.callStream<{ bytes: number }>('mtpReadFile', { path: norm, dest: part, ...(maxBytes > 0 ? { maxBytes } : {}) }, () => undefined, 'mtpCancel')
+  const running = openingNow.get(dir)
+  if (running) return running
+  const run = (async (): Promise<string> => {
+    const fileName = safeName(mtpBase(norm)) || 'file'
+    const out = path.join(dir, fileName)
+    const existing = await fs.stat(out).catch(() => null)
+    if (existing && existing.size === st.size && Math.abs(existing.mtimeMs - st.mtime) < 2000) return out
+    await fs.mkdir(dir, { recursive: true })
+    const part = path.join(dir, partName())
+    const stream = host.callStream<{ bytes: number }>('mtpReadFile', { path: norm, dest: part, ...(maxBytes > 0 ? { maxBytes } : {}) }, () => undefined, 'mtpCancel')
+    try {
+      await stream.result
+      await fs.chmod(out, 0o666).catch(() => undefined)
+      await fs.rename(part, out).catch(async () => {
+        await fs.rm(out, { force: true }).catch(() => undefined)
+        await fs.rename(part, out)
+      })
+      // Read-only so external editors warn / prompt "Save As" instead of silently writing edits that vanish on temp sweep
+      await fs.chmod(out, 0o444).catch(() => undefined)
+    } catch (err) {
+      await fs.rm(part, { force: true }).catch(() => undefined)
+      throw err
+    }
+    return out
+  })()
+  openingNow.set(dir, run)
   try {
-    await run.result
-    await fs.rename(part, out).catch(async () => {
-      await fs.rm(out, { force: true }).catch(() => undefined)
-      await fs.rename(part, out)
-    })
-  } catch (err) {
-    await fs.rm(part, { force: true }).catch(() => undefined)
-    throw err
+    return await run
+  } finally {
+    openingNow.delete(dir)
   }
-  return out
 }
 
 /** Read the beginning bytes of an MTP file for preview (cleaned up immediately after reading). */
@@ -232,10 +256,7 @@ export async function checkMtpConflicts(sources: string[], destDir: string): Pro
   let destMap: Map<string, ConflictInfo['dest']> | null = null
   if (destIsMtp) {
     const listing = await listMtpDir(destDir)
-    destMap = new Map()
-    for (const e of listing.entries) {
-      destMap.set(e.name.toLowerCase(), { isDir: e.isDir, size: e.isDir ? 0 : e.size, mtime: e.mtime })
-    }
+    destMap = buildMtpDirCacheEntry(listing).info
   }
   const hits = await Promise.all(
     sources.map(async (src): Promise<ConflictInfo | null> => {
@@ -248,19 +269,6 @@ export async function checkMtpConflicts(sources: string[], destDir: string): Pro
     })
   )
   return hits.filter((x): x is ConflictInfo => x !== null)
-}
-
-function uniqueNameFromSet(name: string, isDir: boolean, takenLower: Set<string>): string {
-  const ext = isDir ? '' : path.extname(name)
-  const base = ext ? name.slice(0, -ext.length) : name
-  for (let i = 2; i < 10_000; i++) {
-    const cand = `${base} (${i})${ext}`
-    if (!takenLower.has(cand.toLowerCase())) {
-      takenLower.add(cand.toLowerCase())
-      return cand
-    }
-  }
-  throw new Error(t('使える名前を作れませんでした'))
 }
 
 /** Copy / move where either a source or the destination is an MTP path (`mtp:\...`). */
@@ -292,8 +300,7 @@ export async function runMtpOp(req: OpRequest, wc: WebContents): Promise<void> {
 
   try {
     if (!host.available()) throw new Error(t('補助プロセスが動いていないためデバイスとの転送ができません'))
-    const destIsMtp = isMtpPath(req.destDir)
-    if (destIsMtp) {
+    if (req.destDir && isMtpPath(req.destDir)) {
       const parsed = parseMtpPath(req.destDir)
       if (!parsed || parsed.segments.length === 0) throw new Error(t('デバイスの直下にはコピーできません。内部ストレージなどを開いてください'))
     }
@@ -325,23 +332,183 @@ export async function runMtpOp(req: OpRequest, wc: WebContents): Promise<void> {
       }
     }
 
-    // Destination existing names map (for conflict policies & unique renaming)
-    const destNames = new Set<string>()
-    const destInfo = new Map<string, ConflictInfo['dest']>()
-    if (destIsMtp) {
-      const l = await listMtpDir(req.destDir)
-      for (const e of l.entries) {
-        destNames.add(e.name.toLowerCase())
-        destInfo.set(e.name.toLowerCase(), { isDir: e.isDir, size: e.isDir ? 0 : e.size, mtime: e.mtime })
+    // Per-destination-directory caches (supports `req.targets` with empty `req.destDir` for Undo / Redo / Retry)
+    const dirCache = new Map<string, MtpDirCacheEntry>()
+    const claimed = new Set<string>()
+    const getDirMeta = async (dir: string, dirIsMtp: boolean): Promise<MtpDirCacheEntry> => {
+      const key = (dirIsMtp ? normalizeMtpPath(dir) : path.resolve(dir)).toLowerCase()
+      const hit = dirCache.get(key)
+      if (hit) return hit
+      const names = new Set<string>()
+      const info = new Map<string, ConflictInfo['dest']>()
+      if (dirIsMtp) {
+        const l = await listMtpDir(dir)
+        const entry = buildMtpDirCacheEntry(l)
+        dirCache.set(key, entry)
+        return entry
+      } else if (dir) {
+        const list = await fs.readdir(dir).catch(() => [] as string[])
+        for (const n of list) names.add(n.toLowerCase())
       }
-    } else if (req.destDir) {
-      const names = await fs.readdir(req.destDir).catch(() => [] as string[])
-      for (const n of names) destNames.add(n.toLowerCase())
+      const entry = { names, info }
+      dirCache.set(key, entry)
+      return entry
     }
+
+    // Cache `binReplaced` per local `targetDir` (NEVER drive-letter root, to stay safe on folder-mounted USB drives)
+    const binReplacedCache = new Map<string, boolean>()
+    const binReplacedFor = async (dir: string): Promise<boolean> => {
+      if (!req.binReplaced || !host.available() || !dir) return false
+      const key = path.resolve(dir).toLowerCase()
+      const hit = binReplacedCache.get(key)
+      if (hit !== undefined) return hit
+      const fixed = await isFixedDrive(dir).catch(() => false)
+      binReplacedCache.set(key, fixed)
+      return fixed
+    }
+    const binned = new Map<string, { since: number; until: number }>()
 
     const total = sources.length
     let done = 0
     send({ done: 0, total, current: '' })
+
+    const transferFileItem = async (
+      src: string,
+      srcIsMtp: boolean,
+      sStat: { isDir: boolean; size: number; mtime: number },
+      targetDir: string,
+      targetPath: string,
+      targetIsMtp: boolean,
+      finalName: string,
+      rawName: string,
+      moving: boolean,
+      overwrite: boolean
+    ): Promise<void> => {
+      if (srcIsMtp && !targetIsMtp && !sStat.isDir) {
+        if (sStat.size > 0) {
+          const st = await fs.statfs(targetDir).catch(() => null)
+          if (st && sStat.size > st.bavail * st.bsize) {
+            throw new Error(t('コピー先の空き容量が足りません'))
+          }
+        }
+        const part = path.join(targetDir, partName())
+        const streamRun = host.callStream<{ bytes: number }>(
+          'mtpReadFile',
+          { path: normalizeMtpPath(src), dest: part },
+          (ev) => {
+            const b = Number((ev as { done?: number })?.done) || 0
+            send({ done, total, current: finalName, bytesDone: b, bytesTotal: sStat.size })
+          },
+          'mtpCancel'
+        )
+        stopCurrent = streamRun.cancel
+        try {
+          try {
+            await streamRun.result
+          } finally {
+            stopCurrent = null
+          }
+          if (state.cancelled) {
+            await fs.rm(part, { force: true }).catch(() => undefined)
+            throw Object.assign(new Error('cancelled'), { code: 'ECANCELED' })
+          }
+          if (overwrite) {
+            await swapFileIn(part, targetPath, { binReplaced: await binReplacedFor(targetDir), binned })
+          } else {
+            await fs.rename(part, targetPath)
+          }
+        } catch (err) {
+          await fs.rm(part, { force: true }).catch(() => undefined)
+          throw err
+        }
+        if (moving) await deleteMtp([src])
+        return
+      }
+      // PC -> MTP, MTP -> MTP, or MTP -> PC folder: Shell IFileOperation with progress & cancel
+      const newNameArg = finalName !== rawName ? finalName : ''
+      const run = host.callStream<null>(
+        'mtpTransfer',
+        {
+          src: srcIsMtp ? normalizeMtpPath(src) : src,
+          dstDir: targetIsMtp ? normalizeMtpPath(targetDir) : targetDir,
+          newName: newNameArg,
+          move: moving,
+          overwrite,
+          owner: host.ownerWindow()
+        },
+        (ev) => {
+          const e = ev as { workDone?: number; workTotal?: number }
+          if (e?.workTotal && e.workTotal > 0) {
+            send({ done, total, current: finalName, bytesDone: e.workDone ?? 0, bytesTotal: e.workTotal })
+          }
+        },
+        'mtpCancel'
+      )
+      stopCurrent = run.cancel
+      try {
+        await run.result
+      } finally {
+        stopCurrent = null
+      }
+    }
+
+    /** List direct children of a local or MTP directory for file-by-file `newer` folder merging. */
+    const listSide = async (dir: string, dirIsMtp: boolean): Promise<Array<{ name: string; path: string; isDir: boolean; isLink: boolean; size: number; mtime: number }>> => {
+      if (dirIsMtp) {
+        const l = await listMtpDir(dir)
+        if (l.error) throw new Error(l.error)
+        return l.entries.map((e) => ({ name: e.name, path: e.path, isDir: e.isDir, isLink: e.isLink, size: e.size, mtime: e.mtime }))
+      }
+      const names = await fs.readdir(dir)
+      const out: Array<{ name: string; path: string; isDir: boolean; isLink: boolean; size: number; mtime: number }> = []
+      for (const name of names) {
+        const p = path.join(dir, name)
+        const st = await fs.lstat(p).catch(() => null)
+        if (!st) continue
+        out.push({ name, path: p, isDir: st.isDirectory(), isLink: st.isSymbolicLink(), size: st.isDirectory() ? 0 : st.size, mtime: st.mtimeMs })
+      }
+      return out
+    }
+
+    /** Recursively merge `srcDir` into existing `dstDir` under `policy: 'newer'`, comparing mtime file by file. */
+    const mergeFolderNewer = async (srcDir: string, srcIsMtp: boolean, dstDir: string, dstIsMtp: boolean, moving: boolean): Promise<boolean> => {
+      const srcItems = await listSide(srcDir, srcIsMtp)
+      const dstItems = await listSide(dstDir, dstIsMtp)
+      const dstByLower = new Map(dstItems.map((e) => [e.name.toLowerCase(), e]))
+      let allMoved = true
+      for (const item of srcItems) {
+        if (state.cancelled) throw Object.assign(new Error('cancelled'), { code: 'ECANCELED' })
+        if (item.isLink) {
+          allMoved = false
+          continue
+        }
+        const safeChild = dstIsMtp ? item.name : safeName(item.name) || item.name
+        const ex = dstByLower.get(safeChild.toLowerCase()) ?? null
+        const childDst = dstIsMtp ? mtpJoin(dstDir, safeChild) : path.join(dstDir, safeChild)
+        if (item.isDir) {
+          if (ex && !ex.isDir) throw Object.assign(new Error(t('種類が異なる同名の項目があります')), { noRetry: true })
+          if (!ex) {
+            if (dstIsMtp) await mkdirMtp(childDst)
+            else await fs.mkdir(childDst, { recursive: true })
+          }
+          const subMoved = await mergeFolderNewer(item.path, srcIsMtp, childDst, dstIsMtp, moving)
+          if (!subMoved) allMoved = false
+        } else {
+          if (ex && ex.isDir) throw Object.assign(new Error(t('種類が異なる同名の項目があります')), { noRetry: true })
+          if (ex && !shouldTransferNewer('newer', item.mtime, ex.mtime)) {
+            allMoved = false
+            continue
+          }
+          send({ done, total, current: safeChild })
+          await transferFileItem(item.path, srcIsMtp, item, dstDir, childDst, dstIsMtp, safeChild, item.name, moving, !!ex)
+        }
+      }
+      if (moving && allMoved && !state.cancelled) {
+        if (srcIsMtp) await deleteMtp([srcDir]).catch(() => (allMoved = false))
+        else await fs.rmdir(srcDir).catch(() => (allMoved = false))
+      }
+      return allMoved
+    }
 
     for (let i = 0; i < sources.length; i++) {
       if (state.cancelled) break
@@ -355,135 +522,115 @@ export async function runMtpOp(req: OpRequest, wc: WebContents): Promise<void> {
       const moving = req.kind === 'move' && !fromArchive.has(i)
       const policy = policyOf(req, i)
       const rawName = srcIsMtp ? mtpBase(src) : path.basename(src)
-      const name = destIsMtp ? rawName : safeName(rawName) || rawName
-      send({ done, total, current: name })
 
-      const targetDir = req.targets?.[i] ? (isMtpPath(req.targets[i]) ? mtpParent(req.targets[i]) ?? req.destDir : path.dirname(req.targets[i])) : req.destDir
-      const targetNameWanted = req.targets?.[i] ? (isMtpPath(req.targets[i]) ? mtpBase(req.targets[i]) : path.basename(req.targets[i])) : name
-      let targetPath = isMtpPath(targetDir) ? mtpJoin(targetDir, targetNameWanted) : path.join(targetDir, targetNameWanted)
+      const resolved = resolveMtpTarget(req.destDir, req.targets?.[i], rawName)
+      const { targetDir, targetNameWanted, targetIsMtp } = resolved
+      let targetPath = resolved.targetPath
+      send({ done, total, current: targetNameWanted })
 
       try {
         if ((srcIsMtp && mtpIsProtectedRoot(src)) || !rawName) {
           throw Object.assign(new Error(t('デバイスやストレージそのものはコピー・移動できません: {name}', { name: asked })), { noRetry: true })
+        }
+        if (targetIsMtp) {
+          const parsed = parseMtpPath(targetDir)
+          if (!parsed || parsed.segments.length === 0) {
+            throw Object.assign(new Error(t('デバイスの直下にはコピーできません。内部ストレージなどを開いてください')), { noRetry: true })
+          }
         }
         const sStat = await statSide(src)
         if (!sStat) throw Object.assign(new Error(t('パスが見つかりません')), { code: 'ENOENT' })
 
         // Guard against self-transfer and transferring a folder into itself / a descendant
         const normSrc = srcIsMtp ? normalizeMtpPath(src).toLowerCase() : path.resolve(src).toLowerCase()
-        const normTargetDir = isMtpPath(targetDir) ? normalizeMtpPath(targetDir).toLowerCase() : path.resolve(targetDir).toLowerCase()
-        const normTarget = isMtpPath(targetPath) ? normalizeMtpPath(targetPath).toLowerCase() : path.resolve(targetPath).toLowerCase()
+        const normTargetDir = targetIsMtp ? normalizeMtpPath(targetDir).toLowerCase() : path.resolve(targetDir).toLowerCase()
+        const normTarget = targetIsMtp ? normalizeMtpPath(targetPath).toLowerCase() : path.resolve(targetPath).toLowerCase()
         if (sStat.isDir && (normTargetDir === normSrc || normTargetDir.startsWith(normSrc + '\\'))) {
           throw Object.assign(
             new Error(moving ? t('フォルダーを自分自身の中には移動できません') : t('フォルダーを自分自身の中にはコピーできません')),
             { noRetry: true }
           )
         }
-        let finalName = targetNameWanted
-        let overwrite = false
-        if (normSrc === normTarget) {
-          if (moving) {
-            results.push({ src: asked, dest: targetPath, overwrote: false, skipped: true })
-            done++
-            continue
-          }
-          // Copying onto itself: pick a unique sibling name, NEVER overwrite/delete the source itself
-          finalName = uniqueNameFromSet(targetNameWanted, sStat.isDir, destNames)
-          targetPath = isMtpPath(targetDir) ? mtpJoin(targetDir, finalName) : path.join(targetDir, finalName)
-        } else {
-          // Check destination conflict
-          const existing = destIsMtp ? (destInfo.get(finalName.toLowerCase()) ?? null) : await statSide(targetPath)
-          if (existing) {
-            if (policy === 'skip') {
-              results.push({ src: asked, dest: targetPath, overwrote: false, skipped: true })
-              done++
-              continue
-            }
-            if (policy === 'rename') {
-              finalName = uniqueNameFromSet(targetNameWanted, sStat.isDir, destNames)
-              targetPath = isMtpPath(targetDir) ? mtpJoin(targetDir, finalName) : path.join(targetDir, finalName)
-            } else {
-              // overwrite / newer: refuse file <-> folder type mismatch (matching fsops.ts)
-              if (sStat.isDir !== existing.isDir) {
-                throw Object.assign(new Error(t('種類が異なる同名の項目があります')), { noRetry: true })
-              }
-              if (policy === 'newer' && !sStat.isDir && !existing.isDir && timeOrder(sStat.mtime, existing.mtime) <= 0) {
-                results.push({ src: asked, dest: targetPath, overwrote: false, skipped: true })
-                done++
-                continue
-              }
-              overwrite = true
-            }
-          } else {
-            destNames.add(finalName.toLowerCase())
-          }
+        const destCache = await getDirMeta(targetDir, targetIsMtp)
+        const existing =
+          normSrc === normTarget || claimed.has(normTarget)
+            ? null
+            : targetIsMtp
+              ? (destCache.info.get(targetNameWanted.toLowerCase()) ?? null)
+              : await statSide(targetPath)
+        let plan: ReturnType<typeof planMtpBatchDestination>
+        try {
+          plan = planMtpBatchDestination({
+            normSrc,
+            normTarget,
+            targetNameWanted,
+            srcIsDir: sStat.isDir,
+            srcMtime: sStat.mtime,
+            moving,
+            policy,
+            claimed,
+            destNames: destCache.names,
+            existing
+          })
+        } catch {
+          throw new Error(t('使える名前を作れませんでした'))
+        }
+        if (plan.action === 'skip') {
+          results.push({ src: asked, dest: targetPath, overwrote: false, skipped: true })
+          done++
+          continue
+        }
+        if (plan.action === 'type-mismatch') {
+          throw Object.assign(new Error(t('種類が異なる同名の項目があります')), { noRetry: true })
+        }
+        const finalName = plan.finalName
+        const overwrite = plan.overwrite
+        const existingDirNewer = plan.existingDirNewer
+        if (finalName !== targetNameWanted) {
+          targetPath = targetIsMtp ? mtpJoin(targetDir, finalName) : path.join(targetDir, finalName)
         }
 
-        // Fast path: MTP -> PC single file uses streaming BHID_Stream read with exact byte progress
-        if (srcIsMtp && !destIsMtp && !sStat.isDir) {
-          if (sStat.size > 0) {
-            const st = await fs.statfs(targetDir).catch(() => null)
-            if (st && sStat.size > st.bavail * st.bsize) {
-              throw new Error(t('コピー先の空き容量が足りません'))
-            }
-          }
-          const part = path.join(targetDir, partName())
-          const streamRun = host.callStream<{ bytes: number }>(
-            'mtpReadFile',
-            { path: normalizeMtpPath(src), dest: part },
-            (ev) => {
-              const b = Number((ev as { done?: number })?.done) || 0
-              send({ done, total, current: finalName, bytesDone: b, bytesTotal: sStat.size })
-            },
-            'mtpCancel'
-          )
-          stopCurrent = streamRun.cancel
-          try {
-            try {
-              await streamRun.result
-            } finally {
-              stopCurrent = null
-            }
-            if (state.cancelled) {
-              await fs.rm(part, { force: true }).catch(() => undefined)
-              break
-            }
-            if (overwrite) await fs.rm(targetPath, { force: true }).catch(() => undefined)
-            await fs.rename(part, targetPath)
-          } catch (err) {
-            await fs.rm(part, { force: true }).catch(() => undefined)
-            throw err
-          }
-          if (moving) await deleteMtp([src])
+        if (existingDirNewer) {
+          await mergeFolderNewer(src, srcIsMtp, targetPath, targetIsMtp, moving)
         } else {
-          // PC -> MTP, MTP -> MTP, or MTP -> PC folder: Shell IFileOperation with progress & cancel
-          const newNameArg = finalName !== rawName ? finalName : ''
-          const run = host.callStream<null>(
-            'mtpTransfer',
-            {
-              src: srcIsMtp ? normalizeMtpPath(src) : src,
-              dstDir: isMtpPath(targetDir) ? normalizeMtpPath(targetDir) : targetDir,
-              newName: newNameArg,
-              move: moving,
-              overwrite,
-              owner: host.ownerWindow()
-            },
-            (ev) => {
-              const e = ev as { workDone?: number; workTotal?: number }
-              if (e?.workTotal && e.workTotal > 0) {
-                send({ done, total, current: finalName, bytesDone: e.workDone ?? 0, bytesTotal: e.workTotal })
-              }
-            },
-            'mtpCancel'
-          )
-          stopCurrent = run.cancel
-          try {
-            await run.result
-          } finally {
-            stopCurrent = null
-          }
+          await transferFileItem(src, srcIsMtp, sStat, targetDir, targetPath, targetIsMtp, finalName, rawName, moving, overwrite)
         }
-        results.push({ src: asked, dest: targetPath, overwrote: overwrite, skipped: false })
+
+        const afterStat = await statSide(targetPath)
+        const srcStillExists = moving && sStat.isDir ? (await statSide(src)) !== null : false
+        const finalNormTarget = targetIsMtp ? normalizeMtpPath(targetPath).toLowerCase() : path.resolve(targetPath).toLowerCase()
+        const srcParentKey = moving
+          ? srcIsMtp
+            ? (() => {
+                const p = mtpParent(src)
+                return p ? normalizeMtpPath(p).toLowerCase() : ''
+              })()
+            : path.resolve(path.dirname(src)).toLowerCase()
+          : ''
+        recordMtpBatchSuccess({
+          claimed,
+          finalNormTarget,
+          destCache,
+          finalName,
+          targetIsMtp,
+          landedMeta: afterStat ?? { isDir: sStat.isDir, size: sStat.isDir ? 0 : sStat.size, mtime: sStat.mtime },
+          srcParentCache: srcParentKey ? dirCache.get(srcParentKey) : undefined,
+          srcBaseName: rawName,
+          removedSource: moving && !srcStillExists
+        })
+        const bin = !targetIsMtp ? binned.get(path.resolve(targetPath).toLowerCase()) : undefined
+        results.push(
+          buildMtpResultMeta({
+            src: asked,
+            dest: targetPath,
+            overwrote: overwrite,
+            isDir: sStat.isDir,
+            moving,
+            srcStillExists,
+            binned: bin,
+            after: afterStat ? { size: afterStat.isDir ? 0 : afterStat.size, mtime: afterStat.mtime } : null
+          })
+        )
         done++
         send({ done, total, current: finalName })
       } catch (err) {
@@ -502,7 +649,8 @@ export async function runMtpOp(req: OpRequest, wc: WebContents): Promise<void> {
     }
 
     await dropStaging()
-    send({ done, total, current: '', finished: true, cancelled: state.cancelled, results, errors, failed })
+    const verifySkipped = !!req.verify && results.some((r) => !r.skipped)
+    send({ done, total, current: '', finished: true, cancelled: state.cancelled, results, errors, failed, ...(verifySkipped ? { verifySkipped: true } : {}) })
   } catch (err) {
     await dropStaging()
     send({ finished: true, error: describeError(err), results, errors, failed })

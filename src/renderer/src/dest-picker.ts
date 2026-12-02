@@ -7,6 +7,7 @@ import { api } from './api'
 import { modal } from './dialog'
 import { baseName, stubEntry } from './format'
 import { iconEl } from './icons'
+import { looksLikePath, resolveDestPickerRow, type DestPickerRow } from './pane-logic'
 
 export interface DestChoice {
   path: string
@@ -25,9 +26,6 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: s
   if (text !== undefined) e.textContent = text
   return e
 }
-
-/** Text that is a path rather than words to look for: a drive, a share, a slash, ~ or %VAR% */
-const looksLikePath = (s: string): boolean => /^[a-z]:|^\\\\|[\\/]|^~|^%/i.test(s)
 
 /**
  * Ask where the items go. `choices`: the places to offer, in order (each place once, under the first heading it comes
@@ -54,7 +52,7 @@ export async function pickDestination(kind: 'copy' | 'move', choices: DestChoice
   input.setAttribute('aria-controls', list.id)
   const note = el('div', 'dialog-hint')
   note.hidden = true
-  let rows: Array<{ el: HTMLElement; c: DestChoice }> = []
+  let rows: Array<{ el: HTMLElement; row: DestPickerRow<DestChoice> }> = []
   let at = 0
   let picked: string | null = null
   let close: (v: string) => void = () => undefined
@@ -72,10 +70,32 @@ export async function pickDestination(kind: 'copy' | 'move', choices: DestChoice
   }
   const render = (): void => {
     const typed = input.value.trim()
-    // a path typed: the places are not narrowed by it (Enter goes there)
-    const q = typed && !looksLikePath(typed) ? fold(typed) : ''
+    const pathTyped = !!typed && looksLikePath(typed)
+    // a path typed: the places are not narrowed by it; insert a dedicated top row for the typed path so
+    // arrowing / clicking a candidate below unambiguously picks that candidate instead of the typed path
+    const q = typed && !pathTyped ? fold(typed) : ''
     const out: HTMLElement[] = []
     rows = []
+    if (pathTyped) {
+      const r = el('div', 'dp-row')
+      r.id = 'dp-row-0'
+      r.setAttribute('role', 'option')
+      r.title = typed
+      const text = el('div', 'dp-text')
+      text.append(el('div', 'dp-name', t('入力したパスへ: {path}', { path: typed })), el('div', 'dp-path', typed))
+      r.append(iconEl(stubEntry(typed, true, 0, true), 16), text)
+      r.addEventListener('mousedown', (e) => e.preventDefault())
+      r.addEventListener('click', () => {
+        at = 0
+        highlight()
+      })
+      r.addEventListener('dblclick', () => {
+        at = 0
+        close('ok')
+      })
+      rows.push({ el: r, row: { kind: 'typed', typed } })
+      out.push(r)
+    }
     let group = ''
     for (const c of all) {
       if (q && !fold(`${c.name}\n${c.path}`).includes(q)) continue
@@ -98,10 +118,10 @@ export async function pickDestination(kind: 'copy' | 'move', choices: DestChoice
         picked = c.path
         close('ok')
       })
-      rows.push({ el: r, c })
+      rows.push({ el: r, row: { kind: 'choice', path: c.path, item: c } })
       out.push(r)
     }
-    if (!rows.length) out.push(el('div', 'dp-empty', typed && looksLikePath(typed) ? t('Enter で、入力したパスへ') : t('一致する場所はありません')))
+    if (!rows.length) out.push(el('div', 'dp-empty', t('一致する場所はありません')))
     list.replaceChildren(...out)
     at = Math.max(0, Math.min(at, rows.length - 1))
     highlight()
@@ -140,10 +160,14 @@ export async function pickDestination(kind: 'copy' | 'move', choices: DestChoice
         return !!p
       }
       if (v !== 'ok' || picked) return true
-      const typed = input.value.trim()
-      if (typed && looksLikePath(typed)) {
+      const choice = resolveDestPickerRow(
+        rows.map((x) => x.row),
+        at
+      )
+      if (!choice) return false
+      if (choice.action === 'resolve') {
         // resolved as the address bar does: C:/x, %USERPROFILE%, ~, a path relative to the folder on show
-        const got = await api.fs.resolve(typed, base).catch(() => null)
+        const got = await api.fs.resolve(choice.typed, base).catch(() => null)
         if (got?.kind === 'dir') {
           picked = got.path
           return true
@@ -152,9 +176,7 @@ export async function pickDestination(kind: 'copy' | 'move', choices: DestChoice
         note.hidden = false
         return false
       }
-      const c = rows[at]?.c
-      if (!c) return false
-      picked = c.path
+      picked = choice.path
       return true
     }
   })

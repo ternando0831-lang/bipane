@@ -82,6 +82,7 @@ api.fs.onProgress((p) => {
       else if (p.cancelled) toast.finish(failed ? t('中止しました（{n} 件失敗）', { n: failed }) : t('中止しました'))
       else if (failed) toast.finish(t('完了（{n} 件失敗）', { n: failed }), true)
       else if (p.verified) toast.finish(t('完了（{n} 件を検証済み）', { n: p.verified }))
+      else if (p.verifySkipped) toast.finish(t('完了（ポータブル デバイスのため検証を省略）'))
       else if (p.macJunk) toast.finish(t('完了（Mac 用の付属ファイル {n} 件を除きました）', { n: p.macJunk }))
       else toast.finish(t('完了'), false, true)
     }
@@ -447,10 +448,20 @@ export async function copyOrMove(
   else if (given) {
     policy = given
     // フォルダーの比較's 新しい方を反対側へ replaces without a question — where nothing it replaces can be got back, one
-    if (given === 'newer' && (await binless(destDir))) {
-      const dest = baseName(destDir) || destDir
-      const go = await confirm(t('上書きの確認'), t('{dest} のドライブにはごみ箱がないため、上書きされる古いファイルは戻せません。続けますか？', { dest }), t('上書き'), true)
-      if (!go) return false
+    if (given === 'newer') {
+      if (!settings.binReplaced) {
+        const go = await confirm(
+          t('上書きの確認'),
+          t('上書きしたファイルをごみ箱に移す設定がオフのため、上書きされる古いファイルは戻せません。続けますか？'),
+          t('上書き'),
+          true
+        )
+        if (!go) return false
+      } else if (await binless(destDir)) {
+        const dest = baseName(destDir) || destDir
+        const go = await confirm(t('上書きの確認'), t('{dest} のドライブにはごみ箱がないため、上書きされる古いファイルは戻せません。続けますか？', { dest }), t('上書き'), true)
+        if (!go) return false
+      }
     }
   } else {
     let conflicts: ConflictInfo[]
