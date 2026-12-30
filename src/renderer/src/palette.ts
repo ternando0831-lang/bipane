@@ -104,6 +104,28 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return e
 }
 
+export interface PaletteSection {
+  heading: string
+  items: PaletteItem[]
+}
+
+/** Empty-query palette layout: Tabs → Pinned and recent folders → Commands (each capped at 12, MRU-ranked, no disabled). */
+export function emptyQuerySections(all: PaletteItem[], mru: string[]): PaletteSection[] {
+  const rank = (it: PaletteItem): number => {
+    const r = mru.indexOf(it.id)
+    return it.disabled ? -1 : (r < 0 ? 0 : 60 - r) + (it.boost ?? 0)
+  }
+  const active = all.filter((it) => !it.disabled)
+  const tabs = active.filter((it) => it.id.startsWith('tab:'))
+  const folders = active.filter((it) => /^(pin|place|recent|freq|drive):/.test(it.id)).sort((a, b) => rank(b) - rank(a))
+  const cmds = active.filter((it) => it.id.startsWith('cmd:') || it.id.startsWith('ws:')).sort((a, b) => rank(b) - rank(a))
+  const sections: PaletteSection[] = []
+  if (tabs.length) sections.push({ heading: t('タブ'), items: tabs.slice(0, 12) })
+  if (folders.length) sections.push({ heading: t('ピン留めと最近のフォルダー'), items: folders.slice(0, 12) })
+  if (cmds.length) sections.push({ heading: t('コマンド'), items: cmds.slice(0, 12) })
+  return sections
+}
+
 let current: { close(): void } | null = null
 export function isPaletteOpen(): boolean {
   return !!current
@@ -173,14 +195,8 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
     interface Section { heading: string; items: PaletteItem[] }
     const sections: Section[] = []
     if (!q) {
-      const active = all.filter((it) => !it.disabled)
-      const tabs = active.filter((it) => it.id.startsWith('tab:'))
-      const folders = active.filter((it) => /^(pin|place|recent|freq|drive):/.test(it.id)).sort((a, b) => rank(b) - rank(a))
-      const cmds = active.filter((it) => it.id.startsWith('cmd:') || it.id.startsWith('ws:')).sort((a, b) => rank(b) - rank(a))
-      if (tabs.length) sections.push({ heading: t('タブ'), items: tabs.slice(0, 12) })
-      if (folders.length) sections.push({ heading: t('ピン留めと最近のフォルダー'), items: folders.slice(0, 12) })
-      if (cmds.length) sections.push({ heading: t('コマンド'), items: cmds.slice(0, 12) })
-      totalScored = active.length
+      sections.push(...emptyQuerySections(all, mru))
+      totalScored = all.filter((it) => !it.disabled).length
     } else {
       const scored: Array<{ it: PaletteItem; s: number }> = []
       all.forEach((it, n) => {
