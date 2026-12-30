@@ -253,10 +253,10 @@ export type { Theme, StartupMode, ExtMode } from './prefs'
 export type ColumnKey = SortKey
 // Explorer's order and widths (measured at 125%: 名前 ~240, 更新日時 ~144, 種類 ~120, サイズ ~80 DIP)
 export const COLUMNS: Record<ColumnKey, { label: string; width: number; optional: boolean }> = {
-  name: { label: t('名前'), width: 280, optional: false },
+  name: { label: t('名前'), width: 240, optional: false },
   mtime: { label: t('更新日時'), width: 144, optional: true },
-  ext: { label: t('種類'), width: 150, optional: true },
-  size: { label: t('サイズ'), width: 84, optional: true },
+  ext: { label: t('種類'), width: 120, optional: true },
+  size: { label: t('サイズ'), width: 80, optional: true },
   birthtime: { label: t('作成日時'), width: 144, optional: true },
   attrs: { label: t('属性'), width: 60, optional: true },
   // pictures and videos: when the camera took them (read from the files only while shown or sorted by)

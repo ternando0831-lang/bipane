@@ -18,6 +18,7 @@ export const pane: Record<string, Phrase> = {
   '{where} とサブフォルダーを検索（Enter）': 'Search {where} and subfolders (Enter)',
   '{where} を絞り込み': 'Filter {where}',
   // column header
+  'ドラッグで幅を変更（ダブルクリックで内容に合わせる）': 'Drag to resize (double-click to fit contents)',
   'ドラッグで幅を変更（ダブルクリックで既定）': 'Drag to resize (double-click for default)',
   列幅をリセット: 'Reset column widths',
   // crumbs / tab bar context menus

@@ -35,8 +35,8 @@ export const page: Record<string, Phrase> = {
   マウスホイール: 'mouse wheel',
   表示の大きさを切り替え: 'Change the size of items',
   列見出し: 'Column headers',
-  'クリックで並べ替え、右クリックで列の表示切替、境界のドラッグで幅（ダブルクリックで既定）':
-    'Click to sort, right-click to toggle columns, drag a border to resize (double-click for the default width)',
+  'クリックで並べ替え、右クリックで列の表示切替、境界のドラッグで幅（ダブルクリックで内容に合わせる）':
+    'Click to sort, right-click to toggle columns, drag a border to resize (double-click to fit contents)',
   隠しファイルの表示切替: 'Toggle hidden items',
   'プレビュー ウィンドウ': 'Preview pane',
   'ナビゲーション ウィンドウで今のフォルダーを展開': 'Expand the current folder in the navigation pane',

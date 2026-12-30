@@ -1227,7 +1227,7 @@ body.resizing * {
   align-items: center;
 }
 :root {
-  --details-max: 658px;
+  --details-max: 584px;
 }
 .list-header {
   height: 32px;

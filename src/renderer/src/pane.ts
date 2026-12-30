@@ -1018,12 +1018,11 @@ export class PaneView {
         if ((e.target as HTMLElement).classList.contains('col-grip')) return
         this.setSort(key)
       })
-      const grip = h('div', 'col-grip', { title: t('ドラッグで幅を変更（ダブルクリックで既定）') })
+      const grip = h('div', 'col-grip', { title: t('ドラッグで幅を変更（ダブルクリックで内容に合わせる）') })
       grip.addEventListener('mousedown', (e) => this.beginColumnResize(e, key))
       grip.addEventListener('dblclick', (e) => {
         e.stopPropagation()
-        delete settings.columns.widths[key]
-        this.host.columnsChanged()
+        this.fitColumn(key)
       })
       c.append(grip)
       this.header.append(c)
@@ -1052,7 +1051,7 @@ export class PaneView {
   }
   /**
    * The column as wide as what it shows (Explorer's 「サイズを列に合わせる」): the widest of its texts in this list, as
-   * the rows draw them. The double click on its edge still gives back the default width (the user's choice).
+   * the rows draw them. A double-click on its edge fits the column to its contents (Explorer behavior); resetting widths lives in the header context menu.
    */
   private fitColumn(key: ColumnKey): void {
     const sample = this.rows.querySelector<HTMLElement>(`.row .col-${key}`)
