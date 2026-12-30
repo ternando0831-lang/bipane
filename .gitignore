@@ -6,3 +6,4 @@ dist/
 .xreview*/
 resources/exploreme-shell.exe
 scripts/bench/out/
+.claude/
