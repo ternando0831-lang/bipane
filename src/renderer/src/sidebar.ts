@@ -450,13 +450,13 @@ export class Sidebar {
       if (p.kind === 'home') continue
       rows.push(this.item(p.name, p.path, iconEl(stubEntry(p.path, true, 0, true), 16), { folderDrop: true, pinned: true }))
     }
-    const list = settings.favorites
+    // drives are listed under PC in the tree; keep them out of the pinned list even if Windows pins them
+    const list = settings.favorites.filter((f) => !/^[a-z]:$/i.test(f.path.trim().replace(/[\/]+$/, '')))
     const unpin: (f: { path: string }) => MenuItem = (f) => ({
       label: shared ? t('クイック アクセスから外す') : t('ピン留めを外す'),
       action: () => this.host.unpin(f.path)
     })
     list.forEach((f, i) => {
-      if (/^[a-z]:\?$/i.test(f.path)) return // drives live under PC in the tree
       if (shared) {
         // the order and the names are Windows' (クイック アクセスと共有): said where 上へ移動 / 名前の変更 would be, with
         // the way there — Explorer's home, where the pins are dragged and renamed (R4)
