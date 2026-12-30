@@ -69,5 +69,15 @@ export const v020: Record<string, Phrase> = {
   '起動・大きなフォルダーの表示・日付や名前でのグループ化・選択移動の反応を速くし、ライトモードの文字の見やすさ、キーボード フォーカス、ハイコントラスト、狭いウィンドウでのダイアログ・設定画面・表プレビューの崩れを改善しました':
     'Faster startup, large-folder opening, grouping and selection navigation, plus improved light-mode contrast, keyboard focus, high contrast, and narrow-window layouts for dialogs, Settings and spreadsheet previews',
   'ポータブル デバイス（MTP）での上書き転送に一時退避とロールバックを追加し、大きな書庫の上限超過時の早期停止や配布版の Electron Fuses 有効化など、データ保護と安全性を強化しました':
-    'Stronger data safety and security: temporary backup and rollback on portable-device (MTP) overwrites, early stop on oversized archives, and Electron Fuses enabled in packaged builds'
+    'Stronger data safety and security: temporary backup and rollback on portable-device (MTP) overwrites, early stop on oversized archives, and Electron Fuses enabled in packaged builds',
+
+  // ---- 0.20.1 ----
+  '詳細ビューの既定の列幅を Explorer と同じ幅に戻し、既定の 2 ペインで横スクロールが出ないようにしました。列の仕切りをダブルクリックすると内容に合わせて幅が変わります（既定に戻すのは列見出しの右クリック メニューから）':
+    'Restored the Explorer-measured default column widths in Details view so the default two-pane layout no longer overflows horizontally. Double-clicking a column divider now fits the column to its contents (reset widths from the column header context menu)',
+  'Ctrl+K を検索語なしで開いたとき、タブ → ピン留めと最近のフォルダー → コマンド の 3 つのまとまりで表示するようにしました。入力するとこれまでどおり全体から検索します':
+    'Opening Ctrl+K with no query now shows three groups: Tabs, Pinned and recent folders, and Commands. Typing searches everything as before',
+  'サイドバーのドライブは PC のツリー側にまとめて表示するようにしました（ピン留めしていたドライブも PC 側だけに表示されます）':
+    'Drives in the sidebar are now grouped under PC (a pinned drive also appears only under PC)',
+  '依存関係を更新しました（Electron 44.13.3、Vite 7.3.8、semver 7.8.6）':
+    'Updated dependencies (Electron 44.13.3, Vite 7.3.8, semver 7.8.6)',
 }
