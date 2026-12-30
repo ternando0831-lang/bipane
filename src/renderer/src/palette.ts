@@ -154,7 +154,7 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
     }
     input.setAttribute('aria-activedescendant', `pal-opt-${sel}`)
     const notes: string[] = []
-    if (totalScored > SHOW_MAX) notes.push(t('ほか {n} 件（入力して絞り込めます）', { n: totalScored - SHOW_MAX }))
+    if (totalScored > shown.length) notes.push(t('ほか {n} 件（入力して絞り込めます）', { n: totalScored - shown.length }))
     if (shown[sel]?.forget) notes.push(t('Shift+Delete で、この一覧から外します'))
     status.className = 'pal-status'
     status.textContent = notes.join(' / ')
@@ -180,7 +180,7 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
       if (tabs.length) sections.push({ heading: t('タブ'), items: tabs.slice(0, 12) })
       if (folders.length) sections.push({ heading: t('ピン留めと最近のフォルダー'), items: folders.slice(0, 12) })
       if (cmds.length) sections.push({ heading: t('コマンド'), items: cmds.slice(0, 12) })
-      totalScored = 0
+      totalScored = active.length
     } else {
       const scored: Array<{ it: PaletteItem; s: number }> = []
       all.forEach((it, n) => {

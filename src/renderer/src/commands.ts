@@ -428,7 +428,7 @@ export function paletteSource(c: CommandContext): PaletteSource {
           out.push({
             id: 'tab:' + tab.path.toLowerCase(),
             label: name,
-            hint: `${t('タブ')} · ${c.dual() ? (p.index === 0 ? t('左') : t('右')) + ' · ' : ''}${isPagePath(tab.path) ? '' : tab.path}`,
+            hint: [t('タブ'), c.dual() ? (p.index === 0 ? t('左') : t('右')) : '', isPagePath(tab.path) ? '' : tab.path].filter(Boolean).join(' · '),
             icon: G.newTab,
             keywords: [tab.path],
             run: () => {

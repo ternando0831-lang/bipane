@@ -456,6 +456,7 @@ export class Sidebar {
       action: () => this.host.unpin(f.path)
     })
     list.forEach((f, i) => {
+      if (/^[a-z]:\?$/i.test(f.path)) return // drives live under PC in the tree
       if (shared) {
         // the order and the names are Windows' (クイック アクセスと共有): said where 上へ移動 / 名前の変更 would be, with
         // the way there — Explorer's home, where the pins are dragged and renamed (R4)
@@ -595,7 +596,11 @@ export class Sidebar {
         })
       )
     }
-    if (!workspaces().length) rows.push(el('side-hint', t('今開いているタブ一式に名前を付けて保存し、あとで丸ごと開き直せます')))
+    if (!workspaces().length) {
+      const hint = el('side-hint', t('タブ一式を保存'))
+      hint.title = t('今開いているタブ一式に名前を付けて保存し、あとで丸ごと開き直せます')
+      rows.push(hint)
+    }
     keepFocus(this.spaces, () => this.spaces.replaceChildren(...rows))
   }
 

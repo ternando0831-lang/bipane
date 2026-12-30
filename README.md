@@ -45,6 +45,8 @@ npm run typecheck
 npm run dist       # electron-builder で dist/ に配布フォルダを生成
 ```
 
+初回のみ、`npm install` 後に Electron の実バイナリが未取得のことがあります。その場合は `npx electron --version`（または `npm run build`）を一度実行すると取得してから起動します。
+
 ## 構成
 
 ```

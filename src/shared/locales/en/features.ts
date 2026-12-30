@@ -57,6 +57,7 @@ export const features: Record<string, Phrase> = {
   'ワークスペースを保存しました: {name}': 'Workspace saved: {name}',
   'ワークスペースを上書きしました: {name}': 'Workspace replaced: {name}',
   'ワークスペースを開きました: {name}': 'Workspace opened: {name}',
+  タブ一式を保存: 'Save open tabs',
   '今開いているタブ一式に名前を付けて保存し、あとで丸ごと開き直せます': 'Save all open tabs under a name and reopen them together later',
   '{n} タブ': (v) => plural(v['n'] ?? '', 'tab'),
   '{a} + {b} タブ': (v) => `${v['a']} + ${v['b']} tabs`,
