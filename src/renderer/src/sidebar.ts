@@ -1,3 +1,4 @@
+import { isDriveRoot } from '@shared/drives'
 import type { DriveInfo, QuickPlace } from '@shared/types'
 import { t } from '@shared/i18n'
 import { api } from './api'
@@ -451,7 +452,7 @@ export class Sidebar {
       rows.push(this.item(p.name, p.path, iconEl(stubEntry(p.path, true, 0, true), 16), { folderDrop: true, pinned: true }))
     }
     // drives are listed under PC in the tree; keep them out of the pinned list even if Windows pins them
-    const list = settings.favorites.filter((f) => !/^[a-z]:$/i.test(f.path.trim().replace(/[\/]+$/, '')))
+    const list = settings.favorites.filter((f) => !isDriveRoot(f.path))
     const unpin: (f: { path: string }) => MenuItem = (f) => ({
       label: shared ? t('クイック アクセスから外す') : t('ピン留めを外す'),
       action: () => this.host.unpin(f.path)
