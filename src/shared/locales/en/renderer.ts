@@ -141,6 +141,9 @@ export const renderer: Record<string, Phrase> = {
 
   // home.ts
   最近のフォルダー: 'Recent folders',
+  ピン留めと最近のフォルダー: 'Pinned and recent folders',
+  コマンド: 'Commands',
+
   最近から削除: 'Remove from recent',
   よく使う場所と最近の項目: 'Your frequent places and recent items',
   ドライブ: 'Drives',

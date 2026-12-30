@@ -165,31 +165,44 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
   let foldedAll = all.map((it) => ({ label: fold(it.label), keys: (it.keywords ?? []).map((k) => fold(k)) }))
   const render = (fresh = false): void => {
     const q = fold(input.value.trim())
-    const scored: Array<{ it: PaletteItem; s: number }> = []
-    all.forEach((it, n) => {
-      if (!q) {
-        scored.push({ it, s: 0 })
-        return
-      }
-      // letters-in-order matching only for names; a path must contain the text as typed (scattered letters
-      // turn up somewhere in almost any long path)
-      let best = fuzzy(q, foldedAll[n].label)
-      for (const l of foldedAll[n].keys) {
-        const s = l.length > 32 || l.includes('\\') ? (l.includes(q) ? fuzzy(q, l) - 200 : -1) : fuzzy(q, l)
-        best = Math.max(best, s)
-      }
-      if (best >= 0) scored.push({ it, s: best })
-    })
     const rank = (it: PaletteItem): number => {
       const r = mru.indexOf(it.id)
       // (one used lately that cannot run now does not come first: Enter on it did nothing)
       return it.disabled ? -1 : (r < 0 ? 0 : 60 - r) + (it.boost ?? 0)
     }
-    scored.sort((a, b) => b.s + rank(b.it) - (a.s + rank(a.it)))
-    totalScored = scored.length
-    shown = scored.slice(0, SHOW_MAX).map((x) => x.it)
+    interface Section { heading: string; items: PaletteItem[] }
+    const sections: Section[] = []
+    if (!q) {
+      const active = all.filter((it) => !it.disabled)
+      const tabs = active.filter((it) => it.id.startsWith('tab:'))
+      const folders = active.filter((it) => /^(pin|place|recent|freq|drive):/.test(it.id)).sort((a, b) => rank(b) - rank(a))
+      const cmds = active.filter((it) => it.id.startsWith('cmd:') || it.id.startsWith('ws:')).sort((a, b) => rank(b) - rank(a))
+      if (tabs.length) sections.push({ heading: t('タブ'), items: tabs.slice(0, 12) })
+      if (folders.length) sections.push({ heading: t('ピン留めと最近のフォルダー'), items: folders.slice(0, 12) })
+      if (cmds.length) sections.push({ heading: t('コマンド'), items: cmds.slice(0, 12) })
+      totalScored = 0
+    } else {
+      const scored: Array<{ it: PaletteItem; s: number }> = []
+      all.forEach((it, n) => {
+        // letters-in-order matching only for names; a path must contain the text as typed (scattered letters
+        // turn up somewhere in almost any long path)
+        let best = fuzzy(q, foldedAll[n].label)
+        for (const l of foldedAll[n].keys) {
+          const s = l.length > 32 || l.includes('\\') ? (l.includes(q) ? fuzzy(q, l) - 200 : -1) : fuzzy(q, l)
+          best = Math.max(best, s)
+        }
+        if (best >= 0) scored.push({ it, s: best })
+      })
+      scored.sort((a, b) => b.s + rank(b.it) - (a.s + rank(a.it)))
+      totalScored = scored.length
+      sections.push({ heading: '', items: scored.slice(0, SHOW_MAX).map((x) => x.it) })
+    }
     const p = src.pathItem(input.value.trim())
-    if (p) shown.unshift(p)
+    if (p) {
+      if (!sections.length) sections.push({ heading: '', items: [] })
+      sections[0].items.unshift(p)
+    }
+    shown = sections.flatMap((sec) => sec.items)
     sel = Math.min(sel, Math.max(0, shown.length - 1))
     // the highlight on one that can run (a dimmed one first: Enter did nothing) — as the list is made, not when the
     // arrows go onto a dimmed one on purpose
@@ -198,32 +211,42 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
       if (ok >= 0) sel = ok
     }
     list.replaceChildren()
-    shown.forEach((it, i) => {
-      const row = el('div', 'pal-item' + (i === sel ? ' sel' : '') + (it.disabled ? ' disabled' : ''))
-      row.id = `pal-opt-${i}`
-      row.setAttribute('role', 'option')
-      row.setAttribute('aria-selected', String(i === sel))
-      if (it.disabled) row.setAttribute('aria-disabled', 'true')
-      const ic = el('span', 'pal-icon')
-      if (typeof it.icon === 'string') ic.append(svgIcon(it.icon))
-      else if (it.icon) ic.append(it.icon.cloneNode(true))
-      const text = el('span', 'pal-text')
-      text.append(el('span', 'pal-label', it.label))
-      if (it.hint) text.append(el('span', 'pal-hint', it.hint))
-      row.append(ic, text)
-      if (it.shortcut) row.append(el('span', 'pal-key', it.shortcut))
-      row.addEventListener('mousemove', () => {
-        if (sel === i) return
-        sel = i
-        for (const [k, r] of [...list.children].entries()) {
-          r.classList.toggle('sel', k === i)
-          r.setAttribute('aria-selected', String(k === i))
-        }
-        updateStatus()
-      })
-      row.addEventListener('click', () => run(i))
-      list.append(row)
-    })
+    let i = -1
+    for (const sec of sections) {
+      if (sec.heading) {
+        const hd = el('div', 'pal-head', sec.heading)
+        hd.setAttribute('role', 'presentation')
+        list.append(hd)
+      }
+      for (const it of sec.items) {
+        i += 1
+        const row = el('div', 'pal-item' + (i === sel ? ' sel' : '') + (it.disabled ? ' disabled' : ''))
+        row.id = `pal-opt-${i}`
+        row.setAttribute('role', 'option')
+        row.setAttribute('aria-selected', String(i === sel))
+        if (it.disabled) row.setAttribute('aria-disabled', 'true')
+        const ic = el('span', 'pal-icon')
+        if (typeof it.icon === 'string') ic.append(svgIcon(it.icon))
+        else if (it.icon) ic.append(it.icon.cloneNode(true))
+        const text = el('span', 'pal-text')
+        text.append(el('span', 'pal-label', it.label))
+        if (it.hint) text.append(el('span', 'pal-hint', it.hint))
+        row.append(ic, text)
+        if (it.shortcut) row.append(el('span', 'pal-key', it.shortcut))
+        row.addEventListener('mousemove', () => {
+          if (sel === i) return
+          sel = i
+          const rows = [...list.querySelectorAll<HTMLElement>('.pal-item')]
+          rows.forEach((r, k) => {
+            r.classList.toggle('sel', k === i)
+            r.setAttribute('aria-selected', String(k === i))
+          })
+          updateStatus()
+        })
+        row.addEventListener('click', () => run(i))
+        list.append(row)
+      }
+    }
     updateStatus()
     list.querySelector('.sel')?.scrollIntoView({ block: 'nearest' })
   }
