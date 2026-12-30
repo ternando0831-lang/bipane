@@ -80,4 +80,8 @@ export const v020: Record<string, Phrase> = {
     'Drives in the sidebar are now grouped under PC (a pinned drive also appears only under PC)',
   '依存関係を更新しました（Electron 44.13.3、Vite 7.3.8、semver 7.8.6）':
     'Updated dependencies (Electron 44.13.3, Vite 7.3.8, semver 7.8.6)',
+
+  // ---- 0.20.2 ----
+  '更新の確認に使う YAML の読み込みライブラリ（js-yaml）を 4.3.3 に更新し、安全性を高めました':
+    'Updated the YAML parser used when checking for updates (js-yaml) to 4.3.3 for security',
 }

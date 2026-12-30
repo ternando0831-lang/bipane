@@ -17,6 +17,12 @@ interface Notes {
 /** What each version brought, newest first. */
 const NOTES: Notes[] = [
   {
+    version: '0.20.2',
+    items: () => [
+      t('更新の確認に使う YAML の読み込みライブラリ（js-yaml）を 4.3.3 に更新し、安全性を高めました')
+    ]
+  },
+  {
     version: '0.20.1',
     items: () => [
       t('詳細ビューの既定の列幅を Explorer と同じ幅に戻し、既定の 2 ペインで横スクロールが出ないようにしました。列の仕切りをダブルクリックすると内容に合わせて幅が変わります（既定に戻すのは列見出しの右クリック メニューから）'),
