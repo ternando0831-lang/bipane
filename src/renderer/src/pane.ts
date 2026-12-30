@@ -1054,6 +1054,7 @@ export class PaneView {
    * the rows draw them. A double-click on its edge fits the column to its contents (Explorer behavior); resetting widths lives in the header context menu.
    */
   private fitColumn(key: ColumnKey): void {
+    if (!this.view.length) return
     const sample = this.rows.querySelector<HTMLElement>(`.row .col-${key}`)
     const head = this.header.querySelector<HTMLElement>(`.col-${key}`)
     const text = sample?.querySelector<HTMLElement>('.name') ?? sample
