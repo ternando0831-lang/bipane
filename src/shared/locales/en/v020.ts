@@ -84,4 +84,12 @@ export const v020: Record<string, Phrase> = {
   // ---- 0.20.2 ----
   '更新の確認に使う YAML の読み込みライブラリ（js-yaml）を 4.3.3 に更新し、安全性を高めました':
     'Updated the YAML parser used when checking for updates (js-yaml) to 4.3.3 for security',
+
+  // ---- 0.20.3 ----
+  'Ctrl+K のパレットで、読み上げ（スクリーン リーダー）に「タブ」「ピン留めと最近のフォルダー」「コマンド」の区切りが伝わるようにしました（見た目は変わりません）':
+    'The Ctrl+K palette now announces the Tabs / Pinned and recent folders / Commands groups to screen readers (no visual change)',
+  '右ペインのホームに案内を追加しました。初回は「右のペインです。左と並べてフォルダーを表示できます」、左にフォルダーがあるときは「左で開いているフォルダーをここで開く」ボタンが出ます':
+    'Added a guide on the right pane home: a static note on first launch, or an "Open the folder shown on the left here" button when the left pane has a folder',
+  'カメラ RAW（CR2/CR3/NEF/ARW/RAF/ORF/RW2/DNG など）の一覧サムネイルとクイックルック（Space）を、埋め込みプレビューを使って数十 ms で表示するようにしました。TIFF・HEIC は従来どおりです':
+    'Camera RAW thumbnails (CR2/CR3/NEF/ARW/RAF/ORF/RW2/DNG and more) and Quick Look now use the embedded preview and appear in tens of milliseconds. TIFF and HEIC are unchanged',
 }
