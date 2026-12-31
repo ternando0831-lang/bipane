@@ -30,6 +30,20 @@ namespace ShellHost {
       }
       string dir = volRoot + "$Recycle.Bin\\" + sid;
       string prefix = key.EndsWith("\\") ? key : key + "\\";
+      // List the $R items first: an orphan $I whose $R is gone (a crash, a restore by another tool) is not an item
+      // of the bin. Opening every orphan $I here made a bin with hundreds of leftovers slow on every page view.
+      var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+      WIN32_FIND_DATAW rfd;
+      IntPtr rh = Win.FindFirstFileExW(Listing.LongPath(dir + "\\$R*"), 1, out rfd, 0, IntPtr.Zero, 0);
+      if (rh == new IntPtr(-1)) return "[]";
+      try {
+        do {
+          if ((rfd.dwFileAttributes & Win.FILE_ATTRIBUTE_DIRECTORY) == 0 && rfd.cFileName.Length > 2) present.Add(rfd.cFileName.Substring(2));
+        } while (Win.FindNextFileW(rh, out rfd));
+      } finally {
+        Win.FindClose(rh);
+      }
+      if (present.Count == 0) return "[]";
       var found = new List<Item>();
       WIN32_FIND_DATAW fd;
       IntPtr h = Win.FindFirstFileExW(Listing.LongPath(dir + "\\$I*"), 1, out fd, 0, IntPtr.Zero, 0);
@@ -37,13 +51,15 @@ namespace ShellHost {
       try {
         do {
           if ((fd.dwFileAttributes & Win.FILE_ATTRIBUTE_DIRECTORY) != 0 || fd.cFileName.Length < 3) continue;
+          string id = fd.cFileName.Substring(2);
+          if (!present.Contains(id)) continue; // no $R next to it: its content is gone (restored, emptied, or orphaned)
           string original;
           double deleted;
           long size;
           if (!TrashRestore.ReadInfo(dir + "\\" + fd.cFileName, out original, out deleted, out size)) continue;
           string o = TrashRestore.Norm(original);
           if (o.Length <= prefix.Length || !o.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
-          string bin = dir + "\\$R" + fd.cFileName.Substring(2);
+          string bin = dir + "\\$R" + id;
           uint attrs = Win.GetFileAttributesW(Listing.LongPath(bin));
           if (attrs == Win.INVALID_ATTRIBUTES) continue; // its content is gone (restored, or the bin emptied part-way)
           found.Add(new Item { Path = original, Deleted = deleted, Size = size, IsDir = (attrs & Win.FILE_ATTRIBUTE_DIRECTORY) != 0, Bin = bin });
