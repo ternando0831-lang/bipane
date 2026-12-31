@@ -9,6 +9,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -183,8 +184,26 @@ namespace ShellHost {
       try { Console.Error.WriteLine("[exploreme-shell] " + s); } catch { }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProcessPowerThrottlingState { public uint Version, ControlMask, StateMask; }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetProcessInformation(IntPtr hProcess, int infoClass, ref ProcessPowerThrottlingState state, uint size);
+    /// <summary>
+    /// Windows EcoQoS puts an idle background helper into efficiency mode; a thumbnail batch after a 5 s idle took
+    /// ~5x longer (JPEG pass2 498 ms vs 95 ms). Ask for HighQoS (execution speed throttling off) once.
+    /// https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocessinformation
+    /// </summary>
+    static void RequestHighQos() {
+      if (Environment.GetEnvironmentVariable("EXPLOREME_NO_HIGHQOS") == "1") return;
+      try {
+        var state = new ProcessPowerThrottlingState { Version = 1, ControlMask = 1 /* EXECUTION_SPEED */, StateMask = 0 /* off */ };
+        SetProcessInformation(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, ref state, (uint)Marshal.SizeOf(typeof(ProcessPowerThrottlingState)));
+      } catch { }
+    }
+
     [STAThread]
     static int Main() {
+      RequestHighQos();
       // never pop "insert a disk" / critical-error boxes for empty card readers or dead network drives
       Win.SetErrorMode(0x0001 | 0x8000); // SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX
       try { Win.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { try { Win.SetProcessDPIAware(); } catch { } } // per-monitor v2
