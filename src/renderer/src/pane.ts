@@ -493,6 +493,12 @@ export class PaneView {
         else void this.navigate(p)
       },
       otherVisible: () => this.host.otherVisible(),
+      isRightPane: () => this.index === 1,
+      otherPaneFolder: () => {
+        if (!this.host.otherVisible()) return null
+        const o = this.host.other(this)
+        return o.isHome ? null : o.folderPath
+      },
       // (an archive opens as a folder, as from the list)
       openFile: (p) =>
         isArchiveExt(extOf(p))
@@ -600,6 +606,12 @@ export class PaneView {
 
   get isHome(): boolean {
     return !!this.tab && isHomePath(this.tab.path)
+  }
+
+  /** the folder shown in the active tab, or null on a page (home / recycle bin / MTP device) */
+  get folderPath(): string | null {
+    const p = this.tab?.path
+    return !p || isHomePath(p) || isPagePath(p) || isMtpPath(p) ? null : p
   }
   /** the recycle bin page (0.16) */
   get isTrash(): boolean {

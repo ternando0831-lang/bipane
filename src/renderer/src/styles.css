@@ -4888,3 +4888,27 @@ html.bg-window #preview .pv-sheet th {
     text-decoration: underline;
   }
 }
+
+.hguide {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.hguide-btn {
+  flex: none;
+  min-height: 28px;
+  padding: 3px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: var(--sheet);
+  color: var(--ink-1);
+  font-size: 12px;
+  cursor: default;
+}

@@ -31,6 +31,10 @@ export interface HomeHost {
   /** 前回のタブ: what the last session had open (this start was on the home page), until it is reopened */
   lastSession?(): { tabs: number; names: string[] } | null
   reopenLast?(): void
+  /** true when this home view belongs to the right pane (for the two-pane start hint) */
+  isRightPane?(): boolean
+  /** folder open in the left pane (only when the other pane is visible and shows a folder) */
+  otherPaneFolder?(): string | null
   /** the card picked (a click, the keys): what the preview shows, as for an item of the list; null: none any more */
   picked?(path: string | null, isDir: boolean): void
   /** Space: クイックルック on the card picked */
@@ -331,6 +335,21 @@ export class HomeView {
     )
     const greeting = el('div', 'hgreet')
     greeting.append(el('div', 'hgreet-title', t('ホーム')), el('div', 'hgreet-sub', t('よく使う場所と最近の項目')))
+    let guide: HTMLElement | null = null
+    if (this.host.isRightPane?.()) {
+      const other = this.host.otherPaneFolder?.() ?? null
+      if (other) {
+        guide = el('div', 'hguide')
+        guide.append(el('span', 'hguide-text', t('左で開いているフォルダーをここで開く')))
+        const openBtn = el('button', 'hguide-btn', t('開く'))
+        openBtn.type = 'button'
+        openBtn.setAttribute('aria-label', t('左のフォルダーを右のペインで開く'))
+        openBtn.addEventListener('click', () => this.host.open(other, 'active'))
+        guide.append(openBtn)
+      } else {
+        guide = el('div', 'hguide hguide-static', t('右のペインです。左と並べてフォルダーを表示できます'))
+      }
+    }
     const sections = [
       this.section(t('クイック アクセス'), PLACE_ICONS.home, quick),
       // (named as the navigation pane names them: 「お気に入り」 here and 「ピン留め」 there were the same folders)
@@ -347,7 +366,7 @@ export class HomeView {
     // again, and they came 25–60 ms after it, pushing nothing but popping in); what they are now replaces them below
     const known = slower
     const shownMore = known ? this.more(known.drives, known.files) : []
-    this.root.replaceChildren(greeting, ...(last ? [this.lastStrip(last)] : []), ...sections.filter((s): s is HTMLElement => !!s), ...shownMore)
+    this.root.replaceChildren(greeting, ...(guide ? [guide] : []), ...(last ? [this.lastStrip(last)] : []), ...sections.filter((s): s is HTMLElement => !!s), ...shownMore)
     if (kept) {
       const cards = this.cards()
       const same = cards[kept.index]?.dataset['path'] === kept.path ? cards[kept.index] : cards.find((c) => c.dataset['path'] === kept.path)

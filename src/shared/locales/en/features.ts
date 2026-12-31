@@ -605,4 +605,8 @@ export const features: Record<string, Phrase> = {
   "Bipane {version} に更新しました": "Bipane was updated to {version}",
   "新しい点を見る": "See what's new",
   "新しい点": "What's new"
+,
+  '右のペインです。左と並べてフォルダーを表示できます': 'This is the right pane. Open a folder to show it beside the left pane.',
+  '左で開いているフォルダーをここで開く': 'Open the folder shown on the left here',
+  '左のフォルダーを右のペインで開く': 'Open the left folder in the right pane'
 }
