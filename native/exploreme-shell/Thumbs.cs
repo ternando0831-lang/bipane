@@ -456,7 +456,9 @@ namespace ShellHost {
           } catch (Exception) {
             // unreadable here (locked, broken, a codec that gave up): Windows' answer, as before
           }
-          if (result != null) Warm(j.Path, j.Px);
+          // RAW never reads the Windows thumbnail cache (it goes straight to WIC), so warming it is wasted work
+          // and competed with a second pass (518-608 ms observed); keep Warm for JPEG/TIFF/HEIC only.
+          if (result != null && kind != Own.Raw) Warm(j.Path, j.Px);
         }
       }
       if (result == null) {
