@@ -7,6 +7,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -34,10 +35,10 @@ namespace ShellHost {
         int orient = Orientation(frame);
         int frames = 1;
         try { frames = dec.Frames.Count; } catch { }
-        // One decoder does it all. The RAW codec develops the whole picture the first time anything of it is read
-        // (about 0.3 s for a 12 MP phone DNG, measured) and has no scaled or draft decode; a second decoder for the
-        // pixels (as BitmapImage would be) paid that twice. Scaling the frame reuses what it developed.
-        return Encode(frame, w, h, orient, frames, px);
+        // RAW previews (embedded JPEGs) are 10-150x cheaper than developing the whole frame; reuse one when it
+        // is big enough, otherwise fall back to the frame (the codec develops it on first read).
+        BitmapSource src = Embedded(dec, frame, px) ?? frame;
+        return Encode(src, w, h, orient, frames, px);
       }
     }
 
@@ -107,12 +108,15 @@ namespace ShellHost {
         // the size is what the file says (a crafted one made the cost below overflow, and pass the budget): past a
         // gigapixel Windows makes it, as the preview leaves it (R5)
         if (pixels <= 0 || pixels > MaxPixels) return null;
-        // what decoding it may hold at once: a JPEG streams through the scaler (6 × 48 MP at once peaked at 43 MB);
-        // a RAW is developed whole (6 × 12 MP phone DNGs: 1 GB); anything else is taken as decoded whole
-        long cost = dec is JpegBitmapDecoder ? pixels : pixels * (raw ? 14 : 4);
+        // Pick the source first: an embedded RAW preview is a JPEG-sized decode, so reserving the full-develop
+        // cost (pixels * 14) before choosing it made 6 parallel RAW thumbnails wait behind a 1.5 GB budget.
+        BitmapSource embedded = raw ? Embedded(dec, frame, px) : null;
+        BitmapSource src = embedded ?? frame;
+        long cost = embedded != null
+          ? Math.Max(1L, (long)embedded.PixelWidth * embedded.PixelHeight) * 4
+          : dec is JpegBitmapDecoder ? pixels : pixels * (raw ? 14 : 4);
         if (!DecodeBudget.Take(cost)) return null;
         try {
-          BitmapSource src = raw ? Embedded(dec, frame, px) ?? frame : frame;
           int ow, oh;
           string url = DataUrl(src, Orientation(frame), px, out ow, out oh);
           return J.Obj("url", J.Q(url), "w", ow.ToString(), "h", oh.ToString());
@@ -124,17 +128,31 @@ namespace ShellHost {
 
     /// <summary>A RAW's own smaller picture at least `px` on its long side and of the frame's shape (a letterboxed
     /// thumbnail would show its bars), as stored — the frame's orientation turns it, as it does the frame.</summary>
+    static BitmapSource TryFitEmbedded(BitmapSource b, int px, double shape) {
+      if (b == null) return null;
+      double bw = b.PixelWidth, bh = Math.Max(1, b.PixelHeight);
+      double ratio = bw / bh;
+      double diff = Math.Abs(ratio - shape);
+      if (Math.Max(bw, bh) < px || diff > shape * 0.08) return null;
+      if (diff <= shape * 0.02) return b;
+      // A near-shape preview/thumbnail with letterbox bars: crop the centre to the frame's shape instead of
+      // developing the full RAW just because the aspect is a few percent off.
+      int cw = (int)bw, ch = (int)bh;
+      if (ratio > shape) cw = Math.Max(1, (int)Math.Round(bh * shape));
+      else ch = Math.Max(1, (int)Math.Round(bw / shape));
+      if (Math.Max(cw, ch) < px) return null;
+      return new CroppedBitmap(b, new Int32Rect((b.PixelWidth - cw) / 2, (b.PixelHeight - ch) / 2, cw, ch));
+    }
+
     static BitmapSource Embedded(BitmapDecoder dec, BitmapFrame frame, int px) {
       double shape = (double)frame.PixelWidth / Math.Max(1, frame.PixelHeight);
-      Func<BitmapSource, bool> fits = (b) =>
-        b != null && Math.Max(b.PixelWidth, b.PixelHeight) >= px && Math.Abs((double)b.PixelWidth / Math.Max(1, b.PixelHeight) - shape) < shape * 0.02;
       try {
-        var p = dec.Preview;
-        if (fits(p)) return p;
+        var p = TryFitEmbedded(dec.Preview, px, shape);
+        if (p != null) return p;
       } catch { } // (codecs without one throw)
       try {
-        var t = frame.Thumbnail;
-        if (fits(t)) return t;
+        var t = TryFitEmbedded(frame.Thumbnail, px, shape);
+        if (t != null) return t;
       } catch { }
       return null;
     }
