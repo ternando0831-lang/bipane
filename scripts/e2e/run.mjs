@@ -61,6 +61,15 @@ for (const name of specs) {
   }
 }
 
+// after every spec: no orphan $I records from test folders may be left in any drive's recycle bin
+{
+  let orphans = []
+  try { orphans = orphanTrashWithin((await import('./harness.mjs')).E2E_ROOT) } catch (err) { console.error('orphan smoke failed', err) }
+  const ok = orphans.length === 0
+  results.push({ spec: 'e2e', label: 'no test $I records left in the recycle bin', ok })
+  console.log(`${ok ? 'PASS' : 'FAIL'}  no test $I records left in the recycle bin${orphans.length ? '  — ' + orphans.slice(0, 5).join(', ') : ''}`)
+}
+
 const failed = results.filter((r) => !r.ok)
 console.log(`\n${results.length - failed.length}/${results.length} passed${failed.length ? ` — failed: ${failed.map((f) => `${f.spec}: ${f.label}`).join('; ')}` : ''}`)
 process.exit(failed.length ? 1 : 0)

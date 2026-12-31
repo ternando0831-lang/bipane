@@ -6,7 +6,7 @@
 // keyboard comes up; keep the test window painting when another window covers it; give every wait a deadline; close the
 // app normally (a killed app loses its last few seconds of localStorage); put back what a check sent to the recycle bin.
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connect, sleep } from '../bench/cdp.mjs'
@@ -195,17 +195,52 @@ export function freshFolder(...parts) {
 }
 
 /**
- * Put back from the recycle bin what a check sent there from `folder`, then remove `folder` (CLAUDE.md: no test
- * leftovers in the user's recycle bin). The folder goes first: an item cannot come back over one of the same name.
+ * Take what a check sent to the recycle bin from `folder` back out for good (purge, not restore: restoring can leave
+ * an orphan $I record behind when the shell only removes $R), then prove the folder is gone from the bin. Removing
+ * the test folder first keeps the purge from putting anything back (CLAUDE.md: no test leftovers in the user's bin).
  */
 export async function restoreBinned(app, folder) {
   const items = await app.evaluate(`window.explore.fs.trashList(${JSON.stringify(folder)}, 500)`)
   rmSync(folder, { recursive: true, force: true })
-  if (items?.length) {
-    await app.evaluate(`window.explore.fs.restoreTrash(${JSON.stringify(items.map((i) => ({ path: i.path, since: i.deleted - 2000, until: i.deleted + 2000 })))})`)
+  if (!items?.length) return 0
+  const refs = items.map((i) => ({ path: i.path, since: i.deleted - 2000, until: i.deleted + 2000 }))
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await app.evaluate(`window.explore.fs.purgeTrash(${JSON.stringify(refs)})`)
+    await sleep(150)
+    const left = await app.evaluate(`window.explore.fs.trashList(${JSON.stringify(folder)}, 500)`)
+    if (!left?.length) return items.length
   }
-  if (existsSync(folder)) rmSync(folder, { recursive: true, force: true })
-  return items?.length ?? 0
+  const left = await app.evaluate(`window.explore.fs.trashList(${JSON.stringify(folder)}, 500)`)
+  throw new Error(`e2e: ${left?.length ?? '?'} recycle-bin item(s) from ${folder} survived purge`)
+}
+
+/** Test leftovers: orphan $I records in any drive's bin whose original path is under `root`. */
+export function orphanTrashWithin(root) {
+  const found = []
+  for (const letter of 'CDEFGHIJKLMNOPQRSTUVWXYZ') {
+    const base = `${letter}:\\$Recycle.Bin`
+    let sids = []
+    try { sids = readdirSync(base) } catch { continue }
+    for (const sid of sids) {
+      const dir = path.join(base, sid)
+      let names = []
+      try { names = readdirSync(dir) } catch { continue }
+      const rs = new Set(names.filter((n) => n.startsWith('$R')).map((n) => n.slice(2).toLowerCase()))
+      for (const n of names) {
+        if (!n.startsWith('$I') || rs.has(n.slice(2).toLowerCase())) continue
+        try {
+          const b = readFileSync(path.join(dir, n))
+          const ver = b.readBigInt64LE(0)
+          let original = ''
+          if (ver === 2n) { const c = b.readInt32LE(24); original = b.subarray(28, 28 + c * 2).toString('utf16le') }
+          else if (ver === 1n) original = b.subarray(24, 24 + 520).toString('utf16le')
+          original = original.split('\0')[0]
+          if (original.toLowerCase().startsWith(root.toLowerCase())) found.push(original)
+        } catch { }
+      }
+    }
+  }
+  return found
 }
 
 /** The saved state for a test instance: preferences on top of what the app would start with, and one or two panes */
