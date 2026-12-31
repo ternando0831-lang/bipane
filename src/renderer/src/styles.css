@@ -4892,23 +4892,32 @@ html.bg-window #preview .pv-sheet th {
 .hguide {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 12px;
   margin: 0 0 12px;
   padding: 8px 12px;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--line);
+  background: var(--surface);
   border-radius: 6px;
   color: var(--ink-3);
   font-size: 12px;
+}
+.hguide-static {
+  border: 0;
+  background: none;
+  padding: 0;
 }
 .hguide-btn {
   flex: none;
   min-height: 28px;
   padding: 3px 12px;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--button-line);
   border-radius: 6px;
-  background: var(--sheet);
-  color: var(--ink-1);
+  background: var(--button);
+  color: var(--ink);
   font-size: 12px;
-  cursor: default;
+  cursor: pointer;
+}
+.hguide-btn:hover {
+  background: var(--button-hover);
 }
