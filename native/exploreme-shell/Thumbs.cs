@@ -446,7 +446,7 @@ namespace ShellHost {
         // RAW: the Windows cache probe costs ~60-70 ms on an uncached RAW and falls through to WIC anyway.
         // WIC-cheap photos (JPEG/PNG/WebP/GIF/BMP): WIC is faster than even a cache hit (30-40 vs 81-105 ms).
         // Other photos (HEIC/TIFF/AVIF) keep the Windows cache lookup and Warm.
-        string ext = System.IO.Path.GetExtension(j.Path);
+        string ext = ExtOf(j.Path);
         bool skipProbe = kind == Own.Raw || (kind == Own.Photo && wicCheapExts.Contains(ext));
         if (!skipProbe) {
           result = ShellImage(j.Path, j.Px, true);
@@ -514,11 +514,15 @@ namespace ShellHost {
     };
 
     /// <summary>Whether a file is a photo this PC's codecs decode (and whether it is a camera RAW).</summary>
-    static Own OwnKind(string path) {
-      // (by hand: Path.GetExtension throws on characters .NET Framework calls invalid in a path)
+    static string ExtOf(string path) {
       int dot = path.LastIndexOf('.');
-      if (dot < 0 || dot < path.LastIndexOf('\\')) return Own.No;
-      string ext = path.Substring(dot);
+      if (dot < 0 || dot < path.LastIndexOf('\\')) return string.Empty;
+      return path.Substring(dot);
+    }
+
+    static Own OwnKind(string path) {
+      string ext = ExtOf(path);
+      if (ext.Length == 0) return Own.No;
       bool raw = rawExts.Contains(ext);
       if (!raw && !photoExts.Contains(ext)) return Own.No;
       SortedSet<string> codecs;
