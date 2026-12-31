@@ -13,6 +13,8 @@ using System.Windows.Media.Imaging;
 
 namespace ShellHost {
   static class WicImage {
+    // Preview/thumbnail aspect ratios within 12% of the frame are centre-cropped (4:3 thumb on a 3:2 frame is 11.1%).
+    const double CropableShapeDelta = 0.12;
     /// <summary>Decode `path` to fit in `px` × `px` (never enlarged), the camera's orientation applied. Up to 8192:
     /// クイックルックの等倍 asks for a picture at its own size (quicklook.ts FULL_PX).</summary>
     public static string Render(string path, int px) {
@@ -133,7 +135,7 @@ namespace ShellHost {
       double bw = b.PixelWidth, bh = Math.Max(1, b.PixelHeight);
       double ratio = bw / bh;
       double diff = Math.Abs(ratio - shape);
-      if (Math.Max(bw, bh) < px || diff > shape * 0.08) return null;
+      if (Math.Max(bw, bh) < px || diff > shape * CropableShapeDelta) return null;
       if (diff <= shape * 0.02) return b;
       // A near-shape preview/thumbnail with letterbox bars: crop the centre to the frame's shape instead of
       // developing the full RAW just because the aspect is a few percent off.
