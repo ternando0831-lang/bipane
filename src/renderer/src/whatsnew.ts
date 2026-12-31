@@ -17,6 +17,12 @@ interface Notes {
 /** What each version brought, newest first. */
 const NOTES: Notes[] = [
   {
+    version: '0.20.6',
+    items: () => [
+      t('ごみ箱の読み込みを高速化し、削除したフォルダーも正しく表示するようにしました（削除済み項目の一覧で不要な記録を読まない）')
+    ]
+  },
+  {
     version: '0.20.5',
     items: () => [
       t('しばらく放置した後の最初のフォルダ表示が速くなりました（Windows の省電力スロットリングを解除。RAW の再表示 543→114ms、JPEG 498→99ms）')

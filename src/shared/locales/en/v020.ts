@@ -102,4 +102,8 @@ export const v020: Record<string, Phrase> = {
   // ---- 0.20.5 ----
   'しばらく放置した後の最初のフォルダ表示が速くなりました（Windows の省電力スロットリングを解除。RAW の再表示 543→114ms、JPEG 498→99ms）':
     'The first folder view after a while is now faster: the helper opts out of Windows power throttling (RAW re-display 543 -> 114 ms, JPEG 498 -> 99 ms)',
+
+  // ---- 0.20.6 ----
+  'ごみ箱の読み込みを高速化し、削除したフォルダーも正しく表示するようにしました（削除済み項目の一覧で不要な記録を読まない）':
+    'Faster recycle bin loading, and deleted folders are listed correctly again (the bin no longer opens records without a matching item)',
 }
