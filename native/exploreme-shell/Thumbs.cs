@@ -443,9 +443,12 @@ namespace ShellHost {
       string way = "windows", result = null;
       Own kind = !j.Folder && !j.CacheOnly && j.Op == "thumb" ? OwnKind(j.Path) : Own.No;
       if (kind != Own.No) {
-        // RAW: the Windows cache probe costs ~60-70 ms on an uncached RAW and then falls through to WIC anyway,
-        // so go straight to WIC's embedded preview. JPEG/TIFF/HEIC keep the cheap cache lookup first.
-        if (kind != Own.Raw) {
+        // RAW: the Windows cache probe costs ~60-70 ms on an uncached RAW and falls through to WIC anyway.
+        // WIC-cheap photos (JPEG/PNG/WebP/GIF/BMP): WIC is faster than even a cache hit (30-40 vs 81-105 ms).
+        // Other photos (HEIC/TIFF/AVIF) keep the Windows cache lookup and Warm.
+        string ext = System.IO.Path.GetExtension(j.Path);
+        bool skipProbe = kind == Own.Raw || (kind == Own.Photo && wicCheapExts.Contains(ext));
+        if (!skipProbe) {
           result = ShellImage(j.Path, j.Px, true);
           way = "cache";
         }
@@ -456,9 +459,8 @@ namespace ShellHost {
           } catch (Exception) {
             // unreadable here (locked, broken, a codec that gave up): Windows' answer, as before
           }
-          // RAW never reads the Windows thumbnail cache (it goes straight to WIC), so warming it is wasted work
-          // and competed with a second pass (518-608 ms observed); keep Warm for JPEG/TIFF/HEIC only.
-          if (result != null && kind != Own.Raw) Warm(j.Path, j.Px);
+          // Do not Warm formats that never read the Windows cache: RAW and WIC-cheap photos.
+          if (result != null && !skipProbe) Warm(j.Path, j.Px);
         }
       }
       if (result == null) {
@@ -500,6 +502,11 @@ namespace ShellHost {
     enum Own { No, Photo, Raw }
     static readonly HashSet<string> photoExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
       ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".dib", ".gif", ".tif", ".tiff", ".webp", ".heic", ".heif", ".hif", ".avif", ".jxr", ".wdp", ".hdp"
+    };
+    // Formats WIC decodes faster than a Windows thumbnail cache hit (JPEG 30-40 ms vs 81-105 ms hit): skip the
+    // shell probe and Warm. HEIC/TIFF/AVIF stay on Windows' cache (HEIC cache hit 32-51 ms vs 805-2387 ms direct).
+    static readonly HashSet<string> wicCheapExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+      ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".dib", ".gif", ".webp"
     };
     static readonly HashSet<string> rawExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
       ".dng", ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".orf", ".rw2", ".raf", ".pef", ".srw", ".3fr", ".erf", ".kdc",
