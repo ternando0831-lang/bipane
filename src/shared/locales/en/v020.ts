@@ -92,4 +92,10 @@ export const v020: Record<string, Phrase> = {
     'Added a guide on the right pane home: a static note on first launch, or an "Open the folder shown on the left here" button when the left pane has a folder',
   'カメラ RAW（CR2/CR3/NEF/ARW/RAF/ORF/RW2/DNG など）の一覧サムネイルとクイックルック（Space）を、埋め込みプレビューを使って数十 ms で表示するようにしました。TIFF・HEIC は従来どおりです':
     'Camera RAW thumbnails (CR2/CR3/NEF/ARW/RAF/ORF/RW2/DNG and more) and Quick Look now use the embedded preview and appear in tens of milliseconds. TIFF and HEIC are unchanged',
+
+  // ---- 0.20.4 ----
+  'RAW の一覧サムネイルで、Windows のサムネイル キャッシュへの無駄な照会と裏方のキャッシュ生成をやめ、初回表示を速くしました（9 形式で 201→148ms）':
+    'RAW thumbnails now skip the wasted Windows thumbnail-cache lookup and background cache generation, speeding up first display (9 formats: 201 -> 148 ms)',
+  'JPEG・PNG・WebP などの軽い形式の一覧サムネイルを、Windows キャッシュ経由より速い直接デコードに統一し、初回表示を約半分にしました（冷 JPEG 24 枚で 244→117ms）。HEIC・TIFF は従来どおりです':
+    'JPEG/PNG/WebP thumbnails now decode directly instead of going through the slower Windows cache, roughly halving first display (cold 24 JPEGs: 244 -> 117 ms). HEIC and TIFF are unchanged',
 }

@@ -17,6 +17,13 @@ interface Notes {
 /** What each version brought, newest first. */
 const NOTES: Notes[] = [
   {
+    version: '0.20.4',
+    items: () => [
+      t('RAW の一覧サムネイルで、Windows のサムネイル キャッシュへの無駄な照会と裏方のキャッシュ生成をやめ、初回表示を速くしました（9 形式で 201→148ms）'),
+      t('JPEG・PNG・WebP などの軽い形式の一覧サムネイルを、Windows キャッシュ経由より速い直接デコードに統一し、初回表示を約半分にしました（冷 JPEG 24 枚で 244→117ms）。HEIC・TIFF は従来どおりです')
+    ]
+  },
+  {
     version: '0.20.3',
     items: () => [
       t('Ctrl+K のパレットで、読み上げ（スクリーン リーダー）に「タブ」「ピン留めと最近のフォルダー」「コマンド」の区切りが伝わるようにしました（見た目は変わりません）'),
