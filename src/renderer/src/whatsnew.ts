@@ -17,6 +17,12 @@ interface Notes {
 /** What each version brought, newest first. */
 const NOTES: Notes[] = [
   {
+    version: '0.20.5',
+    items: () => [
+      t('しばらく放置した後の最初のフォルダ表示が速くなりました（Windows の省電力スロットリングを解除。RAW の再表示 543→114ms、JPEG 498→99ms）')
+    ]
+  },
+  {
     version: '0.20.4',
     items: () => [
       t('RAW の一覧サムネイルで、Windows のサムネイル キャッシュへの無駄な照会と裏方のキャッシュ生成をやめ、初回表示を速くしました（9 形式で 201→148ms）'),

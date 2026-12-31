@@ -98,4 +98,8 @@ export const v020: Record<string, Phrase> = {
     'RAW thumbnails now skip the wasted Windows thumbnail-cache lookup and background cache generation, speeding up first display (9 formats: 201 -> 148 ms)',
   'JPEG・PNG・WebP などの軽い形式の一覧サムネイルを、Windows キャッシュ経由より速い直接デコードに統一し、初回表示を約半分にしました（冷 JPEG 24 枚で 244→117ms）。HEIC・TIFF は従来どおりです':
     'JPEG/PNG/WebP thumbnails now decode directly instead of going through the slower Windows cache, roughly halving first display (cold 24 JPEGs: 244 -> 117 ms). HEIC and TIFF are unchanged',
+
+  // ---- 0.20.5 ----
+  'しばらく放置した後の最初のフォルダ表示が速くなりました（Windows の省電力スロットリングを解除。RAW の再表示 543→114ms、JPEG 498→99ms）':
+    'The first folder view after a while is now faster: the helper opts out of Windows power throttling (RAW re-display 543 -> 114 ms, JPEG 498 -> 99 ms)',
 }
