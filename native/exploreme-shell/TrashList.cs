@@ -38,7 +38,8 @@ namespace ShellHost {
       if (rh == new IntPtr(-1)) return "[]";
       try {
         do {
-          if ((rfd.dwFileAttributes & Win.FILE_ATTRIBUTE_DIRECTORY) == 0 && rfd.cFileName.Length > 2) present.Add(rfd.cFileName.Substring(2));
+          // include directories: a deleted folder's $R is a directory and must pair with its $I
+          if (rfd.cFileName.Length > 2) present.Add(rfd.cFileName.Substring(2));
         } while (Win.FindNextFileW(rh, out rfd));
       } finally {
         Win.FindClose(rh);
