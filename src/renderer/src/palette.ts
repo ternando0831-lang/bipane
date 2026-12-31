@@ -229,10 +229,16 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
     list.replaceChildren()
     let i = -1
     for (const sec of sections) {
+      let host: HTMLElement = list
       if (sec.heading) {
+        const group = el('div', 'pal-group')
+        group.setAttribute('role', 'group')
+        group.setAttribute('aria-label', sec.heading)
         const hd = el('div', 'pal-head', sec.heading)
         hd.setAttribute('role', 'presentation')
-        list.append(hd)
+        group.append(hd)
+        list.append(group)
+        host = group
       }
       for (const it of sec.items) {
         i += 1
@@ -260,7 +266,7 @@ export function openPalette(src: PaletteSource, initial = '', placeholder?: stri
           updateStatus()
         })
         row.addEventListener('click', () => run(i))
-        list.append(row)
+        host.append(row)
       }
     }
     updateStatus()
