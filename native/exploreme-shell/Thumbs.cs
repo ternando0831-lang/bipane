@@ -443,8 +443,12 @@ namespace ShellHost {
       string way = "windows", result = null;
       Own kind = !j.Folder && !j.CacheOnly && j.Op == "thumb" ? OwnKind(j.Path) : Own.No;
       if (kind != Own.No) {
-        result = ShellImage(j.Path, j.Px, true);
-        way = "cache";
+        // RAW: the Windows cache probe costs ~60-70 ms on an uncached RAW and then falls through to WIC anyway,
+        // so go straight to WIC's embedded preview. JPEG/TIFF/HEIC keep the cheap cache lookup first.
+        if (kind != Own.Raw) {
+          result = ShellImage(j.Path, j.Px, true);
+          way = "cache";
+        }
         if (result == null) {
           try {
             result = WicImage.Thumb(j.Path, j.Px, kind == Own.Raw);
